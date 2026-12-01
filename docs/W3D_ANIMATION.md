@@ -165,4 +165,15 @@ filtertable[16 + i] = 1 - sin(radians(0.375 * i))
   在两条记录里**首块 tag 完全相同**，所以它不像骨骼名哈希，更像通道类型。
 - 与 `W3DHierarchy` 的骨骼下标如何对应（块表顺序 = 骨骼顺序？未验证）。
 
+## 6. 代码位置
+
+| 位置 | 作用 |
+|---|---|
+| `native/include/w3danim.hpp` | `W3dAnimChannel` / `W3dAnimation`，`parse_animation` / `decode_channel` |
+| `native/src/w3danim.cpp` | 上面这套算术的原生实现，已接入 `CMakeLists.txt` |
+| `tools/anim_decode.py` | Python 参考实现，跑得动、能验证，`--emit` 出 `RA3Q` 轨道 |
+| `native_probe animdec` | 逐帧打印四元数与模长，用来比对原生实现 |
+
+三处实现的是同一套算术，改一处必须同步另外两处。
+
 动画播放可以开始接了：解码结果已经是连续、单位化的旋转。

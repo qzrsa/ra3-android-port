@@ -53,6 +53,7 @@
 - `docs/SKUDEF_LOAD_ORDER.md`：`.SkuDef` 包加载链、覆盖顺序与 MOD 接入方式。
 - `docs/W3D_HIERARCHY.md`：`W3DHierarchy` 骨骼层级、绑定姿态与顶点空间的最终结论。
 - `docs/W3D_ANIMATION.md`：`W3DAnimation` 头部、块表与 `0x77f97305` 压缩通道的解压算术（已解）。
+- `native/src/w3danim.cpp`：动画通道解析与反量化（`W3dAnimation` / `decode_channel`）。
 - `tools/anim_decode.py`：动画通道参考解码器，打印每根骨骼的转角与单位模长残差，`--emit` 输出 `RA3Q` 轨道。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelRenderer.java` / `ModelViewerActivity.java`：模型查看器。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelPass.java`：地形场景里的实例化模型通道（自带 program 与 `uMvp`）。

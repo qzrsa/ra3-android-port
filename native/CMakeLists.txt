@@ -14,6 +14,7 @@ add_library(ra3native STATIC
   src/big_set.cpp
   src/w3dmesh.cpp
   src/w3dhierarchy.cpp
+  src/w3danim.cpp
 )
 target_include_directories(ra3native PUBLIC include)
 
