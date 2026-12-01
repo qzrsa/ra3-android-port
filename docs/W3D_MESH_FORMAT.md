@@ -196,3 +196,57 @@ native_probe tex abairfield.dds abairfield.ppm
 由 `nativeMeshLoad()` 返回 `{float[] 顶点, int[] 索引, int[] 贴图尺寸, byte[] RGBA}`，
 `ModelRenderer` 用一次带纹理的 Lambert pass 画出来。截图见
 `docs/model-airfield.png` 与 `docs/model-ifv.png`。
+
+## 7. W3DContainer：一个模型由哪些部件组成
+
+`W3DMesh` 记录名是 `<容器名>.<子对象名>`，容器就是那个列表。577 条
+`W3DContainer` 记录，都是：
+
+```
++0   uint32  reserved = 0
++4   uint32  version  = 1
++8   uint32  count
++12  uint32  header_size = 16
+
+count × 16 字节：
+  +0   uint32  reserved = 0
+  +4   uint32  子对象类型
+  +8   uint32  名字偏移（相对记录起点）
+  +12  uint32  子对象序号
+
+名字区：每个名字 NUL 结尾，按 4 字节对齐补齐
+```
+
+`W3DContainer:ABAIRFIELD`（120 字节，4 个子对象）：
+
+```
+header (0, 1, 4, 16)
+  (0, 12,  80, 2)   "NEWSKIN_FILL"
+  (0,  7,  96, 3)   "NEWSKIN"
+  (0,  7, 104, 4)   "OBBOX02"
+  (0,  7, 112, 5)   "OBBOX01"
+名字区 @80: "NEWSKIN_FILL\0\0\0\0" "NEWSKIN\0" "OBBOX02\0" "OBBOX01\0"
+```
+
+类型字段实测只有两个值：**12 = 网格**、**7 = 碰撞盒**。
+
+这解释了 V7 看到的两份机场网格：
+
+```
+W3DContainer:ABAIRFIELD        → W3DMesh:ABAIRFIELD.NEWSKIN_FILL          1,172,296
+W3DContainer:ABAIRFIELD_BLD_SKN → W3DMesh:ABAIRFIELD_BLD_SKN.NEWSKIN      1,187,300
+```
+
+同一栋建筑有两个变体：`NEWSKIN_FILL` 是静态填充版（无 `w0`，步长 72），
+`_BLD_SKN.NEWSKIN` 是骨骼蒙皮版（有 `w0`，步长 100，28 骨骼）。选哪个由
+`GameObject` 定义里的模型引用决定，和「建筑是否可被摧毁/有动画」相关。
+
+> 类型值的语义目前只有两个样本，`12`/`7` 的对应关系是推断。要确认需要
+> 再统计几条容器记录，把出现的类型值都枚举一遍。
+
+复现：
+
+```bash
+native_probe payload <static.big> data/static.manifest data/static.bin \
+    W3DContainer:ABAIRFIELD cont.raw
+```
