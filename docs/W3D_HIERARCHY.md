@@ -1,0 +1,130 @@
+# W3DHierarchy：骨骼层级与绑定姿态
+
+`static.bin` 里除了 `W3DMesh`（1,554 条）和 `Texture`（1,001 条），还有三样此前
+被漏掉的东西：
+
+| 类型 | 条数 | 作用 |
+| --- | --- | --- |
+| `W3DAnimation` | **1,572** | 关键帧动画 |
+| `W3DContainer` | 577 | 模型容器（一组具名子对象） |
+| **`W3DHierarchy`** | **559** | **骨骼层级 + 绑定姿态** |
+| `W3DCollisionBox` | 566 | 碰撞盒 |
+| `GameObject` | 505 | 对象类型定义 |
+
+> 早期结论「gameobject 定义在零售包里确实不存在」是错的：它们不在 `.xml` 里，
+> 而是 `static.bin` 的记录。`GameObject:AlliedAirfield` 有 90,580 字节。
+
+骨骼是动画的前提，本文只讲 `W3DHierarchy`。
+
+## 1. 记录名与配对
+
+```
+W3DHierarchy:ABAIRFIELD_BLD_SKL   2,812 字节   ← 骨骼
+W3DMesh:ABAIRFIELD_BLD_SKN.NEWSKIN 1,187,300  ← 蒙皮网格
+W3DContainer:ABAIRFIELD_BLD_SKN     88 字节   ← 把网格和子对象收在一起
+W3DAnimation:ABAIRFIELD_BLD_BLD   5,152 字节  ← 动画
+```
+
+`_SKL` 是骨架、`_SKN` 是蒙皮网格，两者靠名字配对。
+
+## 2. 布局：12 字节头 + 每骨骼 100 字节
+
+`W3DHierarchy:ABAIRFIELD_BLD_SKL`（2,812 字节）：
+
+```
++0   uint32  version      = 0
++4   uint32  bone_count   = 28
++8   uint32  header_size  = 12
+
+header_size + bone_count * 100 == payload_size     ← 928 + 12*100 的精确对账
+```
+
+单骨骼 100 字节：
+
+| 偏移 | 类型 | 含义 |
+| --- | --- | --- |
+| +0 | uint32 | 骨骼 id 哈希（和 `stringhashes.xml` 同一套） |
+| +4 | int32 | 父骨骼下标，`0xFFFFFFFF` = 根 |
+| +8 | float3 | **pivot**，相对父的平移 |
+| +20 | float4 | **四元数** (x, y, z, w)，相对父的旋转 |
+| +36 | float[16] | **4×4 矩阵**，行主序 |
+
+矩阵的第四行恒为 `0,0,0,0`，前三行只含缩放与旋转、**不含平移**（平移在 `pivot`）。
+实测大部分骨骼是 `1.25 × 单位矩阵`，个别是 1.0。
+
+## 3. 实测：28 骨骼、单根、树形
+
+```
+version=0 bones=28 payload=2812
+  [0]  id=0xcef3087b  parent=-1  pivot=(0.000, 0.000, 0.000)        quat=(0,0,0,1)
+  [1]  id=0xd7c41e8a  parent=0   pivot=(23.672, 51.306, 5.352)      quat=(0,0,-0.7071,0.7071)
+  [2]  id=0x1d36d766  parent=0   pivot=(23.654, -51.256, 5.352)     quat=(0,0,0.7071,0.7071)
+  [3]  id=0x5e7f3d4b  parent=0   pivot=(-36.136, -50.809, 5.352)    quat=(0,0,0.7071,0.7071)
+  [4]  id=0xf665cad5  parent=0   pivot=(-36.164, 51.290, 5.352)     quat=(0,0,-0.7071,0.7071)
+  [5]  id=0x9a7874e4  parent=0   pivot=(53.873, 0.071, 0.272)
+  [9]  id=0x1d9e7903  parent=0   pivot=(-46.872, 0.242, 0.118)
+  [10] id=0x19aef162  parent=9   pivot=(-0.000, 0.000, 40.786)
+  [11] id=0x187be03b  parent=10  pivot=(-2.400, -0.070, 25.792)
+  ...
+rest world bbox (-50.62, -98.70, 0.00) .. (53.99, 99.11, 91.40)
+```
+
+全部 28 个四元数都是单位长度（误差 < 1e-3），根唯一且是第一根，所有父下标都
+指向更小的下标 —— 一次前向遍历就能算出全部世界变换。
+
+形状和机场对得上：`[1..4]` 是四角塔（y ±51），`[9→10→11]` 是一条竖直链，
+世界 z 到 **91.40** 的中央高塔；`[12..27]` 是四组左右对称的地面结构。
+见 `docs/hierarchy-airfield.png`（俯视 + 侧视）。
+
+## 4. 世界变换怎么算
+
+```
+local[k]  = translate(pivot) * rotate(quat) * scale(matrix)
+world[k]  = (k 是根) ? local[k] : world[parent] * local[k]
+```
+
+`scale` 从矩阵三个行向量的长度取（`matrix` 没有平移，所以行长就是缩放）。
+
+## 5. 还没解决的问题：顶点空间
+
+`W3DMesh` 头部给的两个包围盒差别很大：
+
+```
+header_bbox = (-59.684, -89.514, -0.033) .. (59.832, 89.514, 90.163)
+data_bbox   = (-39.981, -41.846, -25.565) .. (39.981,  41.846, 25.565)
+```
+
+`header_bbox` 和上面算出的骨骼 bbox（z 0..91.4）高度吻合，`data_bbox` 只有
+±40 左右——**顶点原始位置不在绑定姿态里**，得经过骨骼变换才能到最终位置。
+
+但直接套 `world[k]` 得到的 bbox 是 `(-100, -123, -37)..(103, 138, 121)`，
+明显**大于** `header_bbox`，说明还缺一层。
+
+可能的原因，尚未验证：
+
+1. 顶点存的是骨骼局部空间，要乘的是 `world[k] * inverse_bind[k]` 而不是 `world[k]`；
+   但 rest 姿态下两者相乘是单位阵，结果会等于 `data_bbox`，也对不上。
+2. 每个顶点的 `i0` 是**骨骼 remap 表的下标**（记录尾部那串 u16），不是骨骼下标本身。
+   `ABAIRFIELD_BLD_SKN.NEWSKIN` 尾部是 `0000 0005 0006 ... 001c 0000`
+   （26 个 u16，首尾是 0），中间 24 个是 `5..28`——顶点实际用到 24 个骨骼下标
+   `1..24`，与这张表对不上，说明映射还没解对。
+3. 缩放累乘：骨骼 5 的矩阵是 1.25，其子骨骼若也是 1.25，`world` 里的缩放会变成
+   1.5625，顶点被放大——这正好能解释 bbox 偏大。可能需要用「每骨骼自己的
+   scale」而非累乘值。
+
+在把这三个假设验证清楚之前，**不做蒙皮渲染**。静态渲染继续用顶点原始位置
+（建筑是刚体、`w0` 全绑单骨骼，视觉上没有问题，见 `docs/MODEL_RENDER.md`）。
+
+## 6. 复现
+
+```bash
+# 提取载荷
+native_probe payload <static.big> data/static.manifest data/static.bin \
+    W3DHierarchy:ABAIRFIELD_BLD_SKL hier.raw
+
+# 解析并导出骨架线段 OBJ
+native_probe hier hier.raw skeleton.obj
+```
+
+`native/include/w3dhierarchy.hpp` 提供 `parse_w3d_hierarchy()`、
+`inverse_bind_matrix()`（按需取逆）与 `write_hierarchy_obj()`。

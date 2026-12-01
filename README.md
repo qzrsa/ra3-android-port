@@ -34,6 +34,8 @@
 | 地形高度编码 | u16 高度图是世界高度的 1/32 定点（`6,400 / 200 = 32`，两个锚点来自陆地平台与 `GlobalWaterSettings`）；1 格 = 8 世界单位，港池台坎 1,024 u16 = 4 格，先前的「幕墙」是值域归一化把它放大成 34 格所致，见 `docs/ASSET_STREAM_FORMAT.md` 第 13 节 |
 | 水面 | `GlobalWaterSettings` 的 200 换算成 u16 6,400 后落在陆地平台高度，水面平面略低于地面靠深度测试遮挡；原先把世界高度和 u16 直接比较导致水面永远不生成，见 `docs/terrain-water.png` |
 | 包加载链 | `.SkuDef` 是级联清单，1.12 递归拉到 1.0 共 13 层 30 个包；后加载的包覆盖前面的（实测 353 个资源被补丁覆盖），`BigSet` 复刻这一语义，MOD 只需在链尾 `add-big`，见 `docs/SKUDEF_LOAD_ORDER.md` |
+| 骨骼层级 | `W3DHierarchy` 记录为 12 字节头 + 每骨骼 100 字节（id / 父 / pivot / 四元数 / 4×4 缩放旋转矩阵），`ABAIRFIELD_BLD_SKL` 28 骨骼单根树，rest world bbox 与机场的四角塔加中央高塔吻合，见 `docs/W3D_HIERARCHY.md` |
+| 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |
 
 ## 目录
 
@@ -46,6 +48,7 @@
 - `docs/W3D_MESH_FORMAT.md`：`W3DMesh` 记录的字段级布局（分区、顶点声明、材质块、坐标约定）。
 - `docs/MODEL_RENDER.md`：设备端真实模型渲染管线与已知缺口。
 - `docs/SKUDEF_LOAD_ORDER.md`：`.SkuDef` 包加载链、覆盖顺序与 MOD 接入方式。
+- `docs/W3D_HIERARCHY.md`：`W3DHierarchy` 骨骼层级与绑定姿态，含未解决的顶点空间问题。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelRenderer.java` / `ModelViewerActivity.java`：模型查看器。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelPass.java`：地形场景里的实例化模型通道（自带 program 与 `uMvp`）。
 - `native/build_android.sh`：一条命令编译 `libra3native.so` 并放进 `jniLibs`。

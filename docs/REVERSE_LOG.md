@@ -676,3 +676,64 @@ archives 30  unique 16996  shadowed 353
 
 **没做**：Android 侧 JNI 仍是单包入口，`set-search-path` 的散文件覆盖语义
 也没实现（MOD 若走 loose 文件而非 big 包才需要）。
+
+---
+
+## V11 —— 骨骼层级（W3DHierarchy）
+
+**先纠正一个 V7 的错判**：`static.bin` 里不止有模型和贴图。按记录名前缀统计
+12,039 条记录，除了 `W3DMesh`（1,554）和 `Texture`（1,001），还有：
+
+```
+W3DAnimation:    1572     ← 动画关键帧
+W3DContainer:     577     ← 模型容器
+W3DCollisionBox:  566
+W3DHierarchy:     559     ← 骨骼层级 + 绑定姿态
+GameObject:       505     ← 对象类型定义（GameObject:AlliedAirfield 90,580 字节）
+```
+
+早前结论「gameobject 定义在零售包里确实不存在」是错的 —— 它们不在 `.xml` 里，
+而是 `static.bin` 的记录。
+
+**W3DHierarchy 布局**（`ABAIRFIELD_BLD_SKL`，2,812 字节）：
+
+```
++0  u32 version = 0
++4  u32 bone_count = 28
++8  u32 header_size = 12
+   12 + 28*100 == 2812   ← 精确对账
+
+每骨骼 100 字节：
+  +0   u32 id_hash
+  +4   i32 parent (0xFFFFFFFF = 根)
+  +8   float3 pivot       相对父的平移
+  +20  float4 quat        相对父的旋转，全部是单位四元数
+  +36  float[16] matrix   行主序 4x4，第四行恒 0，前三行只含缩放/旋转
+```
+
+矩阵里没有平移（平移在 pivot 里），大部分是 `1.25 × I`。
+
+**验证**：28 骨骼、单根、父下标恒小于自身；rest world bbox
+`(-50.62,-98.70,0)..(53.99,99.11,91.40)`，形状是机场的四角塔（y ±51）+ 中央
+高塔（z 到 91.4）+ 四组对称地面结构，见 `docs/hierarchy-airfield.png`。
+
+**新增**
+
+- `native/include/w3dhierarchy.hpp` / `src/w3dhierarchy.cpp`：
+  `parse_w3d_hierarchy()`（全程越界校验）、`inverse_bind_matrix()`、
+  `write_hierarchy_obj()`（每骨骼一段线，OBJ 直接看骨架）。
+- 探针 `hier <payload> [out.obj]`，顺带打印 rest world 包围盒。
+- 探针 `manifest <big> <entry> all`，一次导出全部 12,039 条记录。
+
+**卡在哪**：顶点空间。
+
+```
+header_bbox = (-59.68,-89.51,-0.03)..(59.83,89.51,90.16)   ← 与骨骼 bbox 吻合
+data_bbox   = (-39.98,-41.85,-25.57)..(39.98,41.85,25.57)  ← 顶点原始位置
+```
+
+顶点不在绑定姿态里，要过骨骼变换才能到最终位置。但直接套 `world[k]` 得到
+`(-100,-123,-37)..(103,138,121)`，**比 header 大**，说明还缺一层。三个候选项
+（inverse bind / i0 是 remap 表下标 / 缩放不该累乘）写在
+`docs/W3D_HIERARCHY.md` 第 5 节，验证清楚之前不做蒙皮渲染 —— 静态渲染继续用
+顶点原始位置（刚体建筑视觉上没问题）。

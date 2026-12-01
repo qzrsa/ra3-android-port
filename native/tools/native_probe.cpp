@@ -4,6 +4,7 @@
 #include "map_file.hpp"
 #include "skudef.hpp"
 #include "big_set.hpp"
+#include "w3dhierarchy.hpp"
 #include "w3dmesh.hpp"
 #include "dds.hpp"
 
@@ -400,6 +401,37 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "hier") {
+            if (argc < 3) return 2;
+            const std::vector<uint8_t> payload = read_file(argv[2]);
+            const auto hierarchy = parse_w3d_hierarchy(payload);
+            if (!hierarchy.ok) throw std::runtime_error("hierarchy parse failed: " + hierarchy.error);
+            std::cout << "version=" << hierarchy.version
+                      << " bones=" << hierarchy.bones.size()
+                      << " payload=" << payload.size() << "\n";
+            float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+            for (size_t i = 0; i < hierarchy.bones.size(); ++i) {
+                const auto& bone = hierarchy.bones[i];
+                const float* w = hierarchy.world(i);
+                for (int a = 0; a < 3; ++a) {
+                    lo[a] = std::min(lo[a], w[3 + a * 4]);
+                    hi[a] = std::max(hi[a], w[3 + a * 4]);
+                }
+                std::cout << "  [" << i << "] id=0x" << std::hex << bone.id << std::dec
+                          << " parent=" << bone.parent
+                          << " pivot=(" << bone.pivot[0] << ", " << bone.pivot[1] << ", "
+                          << bone.pivot[2] << ")"
+                          << " quat=(" << bone.quat[0] << ", " << bone.quat[1] << ", "
+                          << bone.quat[2] << ", " << bone.quat[3] << ")\n";
+            }
+            std::cout << "rest world bbox (" << lo[0] << ", " << lo[1] << ", " << lo[2]
+                      << ") .. (" << hi[0] << ", " << hi[1] << ", " << hi[2] << ")\n";
+            if (argc > 3) {
+                std::cout << (write_hierarchy_obj(hierarchy, argv[3]) ? "wrote " : "failed ")
+                          << argv[3] << "\n";
+            }
+            return 0;
+        }
         if (cmd == "chunks") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);
@@ -579,7 +611,10 @@ int main(int argc, char** argv) {
                 std::cout << "  type 0x" << std::hex << o.first << std::dec
                           << " records=" << o.second << "\n";
             }
-            for (size_t i = 0; i < cat.records.size() && i < 10; ++i) {
+            // `manifest <big> <entry> all` dumps every record; the default keeps
+            // the summary short.
+            const bool print_all = argc > 4;
+            for (size_t i = 0; i < cat.records.size() && (print_all || i < 10); ++i) {
                 const auto& rec = cat.records[i];
                 std::cout << "  [" << i << "] " << rec.name
                           << " id=0x" << std::hex << rec.id_hash << std::dec
