@@ -62,4 +62,22 @@ public final class NativeBridge {
 
     /** Human readable dump of a mesh payload header, for logging. */
     public static native String nativeMeshSummary(String meshPath);
+
+    /**
+     * Lists the object type names inside a model pack (see the modelpack probe
+     * command). Order matches the index accepted by nativeModelPackMesh().
+     */
+    public static native String[] nativeModelPackInfo(String packPath);
+
+    /**
+     * Decodes one model pack entry.
+     *
+     * Returns a four element Object[]:
+     *   [0] float[]  vertices, 8 floats each, already converted to Y-up
+     *   [1] short[]  triangle indices
+     *   [2] int[]    texture size {width, height}, {0, 0} when absent
+     *   [3] byte[]   RGBA8 pixels, empty when absent
+     * Any element is null when the entry cannot be decoded.
+     */
+    public static native Object[] nativeModelPackMesh(String packPath, int index);
 }

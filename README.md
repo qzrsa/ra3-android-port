@@ -29,6 +29,8 @@
 | 模型解析 | `W3DMesh` 记录可解析成顶点/索引缓冲：96 字节头 + 三角形平面表 + 索引 + 材质块 + 顶点区段 + 自描述顶点声明 + 骨骼表，1,172,296 字节的载荷能被精确解释干净，见 `docs/W3D_MESH_FORMAT.md` |
 | 贴图解码 | 自写 DXT1/DXT3/DXT5 解码器，与 Pillow 输出逐像素一致；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
 | 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
+| 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格与配套贴图打包成 `RA3MPK01`；tutorial 图解析出 18 种类型 / 66,225 面 / 11.3 MB |
+| 场景内真实建筑 | 地形场景里按 `modelScale = 格宽/10` 与地形高度实例化真实网格，替换先前的启发式盒体；顶点在 JNI 侧做 Z-up→Y-up 与最低点基线归零，实测 6 栋建筑正确站立在地形上，见 `docs/model-scene.png` |
 
 ## 目录
 
@@ -41,6 +43,8 @@
 - `docs/W3D_MESH_FORMAT.md`：`W3DMesh` 记录的字段级布局（分区、顶点声明、材质块、坐标约定）。
 - `docs/MODEL_RENDER.md`：设备端真实模型渲染管线与已知缺口。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelRenderer.java` / `ModelViewerActivity.java`：模型查看器。
+- `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelPass.java`：地形场景里的实例化模型通道（自带 program 与 `uMvp`）。
+- `native/build_android.sh`：一条命令编译 `libra3native.so` 并放进 `jniLibs`。
 - `tools/analyze_pe.py` / `tools/extract_type_names.py`：二进制静态 triage 与类型名导出。
 - `analysis/`：PE 静态分析 JSON 与引擎类型名清单。
 - `docs/BIG4_FORMAT.md`：容器格式说明。

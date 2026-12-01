@@ -79,3 +79,62 @@ V8 之前解析器把 `mesh_count == 0` 当错误，导致这类 840 面的部�
 3. **子部件是分开的记录**。载具的车体、炮塔、升级件分别是独立的
    `W3DMesh:<车>.<部件>`，要拼成一辆完整的车需要 `.w3x` 里的挂点信息。
    现阶段一次只显示一个部件。
+
+## 5. 接进地形场景（V9）
+
+`ModelViewerActivity` 只看单个模型；V9 起同一批网格也能站在地形场景里。
+
+**数据通路**
+
+```
+modelpack 探针  →  tutorial.pak (RA3MPK01)
+   类型名 + 每种模型的 mesh/tex 载荷
+NativeBridge.nativeModelPackInfo(pack)     →  String[] 类型名
+NativeBridge.nativeModelPackMesh(pack, i)  →  Object[]{float[], short[], int[], byte[]}
+TerrainViewerActivity.loadModelPack()      →  renderer.setModelPack(...)
+TerrainRenderer.buildObjects()             →  命中类型则记实例、跳过盒体
+ModelPass.draw()                           →  每实例 T·Rz(yaw)·S(scale)
+```
+
+**世界比例**：`modelScale = (2 / max(w, ht)) / WORLD_SCALE`，即
+1 个网格单位 = 0.1 个地格。盟军机场 96×141 单位 ≈ 9.6×14.1 格，实测与地形贴合。
+
+**坐标**：W3DMesh 是 Z 轴向上，地形场景 Y 轴向上、地图 Y 沿 −Z，所以在 JNI 里一次
+性做 `(x, y, z) → (x, z, −y)`，法线同变换，Java 侧不再管坐标系。
+
+**基线归零**：网格顶点以资产原点为中心而不在底面，`SovietWarFactory` 顶点最低
+到 −41.15 单位。解码时先扫描出 `baseline = min(pz)`，全体顶点减去它，摆位时
+把 `y` 直接设成该格地形高度即可站在地上。
+
+**三个把模型藏起来的坑**（都已在代码注释里标注）
+
+1. `ModelPass.ready()` 原先要求 `program != 0`，而 program 只在 `draw()` 里惰性
+   创建 —— 互相等待，一帧都没提交过。现在 `ready()` 只看 `modelCount > 0`。
+2. 顶点基线偏移（见上），否则建筑大半埋进地里。
+3. 相机。旧的伪轨道相机用「平移向量 + 绕轴旋转」，`panX/panY` 和世界坐标没有
+   可读关系，`focus` 一调就钻到地面以下。改成显式 `target` + `Matrix.setLookAtM`，
+   `pan()` 沿相机地面右/前向量移动 target。
+
+**调试入口**
+
+```
+adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
+  --es bigpath    /sdcard/Android/data/com.qzrsa.ra3port/files/MapsTutorial.big \
+  --es mapname    data/maps/official/tutorial_controls_smith/tutorial_controls_smith.map \
+  --es terrainbig /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big \
+  --es modelpack  /sdcard/Android/data/com.qzrsa.ra3port/files/tutorial.pak \
+  --es gallery    SovietWarFactory,SovietBarracks,JapanWarFactory,JapanBarracks,SovietPowerPlant,JapanPowerPlant
+```
+
+- `gallery=<类型,...>`：地图中心按 3 列网格（22 格间距）把模型按真实比例摆好并取景。
+- `focus=<类型>`：相机落到该类型的第一个摆位。
+
+实测画面：`docs/model-scene.png`（6 栋建筑）、`docs/model-scene-focus.png`
+（苏军电厂单体，红色环带与冷却塔清晰可辨）。
+
+**还没做**
+
+- 挂点/材质参数（`NormalMap`、`SpecMap`、`DamagedTexture`）未使用，只取
+  `DiffuseTexture` 的 mip 0。
+- 这张 tutorial 图 `ObjectsList` 里几乎不摆建筑（建筑由脚本运行时建造），
+  所以"类型 → 模型"只命中 5 个步兵摆位，建筑验证靠 `gallery`。

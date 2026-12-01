@@ -1,0 +1,229 @@
+package com.qzrsa.ra3port.gles;
+
+import android.opengl.GLES20;
+import android.opengl.Matrix;
+import android.util.Log;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
+
+/**
+ * Draws the real W3DMesh geometry of the base buildings inside the terrain
+ * scene.
+ *
+ * <p>Kept separate from {@link TerrainRenderer} on purpose: the terrain shader
+ * bakes world positions into its vertex buffer and therefore has no model
+ * matrix, while these meshes are instanced (one mesh, many placements). A
+ * second tiny program with its own {@code uMvp} keeps both simple.
+ *
+ * <p>Vertices arrive already converted to the terrain's Y-up world layout, so
+ * the only per instance transform is {@code T(position) * Rz(yaw) * S(scale)}.
+ */
+public final class ModelPass {
+
+    private static final String TAG = "ra3port";
+    private static final int FPV = 8;               // px py pz nx ny nz u v
+    private static final int BYTES_PER_VERTEX = FPV * 4;
+
+    private static final String VERTEX_SHADER =
+            "uniform mat4 uMvp;\n"
+            + "uniform vec3 uLightDir;\n"
+            + "uniform vec3 uAmbient;\n"
+            + "uniform vec3 uDiffuse;\n"
+            + "attribute vec3 aPos;\n"
+            + "attribute vec3 aNormal;\n"
+            + "attribute vec2 aUv;\n"
+            + "varying vec3 vLight;\n"
+            + "varying vec2 vUv;\n"
+            + "void main() {\n"
+            + "    vUv = vec2(aUv.x, 1.0 - aUv.y);\n"
+            + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.12);\n"
+            + "    vLight = uAmbient + uDiffuse * ndl;\n"
+            + "    gl_Position = uMvp * vec4(aPos, 1.0);\n"
+            + "}\n";
+
+    private static final String FRAGMENT_SHADER =
+            "precision mediump float;\n"
+            + "varying vec3 vLight;\n"
+            + "varying vec2 vUv;\n"
+            + "uniform sampler2D uTexture;\n"
+            + "uniform float uTextured;\n"
+            + "void main() {\n"
+            + "    vec3 base = vec3(0.62, 0.65, 0.70);\n"
+            + "    if (uTextured > 0.5) base = texture2D(uTexture, vUv).rgb;\n"
+            + "    gl_FragColor = vec4(base * vLight, 1.0);\n"
+            + "}\n";
+
+    private int program;
+    private int aPos = -1;
+    private int aNormal = -1;
+    private int aUv = -1;
+    private int uMvp = -1;
+    private int uLightDir = -1;
+    private int uAmbient = -1;
+    private int uDiffuse = -1;
+    private int uTexture = -1;
+    private int uTextured = -1;
+
+    private int modelCount;
+    private FloatBuffer[] buffers;
+    private ShortBuffer[] indices;
+    private int[] textureIds;
+    private int[] textureSizes;
+
+    private final float[] modelMatrix = new float[16];
+    private final float[] mvp = new float[16];
+    private int drawnInstances;
+
+    /** Uploads decoded vertex/index/texture data; must run on the GL thread. */
+    public void setModels(float[][] verts, short[][] tris, int[][] texSize, byte[][] texPixels) {
+        releaseTextures();
+        modelCount = verts == null ? 0 : verts.length;
+        buffers = new FloatBuffer[modelCount];
+        indices = new ShortBuffer[modelCount];
+        textureIds = new int[modelCount];
+        textureSizes = new int[modelCount];
+        for (int i = 0; i < modelCount; ++i) {
+            buffers[i] = ByteBuffer.allocateDirect(verts[i].length * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            buffers[i].put(verts[i]).position(0);
+            indices[i] = ByteBuffer.allocateDirect(tris[i].length * 2)
+                    .order(ByteOrder.nativeOrder()).asShortBuffer();
+            indices[i].put(tris[i]).position(0);
+            if (texSize != null && texPixels != null && i < texSize.length
+                    && texSize[i][0] > 0 && texPixels[i] != null
+                    && texPixels[i].length >= texSize[i][0] * texSize[i][1] * 4) {
+                final int[] ids = new int[1];
+                GLES20.glGenTextures(1, ids, 0);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0]);
+                final ByteBuffer pixels = ByteBuffer.allocateDirect(texPixels[i].length)
+                        .order(ByteOrder.nativeOrder());
+                pixels.put(texPixels[i]).position(0);
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                        texSize[i][0], texSize[i][1], 0,
+                        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels);
+                GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                        GLES20.GL_LINEAR_MIPMAP_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                        GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                        GLES20.GL_REPEAT);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                        GLES20.GL_REPEAT);
+                textureIds[i] = ids[0];
+                textureSizes[i] = texSize[i][0];
+            }
+        }
+        Log.i(TAG, "model pass loaded " + modelCount + " meshes");
+    }
+
+    public boolean ready() {
+        // The GL program is created lazily inside draw(), so it must not be part
+        // of this test: requiring it here would keep draw() from ever running.
+        return modelCount > 0;
+    }
+
+    public int instanceCount() {
+        return drawnInstances;
+    }
+
+    private void initIfNeeded() {
+        if (program != 0) return;
+        final int vs = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
+        final int fs = compile(GLES20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+        program = GLES20.glCreateProgram();
+        GLES20.glAttachShader(program, vs);
+        GLES20.glAttachShader(program, fs);
+        GLES20.glLinkProgram(program);
+        aPos = GLES20.glGetAttribLocation(program, "aPos");
+        aNormal = GLES20.glGetAttribLocation(program, "aNormal");
+        aUv = GLES20.glGetAttribLocation(program, "aUv");
+        uMvp = GLES20.glGetUniformLocation(program, "uMvp");
+        uLightDir = GLES20.glGetUniformLocation(program, "uLightDir");
+        uAmbient = GLES20.glGetUniformLocation(program, "uAmbient");
+        uDiffuse = GLES20.glGetUniformLocation(program, "uDiffuse");
+        uTexture = GLES20.glGetUniformLocation(program, "uTexture");
+        uTextured = GLES20.glGetUniformLocation(program, "uTextured");
+    }
+
+    /**
+     * @param inst     five floats per instance: model index, x, y, z, yaw
+     * @param scale    mesh units to normalized scene units
+     */
+    public void draw(float[] projectionView, float[] inst, int count, float scale,
+                     float[] lightDir, float[] ambient, float[] diffuse) {
+        if (inst == null || count == 0) return;
+        initIfNeeded();
+        if (program == 0) return;
+        GLES20.glUseProgram(program);
+        GLES20.glUniform3f(uLightDir, lightDir[0], lightDir[1], lightDir[2]);
+        GLES20.glUniform3f(uAmbient, ambient[0], ambient[1], ambient[2]);
+        GLES20.glUniform3f(uDiffuse, diffuse[0], diffuse[1], diffuse[2]);
+        GLES20.glUniform1i(uTexture, 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+
+        drawnInstances = 0;
+        for (int i = 0; i < count; ++i) {
+            final int o = i * 5;
+            final int model = (int) inst[o];
+            if (model < 0 || model >= modelCount) continue;
+            final FloatBuffer vb = buffers[model];
+            final ShortBuffer ib = indices[model];
+            if (vb == null || ib == null || ib.capacity() == 0) continue;
+
+            Matrix.setIdentityM(modelMatrix, 0);
+            Matrix.translateM(modelMatrix, 0, inst[o + 1], inst[o + 2], inst[o + 3]);
+            Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(-inst[o + 4]), 0f, 1f, 0f);
+            Matrix.scaleM(modelMatrix, 0, scale, scale, scale);
+            Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
+            GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
+
+            if (textureIds[model] != 0) {
+                GLES20.glUniform1f(uTextured, 1f);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
+            } else {
+                GLES20.glUniform1f(uTextured, 0f);
+            }
+
+            vb.position(0);
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+            GLES20.glEnableVertexAttribArray(aPos);
+            vb.position(3);
+            GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+            GLES20.glEnableVertexAttribArray(aNormal);
+            vb.position(6);
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+            GLES20.glEnableVertexAttribArray(aUv);
+            ib.position(0);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                    GLES20.GL_UNSIGNED_SHORT, ib);
+            ++drawnInstances;
+        }
+        GLES20.glDisableVertexAttribArray(aPos);
+        GLES20.glDisableVertexAttribArray(aNormal);
+        GLES20.glDisableVertexAttribArray(aUv);
+    }
+
+    private void releaseTextures() {
+        if (textureIds == null) return;
+        for (int id : textureIds) {
+            if (id != 0) GLES20.glDeleteTextures(1, new int[]{id}, 0);
+        }
+        textureIds = null;
+    }
+
+    private static int compile(int type, String source) {
+        final int shader = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(shader, source);
+        GLES20.glCompileShader(shader);
+        final int[] ok = new int[1];
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) {
+            Log.e(TAG, "model shader failed: " + GLES20.glGetShaderInfoLog(shader));
+        }
+        return shader;
+    }
+}

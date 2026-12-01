@@ -467,3 +467,78 @@ native_probe tex  <payload> [out.ppm]     解码 DDS，打印尺寸/格式/mip
    的启发式盒体换成真实建筑。
 2. 找蒙皮绑定矩阵（`static.relo` 或父级元数据），解锁动画。
 3. 解析 `.w3x` 元数据里的挂点/材质文件名，把载具车体与炮塔拼成整辆。
+
+---
+
+## V9 —— 真实模型接入地形场景（2026-12-01）
+
+**目标**：把 `ObjectsList` 里的对象类型换成真实 W3DMesh 几何，在地形场景里原地渲染，
+替换 V5 起的启发式彩色盒体。
+
+**模型包（`modelpack` 探针命令）**
+
+```
+native_probe modelpack <static.bin> <static.manifest> <map.bin> <map> <mapentry> <out.pak>
+```
+
+流程：读地图 `ObjectsList` 的类型名 → 按阵营前缀换算出资产 stem（Allied→`AB`/`AU`、
+Soviet→`SB`/`SU`、Japan→`JB`/`JU`，后缀优先级 `_bld_skn` > `_skn` > `_bld` > `""`）
+→ 在 `static.bin` 的 1,554 条 `W3DMesh` 记录里查同 stem 的网格与其配套 `Texture:`
+记录 → 写 `RA3MPK01` 包（类型名 + 尺寸 + 载荷）。
+
+关键修复：`static.bin` 是 `90 FB` 宽头 RefPack，必须先 `refpack_decompress` 再按偏移取
+载荷，否则 `fwrite` 静默写出 0 字节。
+
+tutorial 地图实测：
+
+```
+types=18 payload=11308148 bytes
+SovietAntiVehicleInfantry  mesh=  184072 tex=  22012
+JapanWarFactory            mesh=  260384 tex= 174916
+SovietWarFactory           mesh=  918564 tex= 174916
+SovietBarracks             mesh=  838140 ...  合计 18 种 / 66,225 面
+```
+
+**JNI**
+
+`nativeModelPackInfo(pack)` → `String[]` 类型名；`nativeModelPackMesh(pack, i)` →
+`Object[]{float[8/顶点] Y-up 顶点, short[] 索引, int[]{w,h}, byte[] RGBA}`。顶点在 C++
+侧完成 `(x, y, z) → (x, z, -y)` 与**基线归零**（见下）。
+
+**三个把模型"藏起来"的坑**
+
+1. `ModelPass.ready()` 判 `program != 0`，而 program 只在 `draw()` 里惰性创建 ——
+   互相等待，模型一次都没提交。改成只看 `modelCount > 0`。
+2. 网格顶点以资产原点为中心、**不在底面**（`SovietWarFactory` 顶点 Z 低到 −41.15），
+   直接落位会有一大截埋进地里。解码时先求最低点 `baseline`，全体顶点减掉它。
+3. 相机。V5 起用的是「平移向量 + 绕轴旋转」拼出来的伪轨道相机，`panX/panY` 与世界
+   坐标没有可读关系，`focus` 一调就把视点送到地面以下。改成标准 orbit：
+   显式 `target` + `gluLookAt` 等价实现（`Matrix.setLookAtM`），
+   `pan()` 沿相机地面右向量与前向量移动 target。
+
+**设备实测（192.168.11.111:5555，tutorial_controls_smith）**
+
+```
+gallery placed 6/6 types
+mesh 235x310 quads 18018 atlas 1024x2048 tex 1 boxes 1228/2156 models 11 water on@200
+model pass loaded 18 meshes
+pack mesh 16 baseline=-38.334 verts=4871
+```
+
+`models 11` = 地图自带的 5 个 `SovietAntiVehicleInfantry` 摆位 + 6 个展台建筑。
+截图 `docs/model-scene.png`（6 栋建筑站在地形上）、`docs/model-scene-focus.png`。
+
+**两个调试入口（intent extra）**
+
+- `focus=<类型名>`：把相机落到该类型的第一个摆位，`distance=0.11 / pitch=0.55`。
+- `gallery=<逗号分隔类型名>`：在 map 中心按 3 列网格、22 格间距把指定模型按**真实
+  世界比例**摆到地形上并自动取景，用来验证几何/贴图/尺度，不污染地图数据。
+
+**已知缺口**
+
+- 这张 tutorial 图几乎不摆建筑（`ObjectsList` 里 2,156 个对象以路面、人行道、植被
+  为主，建筑是脚本运行时造的），所以"对象类型 → 模型"命中率低（5 个摆位）。
+  地图缩放/建造逻辑跑起来之前，这条路只能靠 `gallery` 验证。
+- 挂点、材质参数（`NormalMap` / `SpecMap` / `DamagedTexture`）尚未使用，只取
+  `DiffuseTexture` 的 Mip 0。
+- 地形中部有两道垂直"幕墙"，是 V8 遗留的高度图解码问题，与本轮无关，待查。

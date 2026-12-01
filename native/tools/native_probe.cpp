@@ -10,11 +10,20 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
+
+std::string lower(const std::string& in) {
+    std::string out = in;
+    for (char& c : out) {
+        if (c >= 65 && c <= 90) c = static_cast<char>(c - 65 + 97);
+    }
+    return out;
+}
 
 std::string hex32(uint32_t value) {
     std::ostringstream oss;
@@ -379,6 +388,18 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "objectlist") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto objects = parse_objects(big.read(*entry));
+            for (const auto& object : objects) {
+                std::cout << object.name << "|" << object.x << "|" << object.y << "|"
+                          << object.z << "|" << object.angle << '\n';
+            }
+            return 0;
+        }
         if (cmd == "types") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);
@@ -611,6 +632,157 @@ int main(int argc, char** argv) {
                 std::fclose(f);
                 std::cout << "ppm=" << argv[3] << "\n";
             }
+            return 0;
+        }
+
+        if (cmd == "modelpack") {
+            // modelpack <staticbig> <manifest> <bin> <mapbig> <mapentry> <out.pak>
+            if (argc < 8) return 2;
+            BigArchive sbig(argv[2]);
+            const BigEntry* man_entry = sbig.find(argv[3]);
+            const BigEntry* bin_entry = sbig.find(argv[4]);
+            if (!man_entry || !bin_entry) throw std::runtime_error("stream entry not found");
+            std::vector<uint8_t> man = sbig.read(*man_entry);
+            if (is_refpack(man)) man = refpack_decompress(man).data;
+            std::vector<uint8_t> bin = sbig.read(*bin_entry);
+            // static.bin uses the wide 90 FB RefPack header, so the record
+            // offsets only line up after decompression.
+            if (is_refpack(bin)) bin = refpack_decompress(bin).data;
+            const auto cat = catalog_manifest(man);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+
+            std::vector<uint64_t> offsets(cat.records.size(), 0);
+            {
+                uint64_t cur = 4;
+                for (size_t i = 0; i < cat.records.size(); ++i) {
+                    offsets[i] = cur;
+                    cur += cat.records[i].size;
+                }
+            }
+            // Stem -> record index. Object type names reach the art through the
+            // AB/SB/JB (buildings) and AU/SU/JU (units) faction prefixes.
+            std::map<std::string, size_t> mesh_by_stem, tex_by_stem;
+            for (size_t i = 0; i < cat.records.size(); ++i) {
+                const auto& rec = cat.records[i];
+                if (rec.type_hash == 0xc2b1a262u) {
+                    const std::string& n = rec.name;
+                    if (n.size() < 9 || n.compare(0, 8, "W3DMesh:") != 0) continue;
+                    const std::string body = n.substr(8);
+                    const size_t dot = body.find('.');
+                    const std::string part = dot == std::string::npos ? std::string() : body.substr(dot + 1);
+                    const std::string stem = lower(dot == std::string::npos ? body : body.substr(0, dot));
+                    auto it = mesh_by_stem.find(stem);
+                    // Prefer the main body record over the attachment parts.
+                    if (it == mesh_by_stem.end() || lower(part) == "newskin") mesh_by_stem[stem] = i;
+                } else if (rec.type_hash == 0x21e727dau) {
+                    const std::string& n = rec.name;
+                    if (n.size() < 9 || n.compare(0, 8, "Texture:") != 0) continue;
+                    tex_by_stem[lower(n.substr(8))] = i;
+                }
+            }
+
+            BigArchive mbig(argv[5]);
+            const BigEntry* m_entry = mbig.find(argv[6]);
+            if (!m_entry) throw std::runtime_error("map entry not found");
+            const auto objects = parse_objects(mbig.read(*m_entry));
+            std::cout << "objects=" << objects.size() << " mesh_stems=" << mesh_by_stem.size()
+                      << " textures=" << tex_by_stem.size() << std::endl;
+
+            struct Packed {
+                std::string type;
+                size_t mesh_record = 0;
+                size_t tex_record = 0;
+                bool has_tex = false;
+            };
+            std::vector<Packed> pack;
+            std::map<std::string, int> seen;
+            for (const auto& obj : objects) {
+                if (seen.count(obj.name)) continue;
+                const std::string t = lower(obj.name);
+                std::vector<std::string> bases;
+                if (t.compare(0, 7, "allied") == 0) {
+                    bases.push_back("ab" + t.substr(7));
+                    bases.push_back("au" + t.substr(7));
+                } else if (t.compare(0, 6, "soviet") == 0) {
+                    bases.push_back("sb" + t.substr(6));
+                    bases.push_back("su" + t.substr(6));
+                } else if (t.compare(0, 5, "japan") == 0) {
+                    bases.push_back("jb" + t.substr(5));
+                    bases.push_back("ju" + t.substr(5));
+                } else {
+                    bases.push_back(t);
+                }
+
+                int hit = -1;
+                std::string hit_stem;
+                const char* suffixes[] = {"_bld_skn", "_skn", "_bld", ""};
+                for (size_t b = 0; b < bases.size() && hit < 0; ++b) {
+                    for (size_t s = 0; s < 4; ++s) {
+                        const std::string probe = bases[b] + suffixes[s];
+                        auto it = mesh_by_stem.find(probe);
+                        if (it != mesh_by_stem.end()) {
+                            hit = static_cast<int>(it->second);
+                            hit_stem = probe;
+                            break;
+                        }
+                    }
+                }
+                if (hit < 0) {
+                    seen[obj.name] = -1;
+                    continue;
+                }
+                std::string tex_stem = hit_stem;
+                const std::string tail1 = "_bld_skn";
+                const std::string tail2 = "_skn";
+                if (tex_stem.size() > tail1.size() &&
+                    tex_stem.compare(tex_stem.size() - tail1.size(), tail1.size(), tail1) == 0) {
+                    tex_stem = tex_stem.substr(0, tex_stem.size() - tail1.size());
+                } else if (tex_stem.size() > tail2.size() &&
+                           tex_stem.compare(tex_stem.size() - tail2.size(), tail2.size(), tail2) == 0) {
+                    tex_stem = tex_stem.substr(0, tex_stem.size() - tail2.size());
+                }
+                Packed entry;
+                entry.type = obj.name;
+                entry.mesh_record = static_cast<size_t>(hit);
+                auto it = tex_by_stem.find(tex_stem);
+                if (it == tex_by_stem.end()) it = tex_by_stem.find(tex_stem + "_d");
+                if (it != tex_by_stem.end()) {
+                    entry.has_tex = true;
+                    entry.tex_record = it->second;
+                }
+                seen[obj.name] = static_cast<int>(pack.size());
+                pack.push_back(entry);
+            }
+            std::cout << "resolved_types=" << pack.size() << std::endl;
+
+            FILE* out = std::fopen(argv[7], "wb");
+            if (!out) throw std::runtime_error("cannot write pack");
+            std::fwrite("RA3MPK01", 1, 8, out);
+            const uint32_t count = static_cast<uint32_t>(pack.size());
+            std::fwrite(&count, 4, 1, out);
+            for (const auto& e : pack) {
+                const uint32_t mesh_size = cat.records[e.mesh_record].size;
+                const uint32_t tex_size = e.has_tex ? cat.records[e.tex_record].size : 0u;
+                const uint16_t name_len = static_cast<uint16_t>(e.type.size());
+                std::fwrite(&name_len, 2, 1, out);
+                std::fwrite(e.type.data(), 1, name_len, out);
+                std::fwrite(&mesh_size, 4, 1, out);
+                std::fwrite(&tex_size, 4, 1, out);
+            }
+            uint64_t total = 0;
+            for (const auto& e : pack) {
+                const auto& rec = cat.records[e.mesh_record];
+                std::fwrite(bin.data() + offsets[e.mesh_record], 1, rec.size, out);
+                total += rec.size;
+                if (e.has_tex) {
+                    const auto& trec = cat.records[e.tex_record];
+                    std::fwrite(bin.data() + offsets[e.tex_record], 1, trec.size, out);
+                    total += trec.size;
+                }
+            }
+            std::fclose(out);
+            std::cout << "pack=" << argv[7] << " types=" << pack.size()
+                      << " payload=" << total << " bytes" << std::endl;
             return 0;
         }
 

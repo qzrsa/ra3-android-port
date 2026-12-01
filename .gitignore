@@ -8,3 +8,7 @@ native/libra3native.so
 extracted/
 __pycache__/
 *.pyc
+
+# host-only build artefacts
+*.pdb
+*.exe

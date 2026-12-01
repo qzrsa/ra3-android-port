@@ -22,6 +22,14 @@ public class TerrainViewerActivity extends Activity {
     public static final String EXTRA_BIGPATH = "bigpath";
     public static final String EXTRA_MAPNAME = "mapname";
     public static final String EXTRA_TERRAINBIG = "terrainbig";
+    public static final String EXTRA_MODELPACK = "modelpack";
+    /** Optional object type name; the camera drops onto the first placement of it. */
+    public static final String EXTRA_FOCUS = "focus";
+    /**
+     * Optional comma separated list of model type names. Each one is stood on the
+     * map at true world scale so decoded geometry can be inspected in context.
+     */
+    public static final String EXTRA_GALLERY = "gallery";
     private static final String TAG = "ra3port";
 
     private TerrainRenderer renderer;
@@ -53,6 +61,13 @@ public class TerrainViewerActivity extends Activity {
 
         final String finalMapName = mapName;
         final String finalTerrainBig = terrainBig;
+        String modelPack = getIntent().getStringExtra(EXTRA_MODELPACK);
+        if (modelPack == null || modelPack.isEmpty()) {
+            modelPack = getExternalFilesDir(null) + "/tutorial.pak";
+        }
+        final String finalModelPack = modelPack;
+        final String focusType = getIntent().getStringExtra(EXTRA_FOCUS);
+        final String gallerySpec = getIntent().getStringExtra(EXTRA_GALLERY);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
@@ -171,8 +186,13 @@ public class TerrainViewerActivity extends Activity {
                 }
                 Log.i(TAG, sample.toString());
                 if (environment != null) renderer.setEnvironment(environment);
+                final String packText = loadModelPack(finalModelPack);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
+                if (focusType != null && !focusType.isEmpty()) renderer.requestFocus(focusType);
+                if (gallerySpec != null && !gallerySpec.isEmpty()) {
+                    renderer.showModelGallery(gallerySpec.split(","));
+                }
                 final String envText = environment == null
                         ? "\n环境: 无（使用默认光照）"
                         : String.format(java.util.Locale.US,
@@ -184,7 +204,7 @@ public class TerrainViewerActivity extends Activity {
                         environment.length > 12 && environment[11] > 0.5f
                                 ? String.format(java.util.Locale.US, "%.0f", environment[12]) : "无");
                 final String footer = "\natlas " + atlasSize[0] + "x" + atlasSize[1]
-                        + " objects=" + objects.length + "（立体盒按类型着色）";
+                        + " objects=" + objects.length + packText;
                 baseInfo = summary + envText + footer;
                 runOnUiThread(this::applyInfo);
                 Log.i(TAG, "GLES terrain " + size[0] + "x" + size[1]
@@ -197,6 +217,51 @@ public class TerrainViewerActivity extends Activity {
                 runOnUiThread(() -> info.setText("错误：" + t));
             }
         }, "ra3-terrain-decode").start();
+    }
+
+    /**
+     * Loads the model pack built by the {@code modelpack} probe command and hands
+     * the decoded geometry to the renderer. Object boxes whose type has a real
+     * mesh are then replaced by that mesh. Runs on the decode thread; returns a
+     * short status fragment for the overlay.
+     */
+    private String loadModelPack(String packPath) {
+        if (packPath == null || packPath.isEmpty()
+                || !new java.io.File(packPath).isFile()) {
+            Log.i(TAG, "model pack absent: " + packPath);
+            return "（无模型包，盒体替代）";
+        }
+        final String[] names = NativeBridge.nativeModelPackInfo(packPath);
+        if (names == null || names.length == 0) {
+            Log.e(TAG, "model pack unreadable: " + packPath);
+            return "（模型包读取失败）";
+        }
+        final float[][] verts = new float[names.length][];
+        final short[][] tris = new short[names.length][];
+        final int[][] texSize = new int[names.length][];
+        final byte[][] texPixels = new byte[names.length][];
+        int decoded = 0;
+        long triangles = 0;
+        for (int i = 0; i < names.length; ++i) {
+            final Object[] entry = NativeBridge.nativeModelPackMesh(packPath, i);
+            if (entry == null || entry.length < 4 || entry[0] == null || entry[1] == null) {
+                Log.w(TAG, "model pack entry " + i + " (" + names[i] + ") failed to decode");
+                continue;
+            }
+            verts[i] = (float[]) entry[0];
+            tris[i] = (short[]) entry[1];
+            texSize[i] = (int[]) entry[2];
+            texPixels[i] = (byte[]) entry[3];
+            triangles += tris[i].length / 3;
+            ++decoded;
+            Log.i(TAG, "model pack " + i + " " + names[i]
+                    + " verts=" + verts[i].length / 8 + " tris=" + tris[i].length / 3
+                    + " tex=" + texSize[i][0] + "x" + texSize[i][1]);
+        }
+        if (decoded == 0) return "（模型包内无可用网格）";
+        renderer.setModelPack(names, verts, tris, texSize, texPixels);
+        return String.format(java.util.Locale.US,
+                " 模型 %d/%d 种 / %,d 面", decoded, names.length, triangles);
     }
 
     private void applyInfo() {

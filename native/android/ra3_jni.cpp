@@ -5,9 +5,11 @@
 #include "w3dmesh.hpp"
 #include "dds.hpp"
 
+#include <cstring>
 #include <fstream>
 
 #include <jni.h>
+#include <android/log.h>
 
 #include <sstream>
 #include <string>
@@ -528,4 +530,132 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeMeshSummary(JNIEnv* env, jclass, jstri
         << mesh.data_min[0] << ',' << mesh.data_min[1] << ',' << mesh.data_min[2] << ")..("
         << mesh.data_max[0] << ',' << mesh.data_max[1] << ',' << mesh.data_max[2] << ")";
     return from_string(env, oss.str());
+}
+
+namespace {
+
+struct PackEntry {
+    std::string type;
+    const uint8_t* mesh = nullptr;
+    uint32_t mesh_size = 0;
+    const uint8_t* tex = nullptr;
+    uint32_t tex_size = 0;
+};
+
+// The pack is written by native_probe's modelpack command: a small table of
+// object types followed by every mesh and texture blob back to back.
+bool read_pack(const std::string& path, std::vector<PackEntry>& out) {
+    const std::vector<uint8_t> data = read_file(path);
+    if (data.size() < 12) return false;
+    if (std::memcmp(data.data(), "RA3MPK01", 8) != 0) return false;
+    uint32_t count = 0;
+    std::memcpy(&count, data.data() + 8, 4);
+    size_t pos = 12;
+    out.clear();
+    out.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (pos + 2 > data.size()) return false;
+        uint16_t name_len = 0;
+        std::memcpy(&name_len, data.data() + pos, 2);
+        pos += 2;
+        if (pos + name_len + 8 > data.size()) return false;
+        out[i].type.assign(reinterpret_cast<const char*>(data.data() + pos), name_len);
+        pos += name_len;
+        std::memcpy(&out[i].mesh_size, data.data() + pos, 4);
+        std::memcpy(&out[i].tex_size, data.data() + pos + 4, 4);
+        pos += 8;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (pos + out[i].mesh_size + out[i].tex_size > data.size()) return false;
+        out[i].mesh = data.data() + pos;
+        pos += out[i].mesh_size;
+        out[i].tex = out[i].tex_size > 0 ? data.data() + pos : nullptr;
+        pos += out[i].tex_size;
+    }
+    return true;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackInfo(JNIEnv* env, jclass, jstring path) {
+    std::vector<PackEntry> entries;
+    if (!read_pack(to_string(env, path), entries)) return nullptr;
+    jclass string_class = env->FindClass("java/lang/String");
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(entries.size()),
+                                             string_class, nullptr);
+    for (size_t i = 0; i < entries.size(); ++i) {
+        env->SetObjectArrayElement(result, static_cast<jsize>(i), from_string(env, entries[i].type));
+    }
+    return result;
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackMesh(JNIEnv* env, jclass, jstring path, jint index) {
+    jclass object_class = env->FindClass("java/lang/Object");
+    jobjectArray result = env->NewObjectArray(4, object_class, nullptr);
+    if (!result) return nullptr;
+    std::vector<PackEntry> entries;
+    if (!read_pack(to_string(env, path), entries) || index < 0 ||
+        static_cast<size_t>(index) >= entries.size()) {
+        return result;
+    }
+    const PackEntry& entry = entries[index];
+    const std::vector<uint8_t> payload(entry.mesh, entry.mesh + entry.mesh_size);
+    const ra3::W3dMesh mesh = ra3::parse_w3d_mesh(payload);
+    if (!mesh.ok) return result;
+
+    const jsize vertex_count = static_cast<jsize>(mesh.vertices.size());
+    std::vector<float> packed(static_cast<size_t>(vertex_count) * 8);
+    // W3DMesh vertices are centred on the asset origin rather than resting on the
+    // ground, so several buildings carry a large negative Y extent. Find the
+    // lowest point first and lift every vertex by it, otherwise placements sink.
+    float baseline = 0.0f;
+    bool first = true;
+    for (jsize i = 0; i < vertex_count; ++i) {
+        const float y = mesh.vertices[i].pz;
+        if (first || y < baseline) { baseline = y; first = false; }
+    }
+    for (jsize i = 0; i < vertex_count; ++i) {
+        const auto& v = mesh.vertices[i];
+        float* o = &packed[static_cast<size_t>(i) * 8];
+        // W3DMesh is Z-up; the terrain scene is Y-up with map Y along -Z.
+        o[0] = v.px; o[1] = v.pz - baseline; o[2] = -v.py;
+        o[3] = v.nx; o[4] = v.nz; o[5] = -v.ny;
+        o[6] = v.u;  o[7] = v.v;
+    }
+    __android_log_print(ANDROID_LOG_INFO, "ra3port",
+                        "pack mesh %d baseline=%.3f verts=%d", static_cast<int>(index),
+                        baseline, static_cast<int>(vertex_count));
+    jfloatArray verts = env->NewFloatArray(static_cast<jsize>(packed.size()));
+    env->SetFloatArrayRegion(verts, 0, static_cast<jsize>(packed.size()), packed.data());
+    env->SetObjectArrayElement(result, 0, verts);
+
+    std::vector<jshort> short_idx(mesh.indices.begin(), mesh.indices.end());
+    jshortArray indices = env->NewShortArray(static_cast<jsize>(short_idx.size()));
+    env->SetShortArrayRegion(indices, 0, static_cast<jsize>(short_idx.size()), short_idx.data());
+    env->SetObjectArrayElement(result, 1, indices);
+
+    jint tex_size[2] = {0, 0};
+    std::vector<uint8_t> rgba;
+    if (entry.tex != nullptr && entry.tex_size > 0) {
+        const std::vector<uint8_t> tex_payload(entry.tex, entry.tex + entry.tex_size);
+        const ra3::DdsImage image = ra3::decode_dds(tex_payload);
+        if (image.ok) {
+            tex_size[0] = static_cast<jint>(image.width);
+            tex_size[1] = static_cast<jint>(image.height);
+            rgba = image.rgba;
+        }
+    }
+    jintArray size = env->NewIntArray(2);
+    env->SetIntArrayRegion(size, 0, 2, tex_size);
+    env->SetObjectArrayElement(result, 2, size);
+
+    jbyteArray pixels = env->NewByteArray(static_cast<jsize>(rgba.size()));
+    if (!rgba.empty()) {
+        env->SetByteArrayRegion(pixels, 0, static_cast<jsize>(rgba.size()),
+                                reinterpret_cast<const jbyte*>(rgba.data()));
+    }
+    env->SetObjectArrayElement(result, 3, pixels);
+    return result;
 }

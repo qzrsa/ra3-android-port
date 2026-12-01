@@ -1,6 +1,7 @@
 package com.qzrsa.ra3port.gles;
 
 import android.opengl.GLES20;
+import android.opengl.Matrix;
 import android.util.Log;
 import android.opengl.GLSurfaceView;
 
@@ -113,6 +114,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile float groundSpan = 1f;
 
     // Object bookkeeping for picking.
+    // --- real model pack --------------------------------------------------
+    // Object types that resolve to a W3DMesh record are drawn from the packed
+    // geometry instead of the heuristic box; everything else stays a box.
+    private final ModelPass modelPass = new ModelPass();
+    private volatile String[] packNames = new String[0];
+    private volatile float[][] packVerts;
+    private volatile short[][] packIndices;
+    private volatile int[][] packTexSize;
+    private volatile byte[][] packTexPixels;
+    private volatile boolean packPending;
+    private volatile float[] instanceData = new float[0];
+    private volatile int instanceCount;
+    private volatile float modelScale = 0.001f;
+    private volatile String pendingFocus;
+
+    /** Debug gallery layout: columns and slot pitch, measured in map cells. */
+    /** Dumps the first 40 resolved placements to logcat; handy when debugging type mapping. */
+    private static final boolean DEBUG_INSTANCES = false;
+    private static final int GALLERY_COLUMNS = 3;
+    private static final int GALLERY_SPACING_CELLS = 22;
+    private volatile String[] previewTypes;
+
     private volatile String[] objectNames = new String[0];
     private volatile float[] objectWorld = new float[0];   // normalized scene xyz
     private volatile float[] objectRaw = new float[0];     // map-space x,y per object
@@ -120,12 +143,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile int objectCount;
     private volatile int pickedIndex = -1;
 
-    // Orbit camera state driven by touch input.
+    // Orbit camera state driven by touch input. The camera looks at an explicit
+    // target point, which keeps focus/gallery framing exact.
     private volatile float yaw = -0.6f;
     private volatile float pitch = 1.02f;
     private volatile float distance = 1.05f;
-    private volatile float panX;
-    private volatile float panY;
+    private volatile float targetX;
+    private volatile float targetY;
+    private volatile float targetZ;
+    private final float[] viewMatrix = new float[16];
 
     private int program;
     private int posHandle;
@@ -169,6 +195,90 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         this.tileUv = uv;
         this.objects = objectList;
         this.meshPending = true;
+    }
+
+    /** Hands over the decoded model pack (one entry per resolved object type). */
+    public void setModelPack(String[] names, float[][] verts, short[][] tris,
+                             int[][] texSize, byte[][] texPixels) {
+        packNames = names != null ? names : new String[0];
+        packVerts = verts;
+        packIndices = tris;
+        packTexSize = texSize;
+        packTexPixels = texPixels;
+        packPending = true;
+        // Rebuild so box suppression and instance collection see the pack.
+        meshPending = true;
+    }
+
+    /**
+     * Points the camera at a world position by solving for the pan offsets that
+     * the view matrix applies *before* rotating, so the target lands on screen
+     * centre regardless of yaw and pitch.
+     */
+    private void centerOn(float x, float y, float z) {
+        targetX = x;
+        targetY = y;
+        targetZ = z;
+    }
+
+    /** Number of object placements that resolved to real geometry. */
+    public int getModelInstanceCount() {
+        return instanceCount;
+    }
+
+    /** Queues a close-up on the first placement of {@code type} once the scene exists. */
+    public void requestFocus(String type) {
+        pendingFocus = type;
+    }
+
+    /**
+     * Debug aid: stands one instance of each named type on the map at true world
+     * scale and frames the resulting grid. Used to verify that decoded geometry,
+     * textures and scale are correct in an otherwise empty map.
+     */
+    public void showModelGallery(String[] types) {
+        previewTypes = types;
+        meshPending = true;
+    }
+
+    /**
+     * Centres the camera on the first placement of the given object type and
+     * drops it to a close-up distance. Returns false when the type is absent.
+     * Used by the viewer's {@code focus} extra to verify a specific building.
+     */
+    public boolean focusOnType(String type) {
+        final float[] inst = instanceData;
+        final String[] names = packNames;
+        if (type == null || inst == null || names == null) return false;
+        for (int i = 0; i + 4 < inst.length; i += 5) {
+            final int model = (int) inst[i];
+            if (model < 0 || model >= names.length) continue;
+            if (!type.equalsIgnoreCase(names[model])) continue;
+            distance = 0.11f;
+            pitch = 0.55f;
+            centerOn(inst[i + 1], inst[i + 2], inst[i + 3]);
+            Log.i("ra3port", String.format(Locale.US,
+                    "focus %s at world %.3f,%.3f,%.3f scale %.5f", type,
+                    inst[i + 1], inst[i + 2], inst[i + 3], modelScale));
+            return true;
+        }
+        return false;
+    }
+
+    /** Same as {@link #focusOnType} but picks instance {@code index} of that type. */    public String describeInstance(int index) {
+        final float[] inst = instanceData;
+        final String[] names = packNames;
+        if (inst == null || names == null || index < 0) return "";
+        int seen = 0;
+        for (int i = 0; i + 4 < inst.length; i += 5) {
+            final int model = (int) inst[i];
+            final String name = model >= 0 && model < names.length ? names[model] : "?";
+            if (seen++ == index) {
+                return String.format(Locale.US, "%s @ %.1f,%.1f,%.1f yaw %.2f",
+                        name, inst[i + 1], inst[i + 2], inst[i + 3], inst[i + 4]);
+            }
+        }
+        return "";
     }
 
     /** Apply native map environment: ambient rgb, diffuse rgb, sun xyz, water flag/height, fog. */
@@ -217,16 +327,31 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Two-finger drag: slide the map under the camera. */
     public void pan(float dx, float dy) {
         final float speed = distance * 0.0016f;
-        panX -= dx * speed;
-        panY += dy * speed;
+        final float cy = (float) Math.cos(yaw);
+        final float sy = (float) Math.sin(yaw);
+        // Right and forward are the camera's ground-plane axes.
+        targetX -= (dx * cy + dy * sy) * speed;
+        targetZ -= (-dx * sy + dy * cy) * speed;
+    }
+
+    /** Rebuilds the view matrix from the orbit state. */
+    private float[] buildView() {
+        final float cp = (float) Math.cos(pitch);
+        final float sp = (float) Math.sin(pitch);
+        final float ex = targetX + distance * cp * (float) Math.sin(yaw);
+        final float ey = targetY + distance * sp;
+        final float ez = targetZ + distance * cp * (float) Math.cos(yaw);
+        Matrix.setLookAtM(viewMatrix, 0, ex, ey, ez, targetX, targetY, targetZ, 0f, 1f, 0f);
+        return viewMatrix;
     }
 
     public void resetCamera() {
         yaw = -0.6f;
         pitch = 1.02f;
         distance = 1.05f;
-        panX = 0f;
-        panY = 0f;
+        targetX = 0f;
+        targetY = 0f;
+        targetZ = 0f;
     }
 
     /**
@@ -402,9 +527,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         buildWater(min, span, w, ht);
 
         status = String.format(Locale.US,
-                "mesh %dx%d quads %d atlas %dx%d tex %d objects %d/%d water %s fog %s",
+                "mesh %dx%d quads %d atlas %dx%d tex %d boxes %d/%d models %d water %s fog %s",
                 w, ht, quadCount, atlasWidth, atlasHeight, textureId, objectCount,
-                objects == null ? 0 : objects.length,
+                objects == null ? 0 : objects.length, instanceCount,
                 waterEnabled ? String.format(Locale.US, "on@%.0f", waterHeight) : "off",
                 fogEnabled ? String.format(Locale.US, "far%.0f", fogFar) : "off");
         Log.i("ra3port", status);
@@ -443,6 +568,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float[] raw = new float[list.length * 2];
         final float[] size = new float[3];
         final float[] rgb = new float[3];
+        final float[] instData = new float[list.length * 5];
+        int instCount = 0;
         int kept = 0;
         for (String record : list) {
             String[] parts = record.split("\\|");
@@ -463,6 +590,23 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float px = mapX(gx + 0.5f, w, ht);
             final float pz = mapZ(gy + 0.5f, w, ht);
             final float base = mapY(h[gy * w + gx] & 0xffff, min, span) - 0.002f;
+
+            final int model = modelIndexFor(type);
+            if (model >= 0) {
+                // Real geometry: queue an instance and skip the placeholder box.
+                final float modelYaw = Math.abs(angle) > 6.3f
+                        ? (float) Math.toRadians(angle) : angle;
+                final int io = instCount * 5;
+                if (io + 4 < instData.length) {
+                    instData[io] = model;
+                    instData[io + 1] = px;
+                    instData[io + 2] = base;
+                    instData[io + 3] = pz;
+                    instData[io + 4] = modelYaw;
+                    ++instCount;
+                }
+                continue;
+            }
 
             footprint(type, size);
             final float hw = size[0] * 0.5f * cell;
@@ -531,6 +675,76 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         boxIndices = indices;
         boxIndexCount = kept * BOX_INDICES;
         objectNames = names;
+
+        // Debug gallery: stand the requested model types on the map at true world
+        // scale, so geometry, textures and lighting can be judged in context.
+        // Instances appended here sit outside the map's own object list.
+        final String[] gallery = previewTypes;
+        if (gallery != null && gallery.length > 0 && packNames != null) {
+            // Lay the grid out in map cells around the map centre and sample the
+            // terrain under each slot, otherwise the models sink into the ground.
+            final int centreX = w / 2;
+            final int centreY = ht / 2;
+            // Centre the grid on the requested columns, otherwise a single model
+            // would sit one full slot to the left of the camera target.
+            final int cols = Math.min(GALLERY_COLUMNS, gallery.length);
+            int placed = 0;
+            for (int t = 0; t < gallery.length; ++t) {
+                int model = -1;
+                for (int k = 0; k < packNames.length; ++k) {
+                    if (gallery[t].equalsIgnoreCase(packNames[k])) { model = k; break; }
+                }
+                if (model < 0) {
+                    Log.w("ra3port", "gallery: no model named " + gallery[t]);
+                    continue;
+                }
+                final int col = t % cols;
+                final int row = t / cols;
+                final int gx = Math.max(0, Math.min(w - 1,
+                        centreX + Math.round((col - (cols - 1) * 0.5f) * GALLERY_SPACING_CELLS)));
+                final int gy = Math.max(0, Math.min(ht - 1,
+                        centreY + row * GALLERY_SPACING_CELLS));
+                final int io = instCount * 5;
+                if (io + 4 >= instData.length) break;
+                instData[io] = model;
+                instData[io + 1] = mapX(gx + 0.5f, w, ht);
+                instData[io + 2] = mapY(h[gy * w + gx] & 0xffff, min, span);
+                instData[io + 3] = mapZ(gy + 0.5f, w, ht);
+                instData[io + 4] = 0f;
+                ++instCount;
+                ++placed;
+                Log.i("ra3port", String.format(Locale.US,
+                        "gallery %s at cell %d,%d world %.3f,%.3f,%.3f",
+                        gallery[t], gx, gy, instData[io + 1], instData[io + 2],
+                        instData[io + 3]));
+            }
+            Log.i("ra3port", "gallery placed " + placed + "/" + gallery.length + " types");
+            // Frame the grid: centred horizontally, pulled back to see every row.
+            final int rows = (gallery.length + cols - 1) / cols;
+            final float unitsPerCell = 2f / Math.max(w, ht);
+            pitch = 0.72f;
+            yaw = -0.6f;
+            final int midY = Math.max(0, Math.min(ht - 1,
+                    centreY + (int) ((rows - 1) * 0.5f * GALLERY_SPACING_CELLS)));
+            centerOn(mapX(centreX + 0.5f, w, ht),
+                    mapY(h[midY * w + centreX] & 0xffff, min, span),
+                    mapZ(midY + 0.5f, w, ht));
+            distance = Math.max(0.12f,
+                    (rows + 0.5f) * GALLERY_SPACING_CELLS * unitsPerCell * 0.75f);
+        }
+
+        instanceData = java.util.Arrays.copyOf(instData, instCount * 5);
+        instanceCount = instCount;
+        modelScale = cell / WORLD_SCALE;
+        if (DEBUG_INSTANCES) {
+            for (int i = 0; i + 4 < instCount * 5 && i < 40 * 5; i += 5) {
+                final int m = (int) instData[i];
+                Log.i("ra3port", String.format(Locale.US,
+                        "instance %d -> %s @ %.1f,%.1f yaw %.2f", i / 5,
+                        packNames != null && m >= 0 && m < packNames.length ? packNames[m] : "?",
+                        instData[i + 1], instData[i + 2], instData[i + 4]));
+            }
+        }
         objectWorld = world;
         objectBase = bases;
         objectRaw = raw;
@@ -565,6 +779,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             case 23: return 5; // +x     d
             default: return 0;
         }
+    }
+
+    /** Index of the packed mesh for an object type, or -1 when there is none. */
+    private int modelIndexFor(String type) {
+        final String[] names = packNames;
+        for (int i = 0; i < names.length; ++i) {
+            if (names[i].equals(type)) return i;
+        }
+        return -1;
     }
 
     /**
@@ -847,13 +1070,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
         if (program == 0) return;
         if (meshPending) buildMesh();
+        if (pendingFocus != null && instanceCount > 0) {
+            focusOnType(pendingFocus);
+            pendingFocus = null;
+        }
         if (mesh == null) return;
 
         GLES20.glUseProgram(program);
         final float aspect = (float) viewportWidth / viewportHeight;
-        float[] view = translate(panX, -0.05f + panY, -distance);
-        view = multiply(view, rotateX(-pitch));
-        view = multiply(view, rotateY(yaw));
+        float[] view = buildView();
         float[] mvp = multiply(perspective(0.9f, aspect, 0.05f, 30f), view);
         lastMvp = mvp;
         GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
@@ -884,6 +1109,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             boxIndices.position(0);
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, boxIndexCount,
                     GLES20.GL_UNSIGNED_SHORT, boxIndices);
+        }
+
+        // --- real building meshes -------------------------------------------
+        if (packPending) {
+            packPending = false;
+            if (packVerts != null) {
+                modelPass.setModels(packVerts, packIndices, packTexSize, packTexPixels);
+            }
+        }
+        if (instanceCount > 0 && modelPass.ready()) {
+            GLES20.glUniform1f(texturedHandle, 0f);
+            modelPass.draw(mvp, instanceData, instanceCount, modelScale,
+                    lightDir, ambient, diffuse);
+            // The model pass owns its own program and attribute state.
+            GLES20.glUseProgram(program);
+            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
         }
 
         // --- water ---------------------------------------------------------
