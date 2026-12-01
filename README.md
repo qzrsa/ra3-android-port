@@ -15,6 +15,8 @@
 | 测试机 | `192.168.11.111:5555`（SCG23，arm64-v8a，Android 14），adb 连接正常；APK 已安装并在机上完成解析/提取/脚本生成，详见 `docs/TEST_REPORT.md` |
 | 原生层 | C++17 BIG 读取器 + RefPack 解压 + TGA 解码编译为 ARM64 `.so` 并打包；测试机 JNI 自检与纹理解码均 MATCH，详见 `docs/NATIVE_LAYER.md` |
 | 纹理格式 | `10 FB` 是 EA RefPack 压缩头，解压后为标准 TGA；PC C++/Python/手机三方 RGBA CRC32 一致（`94cf7696`），详见 `docs/REFPACK_TGA_FORMAT.md` |
+| 纹理覆盖率 | 全量 1008 个 `.tga` 条目 100% 可解码（压缩 + 未压缩），见 `analysis/tga_coverage.json` |
+| GLES 渲染 | 原生解码的 RGBA 纹理已在测试机用 OpenGL ES 2.0 渲染成功，见 `docs/GLES_RENDER.md` |
 
 ## 目录
 
@@ -29,6 +31,8 @@
 - `docs/NATIVE_PORT_PLAN.md`：基于逆向事实的原生移植分期方案。
 - `docs/NATIVE_LAYER.md`：C++17 原生层、JNI 打包与设备实测结果。
 - `docs/REFPACK_TGA_FORMAT.md`：RA3 纹理的 RefPack + TGA 封装格式与交叉校验。
+- `docs/GLES_RENDER.md`：OpenGL ES 2.0 渲染链路、纹理覆盖率与设备实测。
+- `tools/scan_textures.py`：全量 `.tga` 可解码性扫描，输出 `analysis/tga_coverage.json`。
 
 ## 使用
 

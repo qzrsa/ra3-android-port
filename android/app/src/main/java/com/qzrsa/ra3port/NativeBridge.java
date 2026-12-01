@@ -17,4 +17,8 @@ public final class NativeBridge {
     public static native String nativeSelftest(String path, String name, String expectedCrcHex);
 
     public static native String nativeTexture(String path, String name, String expectedCrcHex);
+
+    public static native int[] nativeTextureSize(String path, String name);
+
+    public static native byte[] nativeTexturePixels(String path, String name);
 }

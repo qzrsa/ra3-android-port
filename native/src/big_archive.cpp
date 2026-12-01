@@ -142,13 +142,18 @@ TextureProbe probe_texture(const std::vector<uint8_t>& packed) {
     TextureProbe probe;
     probe.packed_size = static_cast<uint32_t>(packed.size());
     try {
-        if (!is_refpack(packed)) {
-            probe.error = "not RefPack compressed";
+        std::vector<uint8_t> tga_data;
+        if (is_refpack(packed)) {
+            tga_data = refpack_decompress(packed).data;
+        } else if (packed.size() >= 18 && packed[0] == 0 && packed[1] == 0 &&
+                   (packed[2] == 2 || packed[2] == 10)) {
+            tga_data = packed;  // already an uncompressed standard TGA
+        } else {
+            probe.error = "not RefPack compressed nor a standard TGA";
             return probe;
         }
-        const auto res = refpack_decompress(packed);
-        probe.decoded_size = static_cast<uint32_t>(res.data.size());
-        const auto image = decode_tga(res.data);
+        probe.decoded_size = static_cast<uint32_t>(tga_data.size());
+        const auto image = decode_tga(tga_data);
         if (!image.valid) {
             probe.error = image.error;
             return probe;

@@ -1,0 +1,90 @@
+{
+  "archives": 35,
+  "tga_entries": 1008,
+  "decodable": 1008,
+  "failed": 0,
+  "coverage": 1.0,
+  "samples": [
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\dirt_romania01.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 32,
+      "origin_top": false,
+      "rgba_crc32": "9d948bd3"
+    },
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\dirt_romania01_nrm.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 32,
+      "origin_top": false,
+      "rgba_crc32": "dc85464a"
+    },
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\dirt_sakhalin01.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 32,
+      "origin_top": false,
+      "rgba_crc32": "2de386f4"
+    },
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\dirt_sakhalin01_nrm.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 24,
+      "origin_top": false,
+      "rgba_crc32": "5db38f4a"
+    },
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\dock_romania01.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 32,
+      "origin_top": false,
+      "rgba_crc32": "fab09a3b"
+    },
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\dock_romania01_nrm.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 32,
+      "origin_top": false,
+      "rgba_crc32": "7e09002c"
+    },
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\pavement_kremlin06.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 32,
+      "origin_top": false,
+      "rgba_crc32": "008fc8b5"
+    },
+    {
+      "archive": "Core11.big",
+      "entry": "art\\terrain\\pavement_kremlin06_nrm.tga",
+      "width": 256,
+      "height": 256,
+      "image_type": 2,
+      "bpp": 24,
+      "origin_top": false,
+      "rgba_crc32": "a214cb3b"
+    }
+  ],
+  "first_failures": []
+}

@@ -108,13 +108,13 @@ int main(int argc, char** argv) {
                 raw = big.read(*entry);
                 std::cout << "entry=" << entry->name << " packed_size=" << entry->size << "\n";
             }
-            if (!is_refpack(raw)) throw std::runtime_error("entry is not RefPack compressed");
-            const auto res = refpack_decompress(raw);
-            const auto image = decode_tga(res.data);
-            if (!image.valid) throw std::runtime_error("TGA decode failed: " + image.error);
-            std::cout << "tga=" << image.width << "x" << image.height
-                      << " rgba_crc32=" << hex32(crc32(image.pixels))
-                      << " rgba_bytes=" << image.pixels.size() << "\n";
+            const auto probe = probe_texture(raw);
+            if (!probe.ok) throw std::runtime_error("texture decode failed: " + probe.error);
+            std::cout << "tga=" << probe.width << "x" << probe.height
+                      << " packed=" << probe.packed_size
+                      << " decoded=" << probe.decoded_size
+                      << " rgba_crc32=" << hex32(probe.rgba_crc32)
+                      << " rgba_bytes=" << probe.width * probe.height * 4 << "\n";
             return 0;
         }
         std::cerr << "unknown command: " << cmd << "\n";

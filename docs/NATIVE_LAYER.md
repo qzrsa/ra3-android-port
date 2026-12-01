@@ -40,7 +40,8 @@ clang++ --target=aarch64-linux-android34 -std=c++17 -O2 -shared -fPIC \
 
 - `native/include/refpack.hpp` + `native/src/refpack.cpp`：FB10 解压（2/3/4 字节命令 + 结束命令，重叠回指）。
 - `native/include/tga.hpp` + `native/src/tga.cpp`：truecolor 24/32 位、type 2/10（RLE）→ top-left RGBA8888。
-- `probe_texture(packed)`：一站式"RefPack→TGA→RGBA"并给出 CRC32，供 JNI 在设备端验证。
+- `probe_texture(packed)`：一站式"RefPack→TGA→RGBA"并给出 CRC32，同时兼容未压缩标准 TGA，供 JNI 在设备端验证。
+- JNI 像素接口：`nativeTextureSize` / `nativeTexturePixels` 把 RGBA8888 传给 Java 层的 GLES 渲染器（见 `docs/GLES_RENDER.md`）。
 - `native_probe.cpp` 新增 `unpack` / `decode` / `bigtex` 命令。
 
 | 项 | 结果 |

@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
         addButton(root, "5. 打开兼容层", v -> openRuntime());
         addButton(root, "6. 原生层自检（Java↔C++ CRC）", v -> runNativeCheck());
         addButton(root, "7. 原生纹理解码（RefPack→TGA→RGBA）", v -> runTextureCheck());
+        addButton(root, "8. OpenGL ES 渲染首个纹理", v -> openTextureViewer());
 
         log(String.format(Locale.US, "设备: %s / Android %d / ABI %s",
                 Build.MODEL, Build.VERSION.SDK_INT,
@@ -260,6 +261,28 @@ public class MainActivity extends Activity {
                 Log.w("ra3port", "native texture check failed", t);
             }
         });
+    }
+
+    private void openTextureViewer() {
+        if (archive == null || currentPath == null) {
+            log("请先加载归档");
+            return;
+        }
+        String name = null;
+        for (BigArchive.Entry e : archive.entries) {
+            if (e.name.toLowerCase(Locale.US).endsWith(".tga")) {
+                name = e.name;
+                break;
+            }
+        }
+        if (name == null) {
+            log("当前归档中没有 .tga 条目");
+            return;
+        }
+        Intent intent = new Intent(this, com.qzrsa.ra3port.gles.TextureViewerActivity.class);
+        intent.putExtra(com.qzrsa.ra3port.gles.TextureViewerActivity.EXTRA_BIGPATH, currentPath);
+        intent.putExtra(com.qzrsa.ra3port.gles.TextureViewerActivity.EXTRA_TEXNAME, name);
+        startActivity(intent);
     }
 
     private void openRuntime() {

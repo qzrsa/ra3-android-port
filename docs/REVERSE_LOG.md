@@ -69,6 +69,43 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
 2. 实现可验证的解码器并用像素/CRC 校验。
 3. 每轮继续追加本记录、提交推送。
 
+## 2026-12-01 11:12:43 +08:00
+
+**状态**：V2 完成。解码纹理已通过 OpenGL ES 在测试机真实渲染；全部 1008 个 `.tga` 可解码。
+
+**本轮命令**
+
+```bash
+python tools/scan_textures.py "D:/Command and Conquer Red Alert 3/Data" --json analysis/tga_coverage.json
+native/native_probe.exe bigtex "D:/Command and Conquer Red Alert 3/Data/Terrain.big" 'art\terrain\bb_dirt01.tga'
+native/native_probe.exe bigtex "D:/Command and Conquer Red Alert 3/Data/Terrain.big" 'art\terrain\lutdepthtint.tga'
+clang++ ... android/ra3_jni.cpp src/big_archive.cpp src/refpack.cpp src/tga.cpp -o libra3native.so
+gradle assembleDebug
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TextureViewerActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big \
+  --es texname 'art/terrain/bb_dirt01.tga'
+```
+
+**观察（实测）**
+
+- 资源盘点：17,783 条目中 `.cdata` 12,057、`.tga` 1,008、`.manifest` 689、`.snd` 575、`.fxo` 362 等；没有 `.img`，纹理主要是 `.tga`（含 `_nrm` 法线贴图）。截图里看到的 `_nrm` 是法线贴图后缀，不是扩展名。
+- `tools/scan_textures.py` 全量扫描：初始 995/1008（98.71%），13 个失败项是未压缩标准 TGA（如 `lutdepthtint.tga`，100×1、24 位、头 `00 00 02 00 ...`）；加入"未压缩直通"分支后 1008/1008（100%），明细写入 `analysis/tga_coverage.json`。
+- C++ `probe_texture` 与 `native_probe bigtex` 同步支持未压缩 TGA：`lutdepthtint.tga` 解码为 100×1、RGBA CRC32 `51d53bb0`。
+- 新增 GLES 2.0 渲染器 `TextureRenderer`（全屏 quad + 采样纹理）与 `TextureViewerActivity`；JNI 新增 `nativeTextureSize` / `nativeTexturePixels` 把 RGBA 像素交给 GPU。
+- 首次启动报 `unexpected native texture result`：adb/intent 传参把 `art\terrain\...` 的反斜杠吃掉；Activity 内把 `/` 归一化为 `\`，改用正斜杠传参后解决。
+- 测试机实测：logcat `I ra3port: GLES texture ready 256x256 bytes=262144`；界面显示 `256 → OpenGL ES 渲染 (262144 RGBA 字节)`；截图 `docs/gles-render.png` 可见真实泥土/砂石地形纹理。
+
+**判定**
+
+- V2 达成：原生 ARM 代码完成解压与解码，设备 GPU 完成渲染，形成完整的原生纹理显示链路。
+- 已具备把游戏世界地形纹理铺到 3D 场景的基础；后续可进入地图/地形几何加载。
+
+**下一步**
+
+1. V3：解析 `.map` / `.cdata` 中的地形网格与对象实例数据，在 GLES 中搭建可缩放的地图视图。
+2. 提取并渲染法线贴图（`_nrm`），实现基础光照。
+3. 每轮继续追加本记录、提交推送。
+
 ## 2026-12-01 11:06:11 +08:00
 
 **状态**：V1 完成。RA3 纹理封装已破解（RefPack + 标准 TGA），原生解压/解码全链路在测试机跑通。

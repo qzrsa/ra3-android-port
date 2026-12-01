@@ -1,4 +1,6 @@
 #include "big_archive.hpp"
+#include "refpack.hpp"
+#include "tga.hpp"
 
 #include <jni.h>
 
@@ -66,6 +68,68 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeSelftest(JNIEnv* env, jclass,
                                          ? " MATCH" : " MISMATCH"));
     } catch (const std::exception& exc) {
         return from_string(env, std::string("native ERROR: ") + exc.what());
+    }
+}
+
+namespace {
+
+/** Read one BIG texture entry and report its decoded dimensions. */
+bool texture_dimensions(const std::string& path, const std::string& name,
+                        uint32_t& width, uint32_t& height) {
+    ra3::BigArchive big(path);
+    const ra3::BigEntry* entry = big.find(name);
+    if (!entry) return false;
+    const auto probe = ra3::probe_texture(big.read(*entry));
+    if (!probe.ok) return false;
+    width = probe.width;
+    height = probe.height;
+    return true;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTextureSize(JNIEnv* env, jclass,
+                                                      jstring path, jstring name) {
+    try {
+        uint32_t width = 0, height = 0;
+        if (!texture_dimensions(to_string(env, path), to_string(env, name), width, height)) {
+            return nullptr;
+        }
+        jintArray result = env->NewIntArray(2);
+        jint values[2] = {static_cast<jint>(width), static_cast<jint>(height)};
+        env->SetIntArrayRegion(result, 0, 2, values);
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTexturePixels(JNIEnv* env, jclass,
+                                                        jstring path, jstring name) {
+    try {
+        ra3::BigArchive big(to_string(env, path));
+        const ra3::BigEntry* entry = big.find(to_string(env, name));
+        if (!entry) return nullptr;
+        std::vector<uint8_t> tga;
+        const auto packed = big.read(*entry);
+        if (ra3::is_refpack(packed)) {
+            tga = ra3::refpack_decompress(packed).data;
+        } else if (packed.size() >= 18 && packed[0] == 0 && packed[1] == 0 &&
+                   (packed[2] == 2 || packed[2] == 10)) {
+            tga = packed;
+        } else {
+            return nullptr;
+        }
+        const auto image = ra3::decode_tga(tga);
+        if (!image.valid) return nullptr;
+        jbyteArray result = env->NewByteArray(static_cast<jsize>(image.pixels.size()));
+        env->SetByteArrayRegion(result, 0, static_cast<jsize>(image.pixels.size()),
+                                reinterpret_cast<const jbyte*>(image.pixels.data()));
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
     }
 }
 
