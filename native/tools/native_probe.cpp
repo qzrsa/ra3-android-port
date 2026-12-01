@@ -330,6 +330,26 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "heights") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const std::string terrain_big = argc > 4 ? argv[4] : std::string();
+            const auto terrain = parse_terrain(big.read(*entry), terrain_big);
+            if (!terrain.ok) throw std::runtime_error("terrain parse failed: " + terrain.error);
+            std::cout << "heights " << terrain.width << "x" << terrain.height
+                      << " elev=" << terrain.min_elevation << ".." << terrain.max_elevation
+                      << "\n";
+            if (argc > 5) {
+                std::ofstream out(argv[5], std::ios::binary);
+                out.write(reinterpret_cast<const char*>(terrain.elevations.data()),
+                          static_cast<std::streamsize>(terrain.elevations.size() * 2));
+                std::cout << "wrote " << argv[5] << " bytes="
+                          << terrain.elevations.size() * 2 << "\n";
+            }
+            return 0;
+        }
         if (cmd == "atlas") {
             if (argc < 5) return 2;
             BigArchive big(argv[2]);
