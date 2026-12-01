@@ -13,7 +13,14 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
   "$ROOT/native/src/big_archive.cpp" \
   "$ROOT/native/src/refpack.cpp" \
   "$ROOT/native/src/tga.cpp" \
+  "$ROOT/native/src/dds.cpp" \
   "$ROOT/native/src/map_file.cpp" \
+  "$ROOT/native/src/skudef.cpp" \
+  "$ROOT/native/src/big_set.cpp" \
+  "$ROOT/native/src/w3dmesh.cpp" \
+  "$ROOT/native/src/w3dhierarchy.cpp" \
+  "$ROOT/native/src/w3danim.cpp" \
+  "$ROOT/native/src/w3dskin.cpp" \
   -o "$ROOT/native/native_probe.exe"
 
 EXPECTED=$(python - "$BIG" "$ENTRY" "$ROOT/tools" <<'PY'
@@ -27,7 +34,11 @@ PY
 )
 echo "python_crc32=$EXPECTED"
 "$ROOT/native/native_probe.exe" selftest "$BIG" "$ENTRY" "$EXPECTED"
-"$ROOT/native/native_probe.exe" unpack "$TGA"
+# Some reference TGAs ship RefPack-compressed, others are plain TGA. Only the
+# former needs the extra unpack step; decode() handles both afterwards.
+if [[ "$(od -An -tx1 -N2 "$TGA" | tr -d ' \n')" == "10fb" ]]; then
+  "$ROOT/native/native_probe.exe" unpack "$TGA"
+fi
 "$ROOT/native/native_probe.exe" decode "$TGA"
 
 if [[ $# -ge 6 ]]; then

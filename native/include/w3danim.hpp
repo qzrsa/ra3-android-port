@@ -27,6 +27,11 @@ struct W3dAnimChannel {
     uint32_t bits = 8;       ///< 8 for the shipping data, 4 is the other flavour
     /** # of components per frame: 4 = quaternion, 1..3 = translation track. */
     uint32_t components = 4;
+    /**
+     * Field +4 of the compressed block: 0/1/2 = translation X/Y/Z,
+     * 3 = quaternion. Without it a scalar track cannot be assigned to an axis.
+     */
+    uint32_t axis = 3;
     float initial[4] = {0, 0, 0, 1};
     std::vector<uint8_t> stream;
 };

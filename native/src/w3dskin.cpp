@@ -6,6 +6,8 @@
 namespace ra3 {
 namespace {
 
+TranslationMode g_translation_mode = TranslationMode::Ignore;
+
 /** Same Y-up conversion the JNI mesh path uses, so both agree on orientation. */
 inline void pack_vertex(const W3dVertex& v, float baseline, float* out) {
     out[0] = v.px;
@@ -149,10 +151,22 @@ bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
         clip.fps = anim.fps;
         clip.loop = !clip.is_build();
         clip.tracks.assign(bones, {});
+        clip.offsets.assign(bones, {});
         size_t translations = 0;
         for (const auto& channel : anim.channels) {
             if (channel.pivot >= bones) continue;  // channel names a bone we do not have
-            if (channel.components != 4) { ++translations; continue; }  // see below
+            if (channel.components != 4) {
+                ++translations;
+                if (channel.axis >= 3) continue;
+                const std::vector<float> decoded = decode_channel(channel);
+                std::vector<float>& target = clip.offsets[channel.pivot];
+                if (target.empty()) target.assign(static_cast<size_t>(clip.frames) * 3, 0.0f);
+                for (uint32_t f = 0; f < clip.frames; ++f) {
+                    const size_t at = static_cast<size_t>(f) * 4;
+                    if (at < decoded.size()) target[static_cast<size_t>(f) * 3 + channel.axis] = decoded[at];
+                }
+                continue;
+            }
             if (!clip.tracks[channel.pivot].empty()) continue;
             clip.tracks[channel.pivot] = decode_channel(channel);
         }
@@ -192,6 +206,7 @@ bool skin_frame(const W3dSkinnedModel& model, size_t clip, uint32_t frame,
     const W3dClip& track = model.clips[clip];
     const size_t bones = model.hierarchy.bones.size();
     std::vector<std::array<float, 4>> delta(bones, std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f});
+    std::vector<std::array<float, 3>> offsets(bones, std::array<float, 3>{0.0f, 0.0f, 0.0f});
     for (size_t b = 0; b < bones && b < track.tracks.size(); ++b) {
         const std::vector<float>& quats = track.tracks[b];
         if (quats.size() < 8) continue;
@@ -201,9 +216,31 @@ bool skin_frame(const W3dSkinnedModel& model, size_t clip, uint32_t frame,
         const float* q = &quats[index * 4];
         delta[b] = {q[0], q[1], q[2], q[3]};
     }
-    if (!animated_world(model.hierarchy, delta, model.world)) return skin_rest(model, out);
+    if (g_translation_mode != TranslationMode::Ignore) {
+        // Find the shared frame in the translation tracks. Quaternion tracks
+        // may be shorter than the clip's declared frame count, so use the
+        // same clamped frame for both streams.
+        const size_t sample = frame < track.frames ? frame : (track.frames ? track.frames - 1 : 0);
+        for (size_t b = 0; b < bones && b < track.offsets.size(); ++b) {
+            const std::vector<float>& src = track.offsets[b];
+            if (src.size() < (sample + 1) * 3) continue;
+            const float* v = &src[sample * 3];
+            offsets[b] = {v[0], v[1], v[2]};
+        }
+    }
+    if (!animated_world_ex(model.hierarchy, delta, offsets, g_translation_mode, model.world))
+        return skin_rest(model, out);
     skin_into(model, model.world, model.baseline, out);
     return true;
+}
+
+void set_translation_mode(int mode) {
+    switch (mode) {
+        case 1: g_translation_mode = TranslationMode::AddToPivot; break;
+        case 2: g_translation_mode = TranslationMode::ReplacePivot; break;
+        case 3: g_translation_mode = TranslationMode::ParentSpace; break;
+        default: g_translation_mode = TranslationMode::Ignore; break;
+    }
 }
 
 }  // namespace ra3

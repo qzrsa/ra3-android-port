@@ -153,6 +153,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile int instanceCount;
     private volatile float modelScale = 0.001f;
     private volatile String pendingFocus;
+    /** Which placement of {@link #pendingFocus} to frame, counting from zero. */
+    private volatile int pendingFocusIndex;
     /** One-shot camera distance from {@code --ef dist}, for close-up captures. */
     private volatile float pendingDistance;
     /** One-shot camera pitch from {@code --ef pitch}, for close-up captures. */
@@ -268,7 +270,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     /** Queues a close-up on the first placement of {@code type} once the scene exists. */
     public void requestFocus(String type) {
+        requestFocus(type, 0);
+    }
+
+    /** Queues a close-up on the {@code which}-th placement of {@code type}. */
+    public void requestFocus(String type, int which) {
         pendingFocus = type;
+        pendingFocusIndex = which;
     }
 
     /** Frames the scene from this orbit distance once the mesh is ready. */
@@ -297,13 +305,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * Used by the viewer's {@code focus} extra to verify a specific building.
      */
     public boolean focusOnType(String type) {
+        return focusOnType(type, 0);
+    }
+
+    /** As {@link #focusOnType(String)} but skips the first {@code which} matches. */
+    public boolean focusOnType(String type, int which) {
         final float[] inst = instanceData;
         final String[] names = packNames;
         if (type == null || inst == null || names == null) return false;
+        int seen = 0;
         for (int i = 0; i + 4 < inst.length; i += 5) {
             final int model = (int) inst[i];
             if (model < 0 || model >= names.length) continue;
             if (!type.equalsIgnoreCase(names[model])) continue;
+            if (seen++ < which) continue;
             distance = 0.11f;
             pitch = 0.55f;
             centerOn(inst[i + 1], inst[i + 2], inst[i + 3]);
@@ -1484,7 +1499,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (program == 0) return;
         if (meshPending) buildMesh();
         if (pendingFocus != null && instanceCount > 0) {
-            focusOnType(pendingFocus);
+            focusOnType(pendingFocus, pendingFocusIndex);
             pendingFocus = null;
         }
         if (pendingDistance > 0f && instanceCount > 0) {

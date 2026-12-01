@@ -67,7 +67,7 @@ JUSCOUTINFANTRY_AIDA 首块 38 帧：
 
 ```
 +0   u32 tag    = 0x77f97305
-+4   u32        = 3            版本
++4   u32  通道类型 = 0/1/2（平移 X/Y/Z）/3（四元数）  ← V22 更正
 +8   u32  NumFrames            帧数，向上取整到 16 的倍数
 +12  u32  VectorLen = 4        分量数（四元数）
 +16  u32  Pivot                骨骼下标
@@ -377,9 +377,19 @@ unit pass: 7 of 7 instances can travel            （步兵也能动了）
 ```
 
 **`VectorLen` 不是 4 的通道是平移轨道。** 块头 +12 实测有 1 / 4 两种值，1 的那
-些 `stream_bytes = 帧数/16 × 17`，正好是一个分量。它们驱动骨骼的位移（跑动时的
-上下颠簸），本版解出来但**还没接到骨骼链上**——`W3dClip.translations` 只做计数。
-所以现在的动作有旋转、没有位移，跑步时不上下起伏。
+些 `stream_bytes = 帧数/16 × 17`，正好是一个分量。V22 把块头 +4 也认出来了：它是
+**通道类型**，`0/1/2 = TranslationX/Y/Z`、`3 = Quaternion`，所以同一个枢轴可以有三条
+独立的标量轨道。对照 OpenSAGE 的 `W3dAnimationChannelType` 后可以确认；顺带纠正
+§3 里「+4 恒等于 3」的旧说法——3 只是四元数通道的取值。标量通道的基准区实际只用
+第一个 float，后面三个是相邻通道的垃圾数据，不能按 f32[4] 整读。
+
+V22 把三条标量轨道按轴存进 `W3dClip.offsets`（每骨骼 `3×帧数` 个 float），并加了
+`--ez trans 0|1|2|3` 四个实验开关：`0` 保持绑定枢轴（原行为），`1` = `pivot+offset`，
+`2` = `offset` 替换枢轴，`3` = OpenSAGE 的
+`T(offset)·R(delta)·T(pivot)·R(rest)`。结果是**三种语义都让姿态变差**：以
+`SUANTIVEHICLEINFANTRY_RUNA` 为例，骨骼包围盒深度从 26.6（`trans=0`）掉到 18.7
+（`trans=1`），设备近景里双腿被收进炮身后面。所以默认仍然忽略这些轨道；运行时保留
+开关，等拿到 RA3 自己的合成顺序再打开。平移轨道的语义仍未定案。
 
 ![tesla trooper](unit-infantry.png)
 
@@ -539,7 +549,7 @@ final float cy    = instanceData[o + 2] + 0.0012f;   // 略高于地面
   地形高度在渲染时是抬着的（`modelScale`），单位 y 一直用出生点的高度。
 - 选中反馈只有贴地环与目标十字，没有血条、没有框选（多点触控最多两指，两指被
   平移手势占用）。
-- 平移轨道（`VectorLen` 1..3）解出来了但没接进骨骼链，跑动时没有上下起伏，
-  也拿不到真正的根位移。
+- 平移轨道（`VectorLen` 1..3）已按轴解码并接进骨骼链，但 V22 实测三种合成语义
+  都破坏姿态，所以默认仍忽略（`--ez trans 0`），跑动时没有上下起伏。
 - `AlliedAntiNavyShipTech1`、`JapanAntiVehicleVehicleTech1` 在包里一条片段都没有
   （构建时就没挂上），它们是不能移动的静态模型。

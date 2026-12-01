@@ -119,4 +119,7 @@ public final class NativeBridge {
      */
     public static native int nativeModelPackSkin(String packPath, int index, int clip, int frame,
                                                  java.nio.ByteBuffer dst);
+
+    /** Debug switch for translation tracks: 0 off, 1 add, 2 replace, 3 parent space. */
+    public static native void nativeTranslationMode(int mode);
 }

@@ -935,6 +935,61 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (cmd == "animtrans") {
+            // animtrans <anim.raw> [frame ...] -- dump the compact (VectorLen<4)
+            // tracks with their raw block header so the axis assignment can be
+            // inferred. The normal anim decoder pads a scalar track to four
+            // floats; here we print the original scalar component.
+            if (argc < 3) return 2;
+            const auto anim = ra3::load_animation(argv[2]);
+            if (!anim.ok) throw std::runtime_error("animation parse failed: " + anim.error);
+            const auto payload = read_file(argv[2]);
+            auto rd32u = [&](size_t off) -> uint32_t {
+                if (off + 4 > payload.size()) return 0;
+                const uint8_t* p = payload.data() + off;
+                return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+                       (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+            };
+            auto rdf32u = [&](size_t off) -> float {
+                const uint32_t bits = rd32u(off);
+                float value = 0.0f;
+                std::memcpy(&value, &bits, sizeof(value));
+                return value;
+            };
+            std::vector<size_t> frames;
+            for (int i = 3; i < argc; ++i) frames.push_back(static_cast<size_t>(std::atoi(argv[i])));
+            if (frames.empty()) { frames.push_back(0); frames.push_back(anim.frames / 2); }
+            std::cout << std::fixed << std::setprecision(5);
+            for (size_t i = 0; i < anim.channels.size(); ++i) {
+                const auto& ch = anim.channels[i];
+                if (ch.components == 4) continue;
+                size_t start = 0;
+                for (uint32_t b = 0; b < rd32u(16); ++b) {
+                    const size_t s = rd32u(24 + b * 4);
+                    if (s + 60 <= payload.size() && rd32u(s) == 0x77f97305u &&
+                        rd32u(s + 16) == ch.pivot &&
+                        std::fabs(rdf32u(s + 20) - ch.scale) < 1e-7f) {
+                        start = s;
+                        break;
+                    }
+                }
+                std::cout << "ch" << i << " pivot=" << ch.pivot << " comps=" << ch.components
+                          << " axis=" << ch.axis << " bits=" << ch.bits << " scale=" << ch.scale
+                          << " hdr=[";
+                for (int k = 0; k < 15; ++k)
+                    std::cout << (k ? "," : "") << rd32u(start + static_cast<size_t>(k) * 4);
+                std::cout << "] base0=" << ch.initial[0] << " bytes=" << ch.stream.size()
+                          << " vals=";
+                const auto track = ra3::decode_channel(ch);
+                for (size_t f : frames) {
+                    const size_t at = f * 4;
+                    std::cout << ' f' << f << '=' << (at < track.size() ? track[at] : 0.0f);
+                }
+                std::cout << "\n";
+            }
+            return 0;
+        }
+
         if (cmd == "skinmesh") {
             // skinmesh <mesh.raw> <hierarchy.raw> [out.obj]
             if (argc < 4) return 2;
@@ -984,14 +1039,29 @@ int main(int argc, char** argv) {
                       << " bones=" << hierarchy.bones.size() << "\n";
             for (const auto& channel : anim.channels) {
                 std::cout << "  channel pivot=" << channel.pivot << " frames=" << channel.frames
-                          << " scale=" << channel.scale << " bytes=" << channel.stream.size();
+                          << " scale=" << channel.scale << " bytes=" << channel.stream.size()
+                          << " bits=" << channel.bits << " comps=" << channel.components
+                          << " base=(" << channel.initial[0] << ',' << channel.initial[1] << ','
+                          << channel.initial[2] << ',' << channel.initial[3] << ")";
                 if (channel.pivot >= hierarchy.bones.size()) std::cout << "  (no such bone)";
                 std::cout << "\n";
             }
 
             const std::vector<ra3::W3dVertex> pristine = mesh.vertices;
+            ra3::TranslationMode trans_mode = ra3::TranslationMode::Ignore;
             std::vector<size_t> frames;
-            for (int i = 6; i < argc; ++i) frames.push_back(static_cast<size_t>(std::atoi(argv[i])));
+            for (int i = 6; i < argc; ++i) {
+                const std::string arg = argv[i];
+                if (arg.rfind("trans=", 0) == 0) {
+                    const int value = std::atoi(arg.c_str() + 6);
+                    trans_mode = value == 1 ? ra3::TranslationMode::AddToPivot
+                               : value == 2 ? ra3::TranslationMode::ReplacePivot
+                               : value == 3 ? ra3::TranslationMode::ParentSpace
+                                            : ra3::TranslationMode::Ignore;
+                } else {
+                    frames.push_back(static_cast<size_t>(std::atoi(argv[i])));
+                }
+            }
             if (frames.empty()) {
                 frames.push_back(0);
                 frames.push_back(anim.frames / 2);
@@ -1000,18 +1070,23 @@ int main(int argc, char** argv) {
 
             for (size_t frame : frames) {
                 std::vector<std::array<float, 4>> delta(hierarchy.bones.size(), {0, 0, 0, 1});
+                std::vector<std::array<float, 3>> offset(hierarchy.bones.size(), {0, 0, 0});
                 size_t driven = 0;
                 for (const auto& channel : anim.channels) {
                     if (channel.pivot >= hierarchy.bones.size()) continue;
                     const std::vector<float> track = ra3::decode_channel(channel);
                     const size_t at = frame * 4;
                     if (at + 3 >= track.size()) continue;
-                    delta[channel.pivot] = {track[at], track[at + 1], track[at + 2], track[at + 3]};
+                    if (channel.components == 4) {
+                        delta[channel.pivot] = {track[at], track[at + 1], track[at + 2], track[at + 3]};
+                    } else if (channel.axis < 3) {
+                        offset[channel.pivot][channel.axis] = track[at];
+                    }
                     ++driven;
                 }
 
                 std::vector<float> world;
-                if (!ra3::animated_world(hierarchy, delta, world)) {
+                if (!ra3::animated_world_ex(hierarchy, delta, offset, trans_mode, world)) {
                     throw std::runtime_error("animated_world failed");
                 }
                 mesh.vertices = pristine;

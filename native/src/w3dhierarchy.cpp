@@ -48,27 +48,24 @@ void multiply(const float a[16], const float b[16], float out[16]) {
  * child pivots by 1.25^depth (up to 2.4x) and the parts no longer meet.
  * docs/W3D_HIERARCHY.md section 6 has the measurements.
  */
+/** rotate(quat), row major, translation left at zero. */
+void rotation_matrix(const float quat[4], float out[16]) {
+    const float x = quat[0], y = quat[1], z = quat[2], w = quat[3];
+    identity(out);
+    out[0] = 1 - 2 * (y * y + z * z);
+    out[1] = 2 * (x * y - z * w);
+    out[2] = 2 * (x * z + y * w);
+    out[4] = 2 * (x * y + z * w);
+    out[5] = 1 - 2 * (x * x + z * z);
+    out[6] = 2 * (y * z - x * w);
+    out[8] = 2 * (x * z - y * w);
+    out[9] = 2 * (y * z + x * w);
+    out[10] = 1 - 2 * (x * x + y * y);
+}
+
 /** translate(pivot) * rotate(quat), both given explicitly. */
 void local_matrix(const float pivot[3], const float quat[4], float out[16]) {
-    const float x = quat[0], y = quat[1], z = quat[2], w = quat[3];
-    float rot[16];
-    identity(rot);
-    rot[0] = 1 - 2 * (y * y + z * z);
-    rot[1] = 2 * (x * y - z * w);
-    rot[2] = 2 * (x * z + y * w);
-    rot[4] = 2 * (x * y + z * w);
-    rot[5] = 1 - 2 * (x * x + z * z);
-    rot[6] = 2 * (y * z - x * w);
-    rot[8] = 2 * (x * z - y * w);
-    rot[9] = 2 * (y * z + x * w);
-    rot[10] = 1 - 2 * (x * x + y * y);
-
-    identity(out);
-    for (int r = 0; r < 3; ++r) {
-        out[r * 4 + 0] = rot[r * 4 + 0];
-        out[r * 4 + 1] = rot[r * 4 + 1];
-        out[r * 4 + 2] = rot[r * 4 + 2];
-    }
+    rotation_matrix(quat, out);
     out[3] = pivot[0];
     out[7] = pivot[1];
     out[11] = pivot[2];
@@ -258,6 +255,15 @@ size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh) {
 bool animated_world(const W3dHierarchy& hierarchy,
                     const std::vector<std::array<float, 4>>& delta,
                     std::vector<float>& out) {
+    static const std::vector<std::array<float, 3>> none;
+    return animated_world_ex(hierarchy, delta, none, TranslationMode::Ignore, out);
+}
+
+bool animated_world_ex(const W3dHierarchy& hierarchy,
+                       const std::vector<std::array<float, 4>>& delta,
+                       const std::vector<std::array<float, 3>>& offset,
+                       TranslationMode mode,
+                       std::vector<float>& out) {
     if (!hierarchy.ok || hierarchy.bones.empty()) return false;
     const size_t count = hierarchy.bones.size();
     out.assign(count * 16, 0.0f);
@@ -273,19 +279,51 @@ bool animated_world(const W3dHierarchy& hierarchy,
             const bool has_parent = parent >= 0 && static_cast<size_t>(parent) < count;
             if (has_parent && !done[static_cast<size_t>(parent)]) continue;
 
-            float quat[4] = {hierarchy.bones[i].quat[0], hierarchy.bones[i].quat[1],
-                             hierarchy.bones[i].quat[2], hierarchy.bones[i].quat[3]};
-            if (i < delta.size()) {
-                const auto& d = delta[i];
-                if (d[0] != 0.0f || d[1] != 0.0f || d[2] != 0.0f || d[3] != 1.0f) {
-                    float composed[4];
-                    quat_multiply(quat, d.data(), composed);
-                    std::memcpy(quat, composed, sizeof(quat));
+            const W3dBone& bone = hierarchy.bones[i];
+            float quat[4] = {bone.quat[0], bone.quat[1], bone.quat[2], bone.quat[3]};
+            const bool has_delta = i < delta.size() &&
+                (delta[i][0] != 0.0f || delta[i][1] != 0.0f || delta[i][2] != 0.0f ||
+                 delta[i][3] != 1.0f);
+            if (has_delta && mode != TranslationMode::ParentSpace) {
+                float composed[4];
+                quat_multiply(quat, delta[i].data(), composed);
+                std::memcpy(quat, composed, sizeof(quat));
+            }
+
+            float pivot[3] = {bone.pivot[0], bone.pivot[1], bone.pivot[2]};
+            const bool has_offset = mode != TranslationMode::Ignore &&
+                                    i < offset.size() &&
+                                    (offset[i][0] != 0.0f || offset[i][1] != 0.0f ||
+                                     offset[i][2] != 0.0f);
+            if (has_offset) {
+                if (mode == TranslationMode::ReplacePivot) {
+                    pivot[0] = offset[i][0];
+                    pivot[1] = offset[i][1];
+                    pivot[2] = offset[i][2];
+                } else if (mode == TranslationMode::AddToPivot) {
+                    pivot[0] += offset[i][0];
+                    pivot[1] += offset[i][1];
+                    pivot[2] += offset[i][2];
                 }
             }
 
             float local[16];
-            local_matrix(hierarchy.bones[i].pivot, quat, local);
+            local_matrix(pivot, quat, local);
+            if (mode == TranslationMode::ParentSpace && has_offset) {
+                // T(offset) * R(delta) * T(pivot) * R(rest)
+                float parent[16];
+                if (has_delta) {
+                    float rot[16];
+                    rotation_matrix(delta[i].data(), rot);
+                    multiply(rot, local, parent);
+                } else {
+                    std::memcpy(parent, local, sizeof(parent));
+                }
+                parent[3] += offset[i][0];
+                parent[7] += offset[i][1];
+                parent[11] += offset[i][2];
+                std::memcpy(local, parent, sizeof(local));
+            }
             if (has_parent) {
                 multiply(&out[static_cast<size_t>(parent) * 16], local,
                          &out[i * 16]);

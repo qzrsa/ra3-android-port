@@ -890,6 +890,12 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackClipInfo(JNIEnv* env, jclass,
     return result;
 }
 
+/** Debug switch for the translation-track experiment (see w3dskin.hpp). */
+extern "C" JNIEXPORT void JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTranslationMode(JNIEnv*, jclass, jint mode) {
+    ra3::set_translation_mode(mode);
+}
+
 /**
  * Poses one frame straight into a direct buffer: 8 floats per vertex, Y-up.
  *

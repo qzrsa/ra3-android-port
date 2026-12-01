@@ -140,6 +140,7 @@ W3dAnimation parse_animation(const std::vector<uint8_t>& payload) {
         if (rd32(&payload[start]) != TAG_W3D_ANIMATION) continue;
 
         W3dAnimChannel channel;
+        channel.axis = rd32(&payload[start + 4]);
         channel.frames = rd32(&payload[start + 8]);
         channel.pivot = rd32(&payload[start + 16]);
         channel.scale = rdf32(&payload[start + 20]);

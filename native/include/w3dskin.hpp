@@ -24,8 +24,13 @@ struct W3dClip {
     uint32_t frames = 0;
     float fps = 24.0f;
     bool loop = true;
-    std::vector<std::vector<float>> tracks;  // per bone
-    /** Translation channels seen but not applied yet (they carry <4 components). */
+    std::vector<std::vector<float>> tracks;  // per bone, frames * 4 quaternion
+    /**
+     * Translation channels, `3 * frames` floats per bone, zero when the bone
+     * has no scalar track. Component order is X/Y/Z from block field +4.
+     */
+    std::vector<std::vector<float>> offsets;  // per bone
+    /** Number of scalar channels seen while parsing (diagnostic). */
     uint32_t translations = 0;
 
     /** True when the clip name says this is a build-up animation. */
@@ -101,5 +106,13 @@ bool skin_rest(const W3dSkinnedModel& model, std::vector<float>& out);
 
 /** Lowest Y of the bind pose, measured after the rest pose is composed. */
 float bind_baseline(const W3dSkinnedModel& model);
+
+/**
+ * Selects how translation channels enter the bone chain for `skin_frame`.
+ * 0 = ignore, 1 = pivot + offset, 2 = replace pivot, 3 = OpenSAGE order.
+ * A process-wide switch keeps the JNI surface small while the semantics are
+ * still being checked on the device.
+ */
+void set_translation_mode(int mode);
 
 }  // namespace ra3

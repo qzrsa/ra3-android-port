@@ -98,6 +98,9 @@ public class TerrainViewerActivity extends Activity {
         // --ez alpha true drops texels below half alpha instead of drawing them
         // black, which is what RA3's own shaders do for character sheets.
         renderer.setAlphaTest(getIntent().getBooleanExtra("alpha", false));
+        // --ez trans 0..3 selects how the decoded scalar translation channels
+        // enter the bone chain; 0 keeps the bind pivot (the old behaviour).
+        NativeBridge.nativeTranslationMode(getIntent().getIntExtra("trans", 0));
         view.setRenderer(renderer);
         // The text panel floats over the scene instead of sitting above it: the
         // viewport keeps one size for the whole session (so the picture does not
@@ -223,7 +226,9 @@ public class TerrainViewerActivity extends Activity {
                 final String packText = loadModelPack(finalModelPack);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
-                if (focusType != null && !focusType.isEmpty()) renderer.requestFocus(focusType);
+                if (focusType != null && !focusType.isEmpty()) {
+                    renderer.requestFocus(focusType, getIntent().getIntExtra("focusindex", 0));
+                }
                 if (focusDistance > 0f) renderer.requestDistance(focusDistance);
                 if (focusPitch >= 0f) renderer.requestPitch(focusPitch);
                 if (gallerySpec != null && !gallerySpec.isEmpty()) {

@@ -86,6 +86,26 @@ bool animated_world(const W3dHierarchy& hierarchy,
                     const std::vector<std::array<float, 4>>& delta,
                     std::vector<float>& out);
 
+/** How a translation channel's offset is inserted into the local transform. */
+enum class TranslationMode {
+    Ignore,        ///< keep the bind pivot (current behaviour)
+    AddToPivot,    ///< pivot + offset, rotation composed in bone space
+    ReplacePivot,  ///< offset replaces the bind pivot
+    ParentSpace,   ///< T(offset) * R(delta) * T(pivot) * R(rest), as OpenSAGE does
+};
+
+/**
+ * As `animated_world`, but with one (x,y,z) offset per bone.
+ *
+ * `mode` selects where the offset enters the chain; the probe uses it to
+ * establish the semantics before the runtime commits to one of them.
+ */
+bool animated_world_ex(const W3dHierarchy& hierarchy,
+                       const std::vector<std::array<float, 4>>& delta,
+                       const std::vector<std::array<float, 3>>& offset,
+                       TranslationMode mode,
+                       std::vector<float>& out);
+
 /**
  * Skins a mesh with caller-supplied world matrices (`16` floats per bone).
  *
