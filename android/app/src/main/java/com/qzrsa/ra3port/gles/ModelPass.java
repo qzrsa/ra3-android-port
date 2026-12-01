@@ -354,6 +354,11 @@ public final class ModelPass {
         slotModel = null;
         slotFrame = null;
         for (int i = 0; i < modelCount; ++i) {
+            // A broken pack entry leaves a null slot in the arrays the loader
+            // builds. Keep the index stable (instances refer to it) but draw
+            // nothing instead of throwing on the GL thread.
+            if (verts[i] == null) verts[i] = new float[0];
+            if (tris[i] == null) tris[i] = new short[0];
             // Horizontal half-extent of the rest pose: the selection ring has to
             // fit around a tank as well as around a soldier.
             float rx = 0f, rz = 0f;

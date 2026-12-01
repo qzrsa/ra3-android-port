@@ -452,3 +452,36 @@ Rocketeer / Trooper / Conscript / Commando / Spy` 结尾（或含 `commando`
 **实测。** 同一机位聚焦 `JapanConstructionYard`：修复前是灰白/淡蓝的大块纯色，
 修复后出现 `GB_Conyard01` 的黄褐色金属板与警示细节。44 fps / skin 24 us，
 无 FATAL；V28 的单位选择与路径逻辑未受影响。对比图 `docs/missing-texture-fix.png`。
+
+### 9.9 装饰物来自 WorldBuilder 流（V31）
+
+列宁格勒图 4,605 个对象里有 139 种类型在 `static.manifest` 里完全找不到。
+它们不是单位或建筑，而是树、灌木、雕像、路灯、围墙和街道分段。突破口是地图的
+`AssetList` chunk：141 个 `[type_hash][id_hash]` 对里，126 个类型是 `GameObject`，
+用 `WBStringHashes_12.big` 的 60,792 条 `Text → Hash` 反查即可读出名字，例如
+`0x640ee0a2 → ST_STATUE04`。再按这个哈希查资源，命中的不是 `StaticStream.big`，
+而是 `WBData_12.big` 的 `data\worldbuilder.manifest`：15,931 条记录、4,027 个
+`W3DMesh`，其中 81 个正好就是那批未解析类型的名字。哈希不区分大小写，地图里的
+`ST_STATUE04` 对应流里的 `W3DMesh:ST_STATUE04` 与 `GameObject:ST_Statue04`。
+
+`tools/build_decor_pack.py` 因此按以下规则补包：
+
+- 从 BIG 索引里只取 `worldbuilder.bin` 的文件偏移，按记录大小累加载荷偏移，
+  `seek + read` 逐条取出网格——1.3 GB 的流不能整块读进内存；
+- 先找同名 `Texture:`，没有就留空（`HB_Tree05` 有 256×256 真贴图，
+  `ST_STATUE04` 没有）；
+- 读取已经带片段的 `RA3MPK05`，把新条目按原格式合并，名字不重复；
+- `tools/build_map_pack.sh` 的第六个参数给 `WBData_12.big` 时自动执行这一步。
+
+这里踩过一个坑：清单的第一条记录 `name_end = 0`，按「非零 end」收集会把后面
+所有记录和名字错位一位，抽出来的网格头整体偏移 4 字节，JNI 侧表现为全部
+`failed to decode`；改成与 `catalog_manifest` 一致的有序校验后才对齐。
+同时 `ModelPass.setModels()` 现在容忍 null 条目，坏包只丢该模型，不再让 GL 线程
+抛 `NullPointerException`。
+
+无贴图的装饰物用按类型名分类的 1×1 底色（植被绿、石墙灰、雕像浅石色），
+避免 1×1 白图把它们照成刺眼的纯白。同机位对比见 `docs/decor-scenery.png`：
+模型包 18→99 种类型，场景里出现了树木、围墙与街景构件；33–41 fps、
+skin 15 us，无 FATAL，V28 框选与两段路径回归通过（框选 2 个单位、两次追加）。
+剩下 58 个类型仍无网格：环境音、waypoint、导航目标，以及少数确实无资产的
+人行道/别墅建筑，保持跳过是正确的。

@@ -1678,3 +1678,23 @@ ap_miragetree01             -> 无 Texture: 记录（伪装树纯色网格）
 **实机。** `192.168.11.111:5555`，同机位聚焦 `JapanConstructionYard`：
 修复前是灰白/淡蓝大块，修复后出现 `GB_Conyard01` 的黄褐色金属板与警示条。
 44 fps / skin 24 us，无 FATAL。对比图 `docs/missing-texture-fix.png`。
+
+## V31 — 装饰物网格来自 WorldBuilder 流（2026-12-02）
+
+列宁格勒图 139 种未解析类型既不在 `static.manifest` 也不在 `global.manifest`。
+从地图的 `AssetList` chunk 找到 126 个 `GameObject` 哈希，用
+`WBStringHashes_12.big` 反查到 `ST_STATUE04`、`HB_Tree05` 等名字；再按哈希查到
+`WBData_12.big` 的 `worldbuilder` 流：15,931 条记录、4,027 个网格，81 个正好
+对应那批未解析类型。第一版打包器把每条记录的 `name_end = 0` 漏掉，导致后续
+记录全部错位一位、抽出的网格头偏 4 字节，实机 81 条全部 `failed to decode`；
+改成与 `catalog_manifest` 一致的有序校验后对齐。
+
+新增 `tools/build_decor_pack.py`：流式读取 1.3 GB 的世界构建二进制，按名配对
+同名贴图（12 个）、合并进现有 `RA3MPK05`；`tools/build_map_pack.sh` 第六参数
+可自动调用。JNI 给无贴图模型按类型分类的 1×1 底色，避免纯白刺眼；
+`ModelPass.setModels()` 也容忍 null 条目，坏包不再让 GL 线程崩溃。
+
+**实机。** 模型包 18→99 类型 / 74,073 面；原本空旷的地形出现树、围墙、
+雕像与街道分段。33–41 fps / skin 15 us，无 FATAL；V28 框选 2 个单位、
+两次路径追加回归通过。对比图 `docs/decor-scenery.png`。余下 58 个类型是
+环境音、waypoint 或确实无资产的类型，继续跳过。

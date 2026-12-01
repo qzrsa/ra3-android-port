@@ -4,10 +4,12 @@
 #   1. native_probe modelpack  - resolve every ObjectsList type to its mesh,
 #                                texture, skeleton and one animation clip
 #   2. tools/anim_pack.py      - attach the whole clip set (idle/walk/run/attack)
-#   3. report                  - entry count, size, and which types are stranded
+#   3. tools/build_decor_pack.py - optional: add scenery from the WorldBuilder
+#                                stream (trees, statues, walls, street props)
+#   4. report                  - entry count, size, and which types are stranded
 #
 # Usage:
-#   tools/build_map_pack.sh <game-data-dir> <staticbig> <mapbig> <mapentry> <out.pak>
+#   tools/build_map_pack.sh <game-data-dir> <staticbig> <mapbig> <mapentry> <out.pak> [wbdatabig]
 #
 # Example:
 #   tools/build_map_pack.sh "/d/Command and Conquer Red Alert 3/Data" \
@@ -20,8 +22,8 @@
 # campaign level here needs 18 types / 7 MB against the 36-type tutorial pack.
 set -euo pipefail
 
-if [ $# -ne 5 ]; then
-    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+if [ $# -lt 5 ] || [ $# -gt 6 ]; then
+    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
 
@@ -30,6 +32,7 @@ STATIC=$2
 MAPBIG=$3
 MAPENTRY=$4
 OUT=$5
+WBDATA=${6-}
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PROBE="$ROOT/native/native_probe.exe"
@@ -37,11 +40,11 @@ PROBE="$ROOT/native/native_probe.exe"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-echo "== 1/3 resolve types from $MAPENTRY"
+echo "== 1/4 resolve types from $MAPENTRY"
 "$PROBE" modelpack "$DATA/$STATIC" 'data\static.manifest' 'data\static.bin' \
     "$DATA/$MAPBIG" "$MAPENTRY" "$WORK/raw.pak"
 
-echo "== 2/3 attach clip sets"
+echo "== 2/4 attach clip sets"
 # anim_pack.py needs the decompressed streams; both are RefPack inside the .big.
 "$PROBE" stream "$DATA/$STATIC" 'data\static.manifest' "$WORK/static_manifest.raw" >/dev/null
 "$PROBE" stream "$DATA/$STATIC" 'data\static.bin' "$WORK/static.bin.raw" >/dev/null
@@ -51,5 +54,18 @@ python3 "$ROOT/tools/anim_pack.py" \
     --pack "$WORK/raw.pak" \
     --out "$OUT"
 
-echo "== 3/3 done: $OUT"
+if [ -n "$WBDATA" ]; then
+    echo "== 3/4 add WorldBuilder scenery from $WBDATA"
+    "$PROBE" objectlist "$DATA/$MAPBIG" "$MAPENTRY" > "$WORK/objects.txt"
+    "$PROBE" stream "$DATA/$WBDATA" 'data\worldbuilder.manifest' \
+        "$WORK/wb.manifest" >/dev/null
+    python3 "$ROOT/tools/build_decor_pack.py" \
+        --wb-big "$DATA/$WBDATA" \
+        --manifest "$WORK/wb.manifest" \
+        --object-list "$WORK/objects.txt" \
+        --base "$OUT" --out "$WORK/with_decor.pak"
+    mv "$WORK/with_decor.pak" "$OUT"
+fi
+
+echo "== done: $OUT"
 ls -l "$OUT"

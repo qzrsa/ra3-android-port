@@ -8,6 +8,7 @@
 #include "dds.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -845,6 +846,27 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackMesh(JNIEnv* env, jclass, jst
             tex_size[1] = static_cast<jint>(image.height);
             rgba = image.rgba;
         }
+    }
+    if (rgba.empty()) {
+        // WorldBuilder props often have no diffuse record of their own; they
+        // inherit one from a shared asset that the map does not name. Binding
+        // a flat 1x1 sheet keeps the shader path unchanged and stops an
+        // untextured tree or street segment from glaring pure white.
+        uint8_t base[3] = {128, 126, 120};
+        std::string n = entry.type;
+        for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        auto has = [&](const char* word) { return n.find(word) != std::string::npos; };
+        if (has("tree") || has("bush") || has("plant") || has("grass") || has("shrub")) {
+            base[0] = 74; base[1] = 104; base[2] = 58;
+        } else if (has("statue") || has("monument")) {
+            base[0] = 150; base[1] = 145; base[2] = 130;
+        } else if (has("rock") || has("wall") || has("street") || has("sidewalk")) {
+            base[0] = 118; base[1] = 116; base[2] = 108;
+        } else if (has("auto") || has("cart") || has("light") || has("mailbox")) {
+            base[0] = 108; base[1] = 104; base[2] = 96;
+        }
+        tex_size[0] = tex_size[1] = 1;
+        rgba = {base[0], base[1], base[2], 255};
     }
     jintArray size = env->NewIntArray(2);
     env->SetIntArrayRegion(size, 0, 2, tex_size);
