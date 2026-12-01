@@ -1,0 +1,18 @@
+package com.qzrsa.ra3port;
+
+/** JNI bridge to the C++ BIG reader (prebuilt arm64 library). */
+public final class NativeBridge {
+    static {
+        try {
+            System.loadLibrary("ra3native");
+        } catch (UnsatisfiedLinkError ignored) {
+            // The app still works with the Java parser if the library is absent.
+        }
+    }
+
+    private NativeBridge() {}
+
+    public static native String nativeInfo(String path);
+
+    public static native String nativeSelftest(String path, String name, String expectedCrcHex);
+}

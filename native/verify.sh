@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Reproducible host verification of the native layer.
+# usage: native/verify.sh <zig-exe> <big-archive> <entry-name> <extracted-tga>
+set -euo pipefail
+ZIG="$1"
+BIG="$2"
+ENTRY="$3"
+TGA="$4"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+"$ZIG" c++ -std=c++17 -O2 -I"$ROOT/native/include" \
+  "$ROOT/native/tools/native_probe.cpp" "$ROOT/native/src/big_archive.cpp" \
+  -o "$ROOT/native/native_probe.exe"
+
+EXPECTED=$(python - "$BIG" "$ENTRY" "$ROOT/tools" <<'PY'
+import sys, zlib
+sys.path.insert(0, sys.argv[3])
+from big_tool import BigArchive
+with BigArchive(sys.argv[1]) as big:
+    entry = big.get(sys.argv[2])
+    print(f"{zlib.crc32(big.read_entry(entry)):08x}")
+PY
+)
+echo "python_crc32=$EXPECTED"
+"$ROOT/native/native_probe.exe" selftest "$BIG" "$ENTRY" "$EXPECTED"
+"$ROOT/native/native_probe.exe" tga "$TGA"

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -19,11 +20,13 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
 import java.util.concurrent.Executors;
+import java.util.zip.CRC32;
 
 public class MainActivity extends Activity {
     private static final int REQ_PICK = 42;
     private TextView logView;
     private BigArchive archive;
+    private String currentPath;
     private final String[] runtimePackages = {
             "com.winlator", "com.winlator.cmod", "com.termux", "com.mobox.runner"
     };
@@ -54,6 +57,7 @@ public class MainActivity extends Activity {
         addButton(root, "3. 提取条目到应用目录", v -> extractFirst());
         addButton(root, "4. 生成 Box64/Wine 启动脚本", v -> writeLaunchScript());
         addButton(root, "5. 打开兼容层", v -> openRuntime());
+        addButton(root, "6. 原生层自检（Java↔C++ CRC）", v -> runNativeCheck());
 
         log(String.format(Locale.US, "设备: %s / Android %d / ABI %s",
                 Build.MODEL, Build.VERSION.SDK_INT,
@@ -66,6 +70,9 @@ public class MainActivity extends Activity {
         if (path != null && !path.isEmpty()) loadArchive(new File(path));
         Uri data = getIntent().getData();
         if (path == null && data != null) copyUriAndLoad(data);
+        if (getIntent().getBooleanExtra("nativecheck", false) && archive != null) {
+            runNativeCheck();
+        }
     }
 
     private void addButton(LinearLayout root, String text, android.view.View.OnClickListener l) {
@@ -134,6 +141,7 @@ public class MainActivity extends Activity {
         try {
             if (archive != null) archive.close();
             archive = new BigArchive(file);
+            currentPath = file.getAbsolutePath();
             log(String.format(Locale.US, "归档 %s: %s, %d 条目, %d 字节索引",
                     file.getName(), archive.magic, archive.entries.size(), archive.indexSize));
             int limit = Math.min(30, archive.entries.size());
@@ -189,6 +197,28 @@ public class MainActivity extends Activity {
             log("启动脚本: " + script.getAbsolutePath());
         } catch (Exception exc) {
             log("写入失败: " + exc.getMessage());
+        }
+    }
+
+    private void runNativeCheck() {
+        if (archive == null || currentPath == null) {
+            log("请先加载归档");
+            return;
+        }
+        try {
+            BigArchive.Entry entry = archive.entries.get(0);
+            CRC32 crc = new CRC32();
+            crc.update(archive.read(entry));
+            String expected = String.format(Locale.US, "%08x", crc.getValue());
+            String info = NativeBridge.nativeInfo(currentPath);
+            String result = NativeBridge.nativeSelftest(currentPath, entry.name, expected);
+            log("原生信息: " + info);
+            log("原生自检: " + result);
+            Log.i("ra3port", "native info: " + info);
+            Log.i("ra3port", "native selftest: " + result);
+        } catch (Throwable t) {
+            log("原生自检失败: " + t);
+            Log.w("ra3port", "native check failed", t);
         }
     }
 

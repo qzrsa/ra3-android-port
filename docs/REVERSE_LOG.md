@@ -33,3 +33,38 @@ python tools/extract_type_names.py "D:/Command and Conquer Red Alert 3/Data/ra3_
 ## 2026-12-01 10:22 +08:00
 
 **状态**：确认红警2 目录只有一个 WebView/H5 APK（包名 `com.uz.hj2h5`，ra2web 网页引擎，无 `.so`），不是原生移植；与红警3 的逆向路线无直接复用关系。
+
+## 2026-12-01 10:46:14 +08:00
+
+**状态**：V1 原生资源层完成并在测试机跑通；纹理解码未实现。
+
+**本轮命令**
+
+```bash
+zig c++ -std=c++17 -O2 -Iinclude tools/native_probe.cpp src/big_archive.cpp -o native_probe.exe
+bash native/verify.sh <zig.exe> "D:/Command and Conquer Red Alert 3/Data/Maps12.big" 'data\mapmetadata.manifest' <extracted-tga>
+clang++ --target=aarch64-linux-android34 -std=c++17 -O2 -shared -fPIC -static-libstdc++ \
+  -Iinclude -Iandroid -I<jdk>/include android/ra3_jni.cpp src/big_archive.cpp -o libra3native.so
+gradle assembleDebug
+adb -s 192.168.11.111:5555 install -r app-debug.apk
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/English.big --ez nativecheck true
+```
+
+**观察（实测）**
+
+- 原生 C++ BIG 读取器编译成功；`selftest` 提取 `Maps12.big` 的 `data\mapmetadata.manifest`，CRC32 `acd0176c` 与 Python `zlib.crc32` 一致。
+- TGA 探测：`bb_dirt01.tga` 头部 `10 fb 04 00 ...`，`standard=0 w=507 h=256 bpp=32 type=4`，确认是自定义封装，不是标准 TGA。
+- 用 NDK r27c 编译出 `libra3native.so`（ARM64，e_machine=183，仅依赖 libc/libdl/libm），打包进 APK 的 `lib/arm64-v8a/`。
+- 测试机安装成功；JNI 加载成功；logcat 记录 `native info: ... crc32=52dce7b0`，`native selftest: ... size=383779 MATCH`；界面截图 `docs/native-test.png` 显示同样结果。
+
+**判定**
+
+- 原生层不是模拟/壳：C++ 代码以 ARM64 机器码在测试机执行，且与 Java 实现交叉校验一致。
+- V1 剩余：逆向 RA3 自定义 TGA 封装并写解码器；之后才能把地形/单位纹理渲染到 OpenGL ES。
+
+**下一步**
+
+1. 对 `bb_dirt01.tga` 做头部字段与数据布局反推（对比多个样本、尝试 507×256 与常见块编码）。
+2. 实现可验证的解码器并用像素/CRC 校验。
+3. 每轮继续追加本记录、提交推送。

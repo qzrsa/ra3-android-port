@@ -13,6 +13,7 @@
 | 条目提取 | 按资源名从归档流式提取到指定目录，路径穿越已过滤 |
 | 安卓工程 | Java + Android SDK 36 / AGP 8.2.2，无第三方依赖，可构建 debug APK |
 | 测试机 | `192.168.11.111:5555`（SCG23，arm64-v8a，Android 14），adb 连接正常；APK 已安装并在机上完成解析/提取/脚本生成，详见 `docs/TEST_REPORT.md` |
+| 原生层 | C++17 BIG 读取器编译为 ARM64 `.so` 并打包；测试机 JNI 自检 MATCH（CRC32 `52dce7b0`），详见 `docs/NATIVE_LAYER.md` |
 
 ## 目录
 
@@ -25,6 +26,7 @@
 - `docs/BIG4_FORMAT.md`：容器格式说明。
 - `docs/REVERSE_LOG.md`：逆向移植的实时本地记录（追加写入）。
 - `docs/NATIVE_PORT_PLAN.md`：基于逆向事实的原生移植分期方案。
+- `docs/NATIVE_LAYER.md`：C++17 原生层、JNI 打包与设备实测结果。
 
 ## 使用
 

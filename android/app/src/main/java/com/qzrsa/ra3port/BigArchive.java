@@ -112,6 +112,14 @@ public class BigArchive implements Closeable {
         return target;
     }
 
+    /** Read raw stored bytes of one entry (for cross-layer CRC checks). */
+    public byte[] read(Entry entry) throws IOException {
+        fp.seek(entry.offset);
+        byte[] out = new byte[(int) entry.size];
+        fp.readFully(out);
+        return out;
+    }
+
     @Override
     public void close() throws IOException {
         fp.close();

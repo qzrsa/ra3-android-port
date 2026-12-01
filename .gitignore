@@ -3,6 +3,8 @@ build/
 local.properties
 *.apk
 *.zip
+native/native_probe.exe
+native/libra3native.so
 extracted/
 __pycache__/
 *.pyc
