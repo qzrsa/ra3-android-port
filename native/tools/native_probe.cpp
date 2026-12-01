@@ -99,6 +99,33 @@ int main(int argc, char** argv) {
                       << " crc32=" << hex32(crc32(res.data)) << "\n";
             return res.data.size() == res.declared_size ? 0 : 1;
         }
+        if (cmd == "stream") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto raw = big.read(*entry);
+            std::cout << "entry=" << entry->name << " stored=" << raw.size() << "\n";
+            std::vector<uint8_t> data;
+            if (is_refpack(raw)) {
+                const auto res = refpack_decompress(raw);
+                std::cout << "refpack wide=" << res.wide_header
+                          << " declared=" << res.declared_size
+                          << " decoded=" << res.data.size()
+                          << " crc32=" << hex32(crc32(res.data)) << "\n";
+                data = res.data;
+            } else {
+                std::cout << "stored uncompressed crc32=" << hex32(crc32(raw)) << "\n";
+                data = raw;
+            }
+            if (argc > 4) {
+                std::ofstream out(argv[4], std::ios::binary);
+                out.write(reinterpret_cast<const char*>(data.data()),
+                          static_cast<std::streamsize>(data.size()));
+                std::cout << "wrote " << argv[4] << "\n";
+            }
+            return 0;
+        }
         if (cmd == "decode" || cmd == "bigtex") {
             std::vector<uint8_t> raw;
             if (cmd == "decode") {
@@ -150,6 +177,46 @@ int main(int argc, char** argv) {
                 std::cout << "wrote " << argv[5] << "\n";
             }
             return 0;
+        }
+        if (cmd == "atlas") {
+            if (argc < 5) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto terrain = parse_terrain(big.read(*entry), argv[4]);
+            if (!terrain.ok) throw std::runtime_error("terrain parse failed: " + terrain.error);
+            std::cout << "atlas " << terrain.atlas_width << "x" << terrain.atlas_height
+                      << " bytes=" << terrain.atlas.size()
+                      << " crc32=" << hex32(crc32(terrain.atlas)) << "\n";
+            if (argc > 5) {
+                std::ofstream out(argv[5], std::ios::binary);
+                out.write(reinterpret_cast<const char*>(terrain.atlas.data()),
+                          static_cast<std::streamsize>(terrain.atlas.size()));
+                std::cout << "wrote " << argv[5] << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "env") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto env = parse_environment(big.read(*entry));
+            std::cout << "env lighting=" << env.lighting_found
+                      << " ambient=" << env.ambient[0] << "," << env.ambient[1] << ","
+                      << env.ambient[2]
+                      << " diffuse=" << env.diffuse[0] << "," << env.diffuse[1] << ","
+                      << env.diffuse[2]
+                      << " dir=" << env.direction[0] << "," << env.direction[1] << ","
+                      << env.direction[2] << "\n";
+            std::cout << "    water=" << env.water_enabled << " height=" << env.water_height
+                      << " fog=" << env.fog_enabled << " far=" << env.fog_far
+                      << " camera=" << env.has_camera << " @(" << env.camera[0] << ","
+                      << env.camera[1] << "," << env.camera[2] << ") name=\""
+                      << env.camera_name << "\""
+                      << (env.error.empty() ? "" : (" error=" + env.error).c_str())
+                      << "\n";
+            return env.ok ? 0 : 1;
         }
         if (cmd == "objects") {
             if (argc < 4) return 2;

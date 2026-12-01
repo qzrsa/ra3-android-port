@@ -264,3 +264,35 @@ adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
 
 - V4 目标（atlas UV + 对象实例占位）达成，原生→JNI→GLES 链路保持字节级一致。
 - 尚未实现对象模型/动画、游戏逻辑、脚本/D3D9 转换；下一步可解析对象属性与 W3D 模型、或增加多地图样本验证。
+
+## V5：资产流 RefPack 变体、地图环境数据、地形渲染修正
+
+**目标**：把「对象标记 + 平均色地形」推进到「真实 tile 纹理 + 地图自身光照」，并继续向单位模型逼近。
+
+**新增事实（实测）**
+
+- 大型资产流（`data\static.bin` 等）用的不是 `10 FB`，而是 **`90 FB` + 32 位大端解压长度**，命令流从偏移 6 开始。`StaticStream.big` 的 `static.bin` 解压得 320,187,612 字节且长度完全吻合，CRC32 `04f665a5`。`refpack.cpp` 已支持两种头。
+- `static.manifest` 解压后是「记录区 + NUL 分隔名称表」，名称表含 17,104 条，其中 2,275 个 `art:*.w3x`、2,747 个 `DATA:*.xml`；`.imp` 为 `[u32 hash][u32 value]` 表（2,703 项）。`.bin` 内以 DDS 裸纹理为主（1001 处 `DDS `），**没有**明文 W3D chunk（`0x1F` 网格头 0 命中），模型仍是 `.w3x` 自定义封装，留待后续。
+- 地图环境 chunk 布局：`GlobalLighting v11` 每条 56 字节记录前 9 个 float 为 ambient/diffuse/归一化太阳向量；`GlobalWaterSettings v1` 为 `[u32 enabled][float 200.0]`；`FogSettings v1` 为 `[u32][u32][float far][RGB]`；`NamedCameras v2` 给出名字与坐标（tutorial：`Final Camera 2 @ (818.8, 2083.3, 0)`）。详见 `docs/MAP_ENVIRONMENT.md`。
+- `BlendTileData v27` 的 tile 值不是 288 个 64px cell，而是 **`textureIndex * 64 + subCell`**（18×64 = 1152，与实测最大值 1151 吻合），即每张纹理是 8×8 个 32×32 子块。
+
+**修掉的三个真实缺陷**
+
+1. 三角带顶点顺序错误：先写完一整行 A 再写一整行 B，导致行末与下一行首连成横跨地图的大三角形（V3/V4 截图里的「碎片/尖刺」）。改为 `A0,B0,A1,B1...` 交错。
+2. 每格独立 UV：三角形带共享顶点无法给每个 blend cell 独立纹理矩形，改为逐格四边形（`GL_TRIANGLES`），每格独占自己的 32×32 子块。
+3. atlas 尺寸非 2 的幂（1152 高）导致 GLES2 无法建 mipmap，缩小采样时出现斜向摩尔纹；改为 1024×2048 并在 UV 上做半像素内缩，消除块边界渗色。
+
+**设备实测（192.168.11.111:5555）**
+
+```
+native terrain 235x310 chunks=25 textures=18 elev=5367..6435
+                rgba_crc32=bea6efc7 atlas=1024x2048 atlas_crc32=2c1b56c3
+GLES terrain 235x310 heights=72850 rgba=291400 atlas=8388608 uv=2304 objects=2156 env=13
+```
+
+PC 与手机 atlas CRC 完全一致；俯视预览已能辨认道路、建筑地基与草地区块；GLES 截图见 `docs/terrain-lighting.png`（初始视角）与 `docs/terrain-orbit.png`（滑动旋转后）。
+
+**判定**
+
+- 地形层已接近「资源正确」：纹理选块、光照、相机、对象位置都与原始数据对齐。
+- 模型（`.w3x`）尚未解出；`ObjectsList` 目前只用于放置点标记，下一步是把对象名映射到模型资源。

@@ -42,5 +42,8 @@ public final class NativeBridge {
 
     public static native String[] nativeMapObjects(String mapBig, String mapName);
 
+    /** ambient rgb, diffuse rgb, sun xyz, water flag, water height, fog flag, fog far. */
+    public static native float[] nativeTerrainEnvironment(String mapBig, String mapName);
+
     public static native void nativeTerrainRelease();
 }

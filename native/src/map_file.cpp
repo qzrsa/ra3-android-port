@@ -20,6 +20,13 @@ uint32_t le32(const uint8_t* p) {
            (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
 }
 
+float lf32(const uint8_t* p) {
+    const uint32_t bits = le32(p);
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
 }  // namespace
 
 std::vector<uint8_t> map_inner_stream(const std::vector<uint8_t>& packed) {
@@ -181,6 +188,14 @@ std::string normalized_name(const std::string& name) {
 const BigEntry* find_terrain_tga(const BigArchive& big, const std::string& name) {
     const std::string want = normalized_name(name);
     if (want.empty()) return nullptr;
+    const BigEntry* family = nullptr;
+    // Two textures referenced by the tutorial map (Pavement_Heidel09,
+    // Pavement_Gibraltar5) are absent from the retail Terrain.big, so remember a
+    // same-family sibling (shared prefix without the trailing digits) as fallback.
+    std::string prefix = want;
+    while (!prefix.empty() && std::isdigit(static_cast<unsigned char>(prefix.back()))) {
+        prefix.pop_back();
+    }
     for (const auto& entry : big.entries()) {
         const std::string& path = entry.name;
         if (path.size() < 5) continue;
@@ -190,8 +205,14 @@ const BigEntry* find_terrain_tga(const BigArchive& big, const std::string& name)
         if (base.size() < 5 || base.substr(base.size() - 4) != ".tga") continue;
         const std::string stem = normalized_name(base.substr(0, base.size() - 4));
         if (stem == want || stem == "t" + want) return &entry;
+        if (!family && prefix.size() > 6) {
+            const std::string with_t = "t" + prefix;
+            if (stem.rfind(prefix, 0) == 0 || stem.rfind(with_t, 0) == 0) {
+                family = &entry;
+            }
+        }
     }
-    return nullptr;
+    return family;
 }
 
 std::vector<uint8_t> decode_texture(const std::vector<uint8_t>& packed) {
@@ -308,12 +329,24 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             bo += len;
         }
 
-        // Build a 64px-per-cell atlas: one texture per row, 16 contiguous cells
-        // per row. Consecutive cell indices then map to adjacent atlas blocks.
-        constexpr uint32_t cell_size = 64;
-        constexpr uint32_t cells_per_row = 16;
-        out.atlas_width = cells_per_row * cell_size;
-        out.atlas_height = (texture_count ? texture_count : 1) * cell_size;
+        // RA3 v27 blend tiles index a per-texture grid of 8x8 sub-tiles: every
+        // texture contributes 64 cells of 32x32 px, and the tile value is
+        // textureIndex * 64 + subCell (0..1151 for 18 textures). Four 256px
+        // textures are packed per atlas row; the height is padded to a power of
+        // two so GLES2 can build mipmaps.
+        constexpr uint32_t tex_size = 256;
+        constexpr uint32_t sub_size = 32;
+        constexpr uint32_t subs_per_row = tex_size / sub_size;               // 8
+        constexpr uint32_t cells_per_texture = subs_per_row * subs_per_row;  // 64
+        constexpr uint32_t textures_per_row = 4;
+        const uint32_t texture_count_total =
+            static_cast<uint32_t>(out.texture_names.size());
+        out.atlas_width = textures_per_row * tex_size;
+        const uint32_t tex_rows =
+            (texture_count_total + textures_per_row - 1) / textures_per_row;
+        uint32_t padded_height = tex_size;
+        while (padded_height < tex_rows * tex_size) padded_height <<= 1;
+        out.atlas_height = padded_height;
         out.atlas.assign(static_cast<size_t>(out.atlas_width) * out.atlas_height * 4, 0);
 
         std::vector<std::array<uint8_t, 3>> colors;
@@ -323,6 +356,7 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             try { terrain.reset(new BigArchive(terrain_big)); }
             catch (const std::exception&) { terrain.reset(); }
         }
+        const size_t atlas_row_bytes = static_cast<size_t>(out.atlas_width) * 4;
         for (size_t i = 0; i < out.texture_names.size(); ++i) {
             const auto& name = out.texture_names[i];
             std::array<uint8_t, 3> color = palette_color(name);
@@ -331,57 +365,52 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                 if (const BigEntry* e = find_terrain_tga(*terrain, name)) {
                     try {
                         pixels = decode_texture(terrain->read(*e));
-                        if (pixels.size() == 256u * 256u * 4u) {
-                            const auto sampled = average_rgba(pixels);
-                            if (sampled[0] || sampled[1] || sampled[2]) color = sampled;
-                        } else {
-                            pixels.clear();
-                        }
+                        if (pixels.size() != tex_size * tex_size * 4u) pixels.clear();
                     } catch (const std::exception&) {
                         pixels.clear();
                     }
                 }
             }
+            if (!pixels.empty()) {
+                const auto sampled = average_rgba(pixels);
+                if (sampled[0] || sampled[1] || sampled[2]) color = sampled;
+            }
             colors.push_back(color);
-            const size_t row_bytes = static_cast<size_t>(out.atlas_width) * 4;
-            for (uint32_t cell = 0; cell < 16; ++cell) {
-                const uint32_t sx = (cell % 4) * cell_size;
-                const uint32_t sy = (cell / 4) * cell_size;
-                const uint32_t dx = cell * cell_size;
-                const uint32_t dy = static_cast<uint32_t>(i) * cell_size;
-                for (uint32_t row = 0; row < cell_size; ++row) {
-                    uint8_t* dst = out.atlas.data() + (dy + row) * row_bytes + dx * 4;
-                    if (pixels.empty()) {
-                        for (uint32_t col = 0; col < cell_size; ++col) {
-                            dst[col * 4 + 0] = color[0];
-                            dst[col * 4 + 1] = color[1];
-                            dst[col * 4 + 2] = color[2];
-                            dst[col * 4 + 3] = 255;
-                        }
-                    } else {
-                        std::memcpy(dst,
-                                    pixels.data() +
-                                        (static_cast<size_t>(sy + row) * 256 + sx) * 4,
-                                    cell_size * 4);
+
+            const uint32_t col = static_cast<uint32_t>(i) % textures_per_row;
+            const uint32_t row = static_cast<uint32_t>(i) / textures_per_row;
+            for (uint32_t y = 0; y < tex_size; ++y) {
+                uint8_t* dst = out.atlas.data() +
+                               (static_cast<size_t>(row) * tex_size + y) * atlas_row_bytes +
+                               static_cast<size_t>(col) * tex_size * 4;
+                if (pixels.empty()) {
+                    for (uint32_t x = 0; x < tex_size; ++x) {
+                        dst[x * 4 + 0] = color[0];
+                        dst[x * 4 + 1] = color[1];
+                        dst[x * 4 + 2] = color[2];
+                        dst[x * 4 + 3] = 255;
                     }
+                } else {
+                    std::memcpy(dst, pixels.data() + static_cast<size_t>(y) * tex_size * 4,
+                                tex_size * 4);
                 }
             }
         }
 
-        // Each blend cell points at a 64x64 block; expose its top-left UV and let
-        // the renderer add the per-vertex corner offset (64 / atlas size).
-        const size_t cell_count = out.cell_starts.empty()
-                                      ? 0 : out.cell_starts.back() + out.cell_counts.back();
-        out.tile_u.assign(cell_count, 0.0f);
-        out.tile_v.assign(cell_count, 0.0f);
-        for (size_t t = 0; t < out.cell_starts.size(); ++t) {
-            for (uint32_t c = out.cell_starts[t];
-                 c < out.cell_starts[t] + out.cell_counts[t] && c < cell_count; ++c) {
-                const uint32_t local = c - out.cell_starts[t];
-                const uint32_t px = local * cell_size;
-                const uint32_t py = static_cast<uint32_t>(t) * cell_size;
-                out.tile_u[c] = static_cast<float>(px) / out.atlas_width;
-                out.tile_v[c] = static_cast<float>(py) / out.atlas_height;
+        // Expose the top-left UV of every tile value so the renderer can map a
+        // blend tile straight onto its 32x32 atlas sub-tile.
+        out.tile_u.assign(static_cast<size_t>(texture_count_total) * cells_per_texture, 0.0f);
+        out.tile_v.assign(static_cast<size_t>(texture_count_total) * cells_per_texture, 0.0f);
+        for (uint32_t t = 0; t < texture_count_total; ++t) {
+            const uint32_t col = t % textures_per_row;
+            const uint32_t row = t / textures_per_row;
+            for (uint32_t s = 0; s < cells_per_texture; ++s) {
+                const float px = static_cast<float>(col * tex_size +
+                                                    (s % subs_per_row) * sub_size);
+                const float py = static_cast<float>(row * tex_size +
+                                                    (s / subs_per_row) * sub_size);
+                out.tile_u[t * cells_per_texture + s] = px / out.atlas_width;
+                out.tile_v[t * cells_per_texture + s] = py / out.atlas_height;
             }
         }
 
@@ -391,9 +420,10 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             for (uint32_t x = 0; x < out.width; ++x) {
                 const uint32_t cell = y * out.width + x;
                 const uint16_t tile = out.tiles[cell];
-                const auto& base = colors.empty()
-                                       ? palette_color("unknown")
-                                       : colors[std::min<size_t>(tile, colors.size() - 1)];
+                const size_t texture_index =
+                    colors.empty() ? 0 : std::min<size_t>(tile / 64, colors.size() - 1);
+                const auto& base = colors.empty() ? palette_color("unknown")
+                                                  : colors[texture_index];
                 const float t = span > 0
                                     ? (out.elevations[cell] - out.min_elevation) / span
                                     : 0.5f;
@@ -455,6 +485,66 @@ std::vector<MapObject> parse_objects(const std::vector<uint8_t>& packed) {
     }
     if (pos != data.size()) throw std::runtime_error("trailing bytes after objects");
     return objects;
+}
+
+MapEnvironment parse_environment(const std::vector<uint8_t>& packed) {
+    MapEnvironment env;
+    try {
+        const auto inner = map_inner_stream(packed);
+        const auto chunks = split_chunks(inner);
+
+        const auto light = chunks.find("GlobalLighting");
+        if (light != chunks.end() && light->second.data.size() >= 40) {
+            // v11: u32 flag, then 56-byte light records holding ambient RGB,
+            // diffuse RGB and a normalized direction vector in the first 9 floats.
+            const uint8_t* p = light->second.data.data();
+            for (int i = 0; i < 3; ++i) env.ambient[i] = lf32(p + 4 + i * 4);
+            for (int i = 0; i < 3; ++i) env.diffuse[i] = lf32(p + 16 + i * 4);
+            for (int i = 0; i < 3; ++i) env.direction[i] = lf32(p + 28 + i * 4);
+            const float len = std::sqrt(env.direction[0] * env.direction[0] +
+                                        env.direction[1] * env.direction[1] +
+                                        env.direction[2] * env.direction[2]);
+            if (len > 1e-4f) {
+                for (float& c : env.direction) c /= len;
+                env.lighting_found = true;
+            }
+        }
+
+        const auto water = chunks.find("GlobalWaterSettings");
+        if (water != chunks.end() && water->second.data.size() >= 8) {
+            env.water_enabled = le32(water->second.data.data()) != 0;
+            env.water_height = lf32(water->second.data.data() + 4);
+        }
+
+        const auto fog = chunks.find("FogSettings");
+        if (fog != chunks.end() && fog->second.data.size() >= 24) {
+            const uint8_t* p = fog->second.data.data();
+            env.fog_enabled = le32(p) != 0;
+            env.fog_far = lf32(p + 8);
+            for (int i = 0; i < 3; ++i) env.fog_color[i] = lf32(p + 12 + i * 4);
+        }
+
+        const auto cams = chunks.find("NamedCameras");
+        if (cams != chunks.end() && cams->second.data.size() >= 20) {
+            const uint8_t* p = cams->second.data.data();
+            const uint32_t count = le32(p);
+            if (count > 0) {
+                for (int i = 0; i < 3; ++i) env.camera[i] = lf32(p + 4 + i * 4);
+                const uint16_t name_len =
+                    static_cast<uint16_t>(p[16] | (p[17] << 8));
+                const size_t avail = cams->second.data.size();
+                if (18 + name_len <= avail && name_len < 96) {
+                    env.camera_name.assign(
+                        reinterpret_cast<const char*>(p + 18), name_len);
+                    env.has_camera = true;
+                }
+            }
+        }
+        env.ok = env.lighting_found || env.has_camera || env.water_enabled;
+    } catch (const std::exception& exc) {
+        env.error = exc.what();
+    }
+    return env;
 }
 
 }  // namespace ra3

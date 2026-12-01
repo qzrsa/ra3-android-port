@@ -18,7 +18,9 @@
 | 纹理覆盖率 | 全量 1008 个 `.tga` 条目 100% 可解码（压缩 + 未压缩），见 `analysis/tga_coverage.json` |
 | GLES 渲染 | 原生解码的 RGBA 纹理已在测试机用 OpenGL ES 2.0 渲染成功，见 `docs/GLES_RENDER.md` |
 | 地图解析 | `.map` 为双层 RefPack + `EAR`/`CkMp` 容器，25 个 chunk 精确解析；修正了早前把资产名表数量误判为 chunk 数的结论，见 `docs/MAP_FORMAT.md` |
-| 地形渲染 | 原生解析 235×310 高度图 + 18 张地形纹理，PC/手机 RGBA CRC32 一致（`78672f7d`），已在测试机用 GLES 2.0 显示三维地形网格，见 `docs/TERRAIN_RENDER.md` |
+| 地形渲染 | 原生解析 235×310 高度图 + 18 张地形纹理，按 `textureIndex*64+subCell` 取 32×32 子块组成 1024×2048 atlas（CRC `2c1b56c3`），PC/手机一致，GLES 2.0 逐格四边形 + Lambert 光照渲染，见 `docs/TERRAIN_RENDER.md` |
+| 地图环境 | `GlobalLighting` / `GlobalWaterSettings` / `FogSettings` / `NamedCameras` 已解析并驱动渲染，见 `docs/MAP_ENVIRONMENT.md` |
+| 资产流格式 | 大 `.bin` 流使用 `90 FB` + 32 位长度头，`static.bin` 解压 320,187,612 字节校验通过，见 `docs/REFPACK_TGA_FORMAT.md` |
 
 ## 目录
 
@@ -37,7 +39,9 @@
 - `tools/scan_textures.py`：全量 `.tga` 可解码性扫描，输出 `analysis/tga_coverage.json`。
 - `docs/MAP_FORMAT.md`：`.map` 的双层 RefPack、`CkMp` chunk、高度图与混合贴图字段定义。
 - `native/src/map_file.cpp`：原生地图容器 + 地形解析；`native_probe map` / `terrain` 与对应 JNI 方法。
-- `docs/TERRAIN_RENDER.md`：地形解析链路、GLES 三维网格与设备实测证据。
+- `docs/TERRAIN_RENDER.md`：地形解析链路、GLES 三维网格、逐格 UV 与相机交互。
+- `docs/MAP_ENVIRONMENT.md`：光照 / 水面 / 雾 / 默认相机的字段布局与实测值。
+- `native_probe` 新增命令：`env`（地图环境）、`atlas`（导出 atlas）、`stream`（解压资产流）。
 
 ## 使用
 

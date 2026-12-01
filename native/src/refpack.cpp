@@ -9,19 +9,29 @@ uint32_t be24(const uint8_t* p) {
     return (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | uint32_t(p[2]);
 }
 
+uint32_t be32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+           (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+
 }  // namespace
 
 bool is_refpack(const std::vector<uint8_t>& data) {
-    return data.size() >= 5 && data[0] == 0x10 && data[1] == 0xfb;
+    if (data.size() < 6) return false;
+    if (data[1] != 0xfb) return false;
+    return data[0] == 0x10 || data[0] == 0x90;
 }
 
 RefPackResult refpack_decompress(const std::vector<uint8_t>& data) {
-    if (!is_refpack(data)) throw std::runtime_error("not a RefPack (10 FB) stream");
+    if (!is_refpack(data)) throw std::runtime_error("not a RefPack stream");
 
     RefPackResult result;
-    result.declared_size = be24(data.data() + 2);
-    // Flags 0x10: no compressed-size field, 3-byte decompressed size, stream at offset 5.
-    size_t pos = 5;
+    const bool wide = data[0] == 0x90;
+    result.wide_header = wide;
+    result.declared_size = wide ? be32(data.data() + 2) : be24(data.data() + 2);
+    // 10 FB: no compressed-size field, 3-byte decompressed size, stream at offset 5.
+    // 90 FB: 32-bit decompressed size, stream at offset 6.
+    size_t pos = wide ? 6 : 5;
     const size_t n = data.size();
     std::vector<uint8_t>& out = result.data;
     out.reserve(result.declared_size);

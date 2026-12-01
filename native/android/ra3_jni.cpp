@@ -364,6 +364,32 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainRelease(JNIEnv*, jclass) {
     g_terrain_key.clear();
 }
 
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainEnvironment(
+        JNIEnv* env, jclass, jstring path, jstring name) {
+    // [ambient rgb, diffuse rgb, direction xyz, water flag, water height,
+    //  fog flag, fog far]
+    constexpr jsize kCount = 13;
+    try {
+        ra3::BigArchive big(to_string(env, path));
+        const ra3::BigEntry* entry = big.find(to_string(env, name));
+        if (!entry) return nullptr;
+        const auto env_data = ra3::parse_environment(big.read(*entry));
+        float values[kCount] = {
+            env_data.ambient[0], env_data.ambient[1], env_data.ambient[2],
+            env_data.diffuse[0], env_data.diffuse[1], env_data.diffuse[2],
+            env_data.direction[0], env_data.direction[1], env_data.direction[2],
+            env_data.water_enabled ? 1.0f : 0.0f, env_data.water_height,
+            env_data.fog_enabled ? 1.0f : 0.0f, env_data.fog_far};
+        jfloatArray result = env->NewFloatArray(kCount);
+        if (!result) return nullptr;
+        env->SetFloatArrayRegion(result, 0, kCount, values);
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeMapObjects(
         JNIEnv* env, jclass, jstring path, jstring name) {

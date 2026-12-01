@@ -73,4 +73,29 @@ struct TerrainData {
 TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                           const std::string& terrain_big = std::string());
 
+/** Lighting, water and default camera settings read from the map chunks. */
+struct MapEnvironment {
+    bool ok = false;
+    // GlobalLighting: ambient RGB, diffuse RGB and a normalized sun direction.
+    float ambient[3] = {0.6f, 0.6f, 0.6f};
+    float diffuse[3] = {1.0f, 1.0f, 1.0f};
+    float direction[3] = {0.5f, 0.4f, -0.75f};
+    bool lighting_found = false;
+    // GlobalWaterSettings
+    bool water_enabled = false;
+    float water_height = 0.0f;
+    // FogSettings: flag, u32 reserved, far distance, RGB colour.
+    bool fog_enabled = false;
+    float fog_far = 0.0f;
+    float fog_color[3] = {0.5f, 0.5f, 0.5f};
+    // NamedCameras (first entry)
+    bool has_camera = false;
+    float camera[3] = {0.0f, 0.0f, 0.0f};
+    std::string camera_name;
+    std::string error;
+};
+
+/** Parse GlobalLighting / GlobalWaterSettings / FogSettings / NamedCameras. */
+MapEnvironment parse_environment(const std::vector<uint8_t>& packed);
+
 }  // namespace ra3

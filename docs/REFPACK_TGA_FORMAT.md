@@ -4,7 +4,11 @@
 
 `Terrain.big` 中 `art\terrain\*.tga` 条目并非损坏或非标准 TGA，而是 **EA RefPack（`10 FB`）LZ77 压缩流包裹的标准 TGA**。此前"头部 `10 fb 04 00 ...`、cmap=0xfb、type=4"的探测结果，读到的其实是压缩头，不是图像头。
 
-## RefPack 头（5 字节）
+## RefPack 头
+
+### 变体 A：`10 FB`（.big 内的纹理条目）
+
+
 
 | 偏移 | 字节 | 含义 |
 | --- | --- | --- |
@@ -41,3 +45,18 @@ native/native_probe.exe bigtex "D:/Command and Conquer Red Alert 3/Data/Terrain.
 
 对手机：安装 APK 后以 `--ez nativecheck true` 启动并加载 `Terrain.big`，logcat 中出现
 `native texture: native texture 256x256 packed=259701 decoded=262188 rgba_crc32=94cf7696 MATCH`。
+
+
+### 变体 B：`90 FB` + 32 位长度（大型资产流）
+
+`data\static.bin`、`data\global.*.bin` 这类「资产流」使用第二种头：
+
+```
+90 FB            magic
+u32 BE           decompressedSize（4 字节，不是 3 字节）
+命令流           从偏移 6 开始，命令编码与变体 A 完全相同
+```
+
+实测 `StaticStream.big` 的 `data\static.bin`：stored 145,969,504 → 解压 320,187,612 字节，
+长度与声明值完全吻合，CRC32 `04f665a5`。`native_probe stream <big> <entry> [out.bin]`
+可直接解出并落盘。
