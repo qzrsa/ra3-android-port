@@ -6,6 +6,20 @@
 
 namespace ra3 {
 
+/** One instantiated object from the ObjectsList chunk (RA3 v3 records). */
+struct MapObject {
+    std::string name;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float angle = 0.0f;
+    uint32_t road_type = 0;
+    uint16_t version = 0;
+};
+
+/** Parse all "Object" child assets from a packed .map. */
+std::vector<MapObject> parse_objects(const std::vector<uint8_t>& packed);
+
 /** Parsed header of a RA3 .map (double RefPack + EAR/CkMp chunk stream). */
 struct MapInfo {
     bool ok = false;
@@ -35,10 +49,19 @@ struct TerrainData {
     std::vector<uint16_t> elevations;   // width * height, row major
     std::vector<uint16_t> tiles;        // width * height, blend tile cell index
     std::vector<std::string> texture_names;
-    std::vector<uint8_t> rgba;          // width * height * 4
+    std::vector<uint8_t> rgba;          // width * height * 4, shaded preview
     uint16_t min_elevation = 0;
     uint16_t max_elevation = 0;
     uint32_t chunk_count = 0;
+
+    // 64x64-per-cell texture atlas: 4x4 cells per texture, four textures per row.
+    uint32_t atlas_width = 0;
+    uint32_t atlas_height = 0;
+    std::vector<uint8_t> atlas;         // atlas_width * atlas_height * 4
+    std::vector<float> tile_u;          // normalized atlas U per blend cell
+    std::vector<float> tile_v;          // normalized atlas V per blend cell
+    std::vector<uint32_t> cell_starts;  // first cell of each named texture
+    std::vector<uint32_t> cell_counts;  // cell count of each named texture
     std::string error;
 };
 

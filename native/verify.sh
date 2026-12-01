@@ -36,5 +36,6 @@ if [[ $# -ge 6 ]]; then
   TERRAIN_BIG="${7:-}"
   echo "--- terrain ---"
   "$ROOT/native/native_probe.exe" map "$MAP_BIG" "$MAP_ENTRY" | head -2
+  "$ROOT/native/native_probe.exe" objects "$MAP_BIG" "$MAP_ENTRY"
   "$ROOT/native/native_probe.exe" terrain "$MAP_BIG" "$MAP_ENTRY" "$TERRAIN_BIG"
 fi

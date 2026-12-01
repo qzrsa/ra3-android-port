@@ -75,6 +75,10 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
 3. 用兼容层的输入映射配置触摸操作；原版 UI/字体很小，需要外接键鼠或自定义映射。
 4. 性能取决于 SOC；大量粒子与战役地图可能掉帧。
 
+## 当前进展（V4）
+
+原生层已能解析 BIG 归档、RefPack 压缩纹理、地图双层容器、高度图/混合贴图与全部对象实例；Android 端可用 GLES 显示真实纹理化的三维地形（1024×1152 atlas）与 2,156 个对象标记。详细格式与实测记录见 `docs/ATLAS_OBJECTS.md`、`docs/MAP_FORMAT.md`、`docs/REVERSE_LOG.md`，截图见 `docs/terrain-atlas.png`。
+
 ## 已知限制
 
 - 提取 `.big` 条目时默认给出**原始存储字节**；`.tga` 的 RefPack 压缩已在原生层解码（`native_probe decode` / `bigtex`），其他压缩条目（`.img`、`L280`/`L253` 等）尚未覆盖。

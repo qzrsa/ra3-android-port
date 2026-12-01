@@ -5,8 +5,8 @@ public final class NativeBridge {
     static {
         try {
             System.loadLibrary("ra3native");
-        } catch (UnsatisfiedLinkError ignored) {
-            // The app still works with the Java parser if the library is absent.
+        } catch (UnsatisfiedLinkError error) {
+            android.util.Log.e("ra3port", "native library load failed: " + error.getMessage());
         }
     }
 
@@ -31,4 +31,16 @@ public final class NativeBridge {
     public static native short[] nativeTerrainHeights(String mapBig, String mapName, String terrainBig);
 
     public static native byte[] nativeTerrainPixels(String mapBig, String mapName, String terrainBig);
+
+    public static native short[] nativeTerrainTiles(String mapBig, String mapName, String terrainBig);
+
+    public static native int[] nativeTerrainAtlasSize(String mapBig, String mapName, String terrainBig);
+
+    public static native byte[] nativeTerrainAtlas(String mapBig, String mapName, String terrainBig);
+
+    public static native float[] nativeTerrainTileUV(String mapBig, String mapName, String terrainBig);
+
+    public static native String[] nativeMapObjects(String mapBig, String mapName);
+
+    public static native void nativeTerrainRelease();
 }

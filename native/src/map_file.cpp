@@ -169,23 +169,57 @@ std::array<uint8_t, 3> palette_color(const std::string& name) {
              static_cast<uint8_t>(80 + (hash >> 16) % 120)}};
 }
 
+std::string normalized_name(const std::string& name) {
+    std::string out;
+    for (unsigned char c : name) {
+        if (std::isalnum(c)) out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+/** Find a terrain TGA by comparing normalized stems (with optional 't' prefix). */
+const BigEntry* find_terrain_tga(const BigArchive& big, const std::string& name) {
+    const std::string want = normalized_name(name);
+    if (want.empty()) return nullptr;
+    for (const auto& entry : big.entries()) {
+        const std::string& path = entry.name;
+        if (path.size() < 5) continue;
+        const size_t slash = path.find_last_of("\\/");
+        const std::string base = slash == std::string::npos
+                                     ? path : path.substr(slash + 1);
+        if (base.size() < 5 || base.substr(base.size() - 4) != ".tga") continue;
+        const std::string stem = normalized_name(base.substr(0, base.size() - 4));
+        if (stem == want || stem == "t" + want) return &entry;
+    }
+    return nullptr;
+}
+
+std::vector<uint8_t> decode_texture(const std::vector<uint8_t>& packed) {
+    const auto raw = is_refpack(packed) ? refpack_decompress(packed).data : packed;
+    return decode_tga(raw).pixels;
+}
+
+std::array<uint8_t, 3> average_rgba(const std::vector<uint8_t>& pixels) {
+    uint64_t r = 0, g = 0, b = 0, n = 0;
+    const size_t stride = std::max<size_t>(1, pixels.size() / 4096);
+    for (size_t i = 0; i + 3 < pixels.size(); i += 4 * stride) {
+        r += pixels[i];
+        g += pixels[i + 1];
+        b += pixels[i + 2];
+        ++n;
+    }
+    if (n == 0) return {{0, 0, 0}};
+    return {{static_cast<uint8_t>(r / n), static_cast<uint8_t>(g / n),
+             static_cast<uint8_t>(b / n)}};
+}
+
 std::array<uint8_t, 3> texture_average(const std::vector<uint8_t>& packed_tga) {
     const auto decoded = is_refpack(packed_tga)
                              ? refpack_decompress(packed_tga).data
                              : packed_tga;
     const auto image = decode_tga(decoded);
     if (!image.valid) return {{0, 0, 0}};
-    uint64_t r = 0, g = 0, b = 0, n = 0;
-    const size_t stride = std::max<size_t>(1, image.pixels.size() / 4096);
-    for (size_t i = 0; i + 3 < image.pixels.size(); i += 4 * stride) {
-        r += image.pixels[i];
-        g += image.pixels[i + 1];
-        b += image.pixels[i + 2];
-        ++n;
-    }
-    if (n == 0) return {{0, 0, 0}};
-    return {{static_cast<uint8_t>(r / n), static_cast<uint8_t>(g / n),
-             static_cast<uint8_t>(b / n)}};
+    return average_rgba(image.pixels);
 }
 
 }  // namespace
@@ -259,8 +293,12 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         // Read texture count from the fourth u32 before skipping.
         const uint32_t texture_count = le32(bd.data() + bo - 4);
         if (texture_count > 256) throw std::runtime_error("too many terrain textures");
+        out.cell_starts.reserve(texture_count);
+        out.cell_counts.reserve(texture_count);
         for (uint32_t i = 0; i < texture_count; ++i) {
             if (bo + 18 > bd.size()) throw std::runtime_error("texture record truncated");
+            out.cell_starts.push_back(le32(bd.data() + bo));
+            out.cell_counts.push_back(le32(bd.data() + bo + 4));
             bo += 16;  // cellStart, cellCount, cellSize, magic
             const uint16_t len = static_cast<uint16_t>(bd[bo] | (bd[bo + 1] << 8));
             bo += 2;
@@ -270,6 +308,14 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             bo += len;
         }
 
+        // Build a 64px-per-cell atlas: one texture per row, 16 contiguous cells
+        // per row. Consecutive cell indices then map to adjacent atlas blocks.
+        constexpr uint32_t cell_size = 64;
+        constexpr uint32_t cells_per_row = 16;
+        out.atlas_width = cells_per_row * cell_size;
+        out.atlas_height = (texture_count ? texture_count : 1) * cell_size;
+        out.atlas.assign(static_cast<size_t>(out.atlas_width) * out.atlas_height * 4, 0);
+
         std::vector<std::array<uint8_t, 3>> colors;
         colors.reserve(out.texture_names.size());
         std::unique_ptr<BigArchive> terrain;
@@ -277,24 +323,66 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             try { terrain.reset(new BigArchive(terrain_big)); }
             catch (const std::exception&) { terrain.reset(); }
         }
-        for (const auto& name : out.texture_names) {
+        for (size_t i = 0; i < out.texture_names.size(); ++i) {
+            const auto& name = out.texture_names[i];
             std::array<uint8_t, 3> color = palette_color(name);
+            std::vector<uint8_t> pixels;
             if (terrain) {
-                std::string lower = name;
-                std::transform(lower.begin(), lower.end(), lower.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                const std::string candidate =
-                    "art\\terrain\\t" + lower + ".tga";
-                if (const BigEntry* e = terrain->find(candidate)) {
+                if (const BigEntry* e = find_terrain_tga(*terrain, name)) {
                     try {
-                        const auto sampled = texture_average(terrain->read(*e));
-                        if (sampled[0] || sampled[1] || sampled[2]) color = sampled;
+                        pixels = decode_texture(terrain->read(*e));
+                        if (pixels.size() == 256u * 256u * 4u) {
+                            const auto sampled = average_rgba(pixels);
+                            if (sampled[0] || sampled[1] || sampled[2]) color = sampled;
+                        } else {
+                            pixels.clear();
+                        }
                     } catch (const std::exception&) {
-                        // Keep palette fallback for this texture.
+                        pixels.clear();
                     }
                 }
             }
             colors.push_back(color);
+            const size_t row_bytes = static_cast<size_t>(out.atlas_width) * 4;
+            for (uint32_t cell = 0; cell < 16; ++cell) {
+                const uint32_t sx = (cell % 4) * cell_size;
+                const uint32_t sy = (cell / 4) * cell_size;
+                const uint32_t dx = cell * cell_size;
+                const uint32_t dy = static_cast<uint32_t>(i) * cell_size;
+                for (uint32_t row = 0; row < cell_size; ++row) {
+                    uint8_t* dst = out.atlas.data() + (dy + row) * row_bytes + dx * 4;
+                    if (pixels.empty()) {
+                        for (uint32_t col = 0; col < cell_size; ++col) {
+                            dst[col * 4 + 0] = color[0];
+                            dst[col * 4 + 1] = color[1];
+                            dst[col * 4 + 2] = color[2];
+                            dst[col * 4 + 3] = 255;
+                        }
+                    } else {
+                        std::memcpy(dst,
+                                    pixels.data() +
+                                        (static_cast<size_t>(sy + row) * 256 + sx) * 4,
+                                    cell_size * 4);
+                    }
+                }
+            }
+        }
+
+        // Each blend cell points at a 64x64 block; expose its top-left UV and let
+        // the renderer add the per-vertex corner offset (64 / atlas size).
+        const size_t cell_count = out.cell_starts.empty()
+                                      ? 0 : out.cell_starts.back() + out.cell_counts.back();
+        out.tile_u.assign(cell_count, 0.0f);
+        out.tile_v.assign(cell_count, 0.0f);
+        for (size_t t = 0; t < out.cell_starts.size(); ++t) {
+            for (uint32_t c = out.cell_starts[t];
+                 c < out.cell_starts[t] + out.cell_counts[t] && c < cell_count; ++c) {
+                const uint32_t local = c - out.cell_starts[t];
+                const uint32_t px = local * cell_size;
+                const uint32_t py = static_cast<uint32_t>(t) * cell_size;
+                out.tile_u[c] = static_cast<float>(px) / out.atlas_width;
+                out.tile_v[c] = static_cast<float>(py) / out.atlas_height;
+            }
         }
 
         const float span = static_cast<float>(out.max_elevation - out.min_elevation);
@@ -327,6 +415,46 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         out.error = exc.what();
     }
     return out;
+}
+
+std::vector<MapObject> parse_objects(const std::vector<uint8_t>& packed) {
+    std::vector<MapObject> objects;
+    const auto inner = map_inner_stream(packed);
+    const auto chunks = split_chunks(inner);
+    const auto hit = chunks.find("ObjectsList");
+    if (hit == chunks.end()) throw std::runtime_error("map lacks ObjectsList");
+    const auto& data = hit->second.data;
+    size_t pos = 0;
+    while (pos + 10 <= data.size()) {
+        const uint32_t asset_index = le32(data.data() + pos);
+        if (asset_index == 0) throw std::runtime_error("zero object asset index");
+        pos += 4;
+        const uint16_t version = static_cast<uint16_t>(data[pos] | (data[pos + 1] << 8));
+        pos += 2;
+        const uint32_t size = le32(data.data() + pos);
+        pos += 4;
+        if (size < 26 || size > data.size() - pos) {
+            throw std::runtime_error("object payload truncated");
+        }
+        const size_t end = pos + size;
+        MapObject object;
+        object.version = version;
+        std::memcpy(&object.x, data.data() + pos, 4);
+        std::memcpy(&object.y, data.data() + pos + 4, 4);
+        std::memcpy(&object.z, data.data() + pos + 8, 4);
+        std::memcpy(&object.angle, data.data() + pos + 12, 4);
+        object.road_type = le32(data.data() + pos + 16);
+        const uint16_t name_len =
+            static_cast<uint16_t>(data[pos + 20] | (data[pos + 21] << 8));
+        if (name_len == 0 || pos + 22 + name_len > end) {
+            throw std::runtime_error("object name truncated");
+        }
+        object.name.assign(reinterpret_cast<const char*>(data.data() + pos + 22), name_len);
+        objects.push_back(std::move(object));
+        pos = end;
+    }
+    if (pos != data.size()) throw std::runtime_error("trailing bytes after objects");
+    return objects;
 }
 
 }  // namespace ra3

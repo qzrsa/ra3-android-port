@@ -227,3 +227,40 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 1. 把 tile 索引映射到 64×64 纹理 cell，构造 atlas UV，替换当前平均色着色。
 2. 解析 `ObjectsList` 的对象实例与坐标，先在地形上放置占位标记。
 3. 每轮继续追加本记录、提交推送。
+
+## 2026-12-01 12:39 +08:00
+
+**状态**：V4 完成；地形纹理 atlas UV 与 ObjectsList 对象实例均已在 PC/手机交叉验证并进入 GLES 渲染。
+
+**本轮命令**
+
+```bash
+# 依据 OpenSAGE ObjectsList -> ParseAssets -> MapObject.Parse 解析
+native/native_probe.exe objects "D:/Command and Conquer Red Alert 3/Data/MapsTutorial.big" \
+  'data\maps\official\tutorial_controls_smith\tutorial_controls_smith.map'
+native/native_probe.exe terrain "D:/Command and Conquer Red Alert 3/Data/MapsTutorial.big" \
+  'data\maps\official\tutorial_controls_smith\tutorial_controls_smith.map' \
+  "D:/Command and Conquer Red Alert 3/Data/Terrain.big"
+clang++.exe --target=aarch64-linux-android34 -std=c++17 -O2 -shared -fPIC \
+  -static-libstdc++ -Wl,--exclude-libs,ALL -Iinclude -Iandroid -I<jdk>/include \
+  android/ra3_jni.cpp src/*.cpp -o libra3native.so
+gradle assembleDebug && adb install -r app-debug.apk
+adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/MapsTutorial.big \
+  --es mapname 'data/maps/official/tutorial_controls_smith/tutorial_controls_smith.map' \
+  --es terrainbig /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big
+```
+
+**观察（实测）**
+
+- `ObjectsList` 是子 asset 流而非简单数组：126 是 `"Object"` 的资产名索引（不是对象数），记录结构为 `[u32 assetIndex][u16 version][u32 dataSize][Vector3][angle][roadType][u16 name+ASCII][properties]`。实际解析出 **2,156** 个对象，索引/版本全为 126/3，读到 chunk 末尾剩余 0 字节，名称 CRC32 `dad164e9`，坐标 x=[-129,2005]、y=[-328,2689]。
+- `BlendTileData` 纹理记录：`cellStart/cellCount/cellSize` 为 `0,16,4` 递增，18 张纹理共 288 个 64×64 cell。atlas 从初版 4 纹理/行（1024×1280，CRC `aade905a`）调整为 **1 纹理/行（1024×1152，CRC `f66af2e8`）**，避免每 4 cell 的 UV 跳变。
+- 纹理文件查找从硬编码 `art\terrain\t<name>.tga` 改为归一化名称匹配（可选 `t` 前缀），16/18 命中真实 TGA；`Pavement_Heidel09` / `Pavement_Gibraltar5` 跨全部 BIG 确认缺失，按调色板填充。因此平均色预览 CRC 从 `78672f7d` 更新为 `e491c2b7`。
+- 首次测试机加载报 `UnsatisfiedLinkError`：原生库缺 `libc++_shared.so`。改用 `clang++ -static-libstdc++` 后仅依赖 libdl/libm/libc，JNI 加载成功。
+- 全分辨率网格（step=1）触发设备 LMKD 杀进程；改为 step=2 + 直接写 direct FloatBuffer + `nativeTerrainRelease()` 后，15 秒观测期内进程存活。
+- 手机 logcat：`native terrain 235x310 ... rgba_crc32=e491c2b7 atlas=1024x1152 atlas_crc32=f66af2e8`、`GLES terrain ... atlas=4718592 uv=576 objects=2156`，与 PC 一致。截图 `docs/terrain-atlas.png` 显示真实纹理化三维地形与红/绿对象标记。
+
+**判定**
+
+- V4 目标（atlas UV + 对象实例占位）达成，原生→JNI→GLES 链路保持字节级一致。
+- 尚未实现对象模型/动画、游戏逻辑、脚本/D3D9 转换；下一步可解析对象属性与 W3D 模型、或增加多地图样本验证。

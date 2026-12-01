@@ -249,6 +249,25 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainHeights(JNIEnv* env, jclass,
     }
 }
 
+extern "C" JNIEXPORT jshortArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainTiles(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain) return nullptr;
+        const jsize count = static_cast<jsize>(terrain->tiles.size());
+        jshortArray result = env->NewShortArray(count);
+        std::vector<jshort> values(count);
+        for (jsize i = 0; i < count; ++i) {
+            values[i] = static_cast<jshort>(terrain->tiles[i]);
+        }
+        env->SetShortArrayRegion(result, 0, count, values.data());
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainPixels(JNIEnv* env, jclass,
                                                         jstring mapBig, jstring mapName,
@@ -278,9 +297,94 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainInfo(JNIEnv* env, jclass,
             << " chunks=" << terrain->chunk_count
             << " textures=" << terrain->texture_names.size()
             << " elev=" << terrain->min_elevation << ".." << terrain->max_elevation
-            << " rgba_crc32=" << hex32(ra3::crc32(terrain->rgba));
+            << " rgba_crc32=" << hex32(ra3::crc32(terrain->rgba))
+            << " atlas=" << terrain->atlas_width << "x" << terrain->atlas_height
+            << " atlas_crc32=" << hex32(ra3::crc32(terrain->atlas));
         return from_string(env, oss.str());
     } catch (const std::exception& exc) {
         return from_string(env, std::string("native terrain ERROR: ") + exc.what());
+    }
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainAtlasSize(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->atlas.empty()) return nullptr;
+        jint values[2] = {static_cast<jint>(terrain->atlas_width),
+                          static_cast<jint>(terrain->atlas_height)};
+        jintArray result = env->NewIntArray(2);
+        env->SetIntArrayRegion(result, 0, 2, values);
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainAtlas(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->atlas.empty()) return nullptr;
+        const jsize count = static_cast<jsize>(terrain->atlas.size());
+        jbyteArray result = env->NewByteArray(count);
+        env->SetByteArrayRegion(result, 0, count,
+                                reinterpret_cast<const jbyte*>(terrain->atlas.data()));
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainTileUV(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->tile_u.empty()) return nullptr;
+        const jsize count = static_cast<jsize>(terrain->tile_u.size());
+        jfloatArray result = env->NewFloatArray(count * 2);
+        std::vector<jfloat> values(count * 2);
+        for (jsize i = 0; i < count; ++i) {
+            values[i * 2] = terrain->tile_u[i];
+            values[i * 2 + 1] = terrain->tile_v[i];
+        }
+        env->SetFloatArrayRegion(result, 0, count * 2, values.data());
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainRelease(JNIEnv*, jclass) {
+    g_terrain = ra3::TerrainData();
+    g_terrain_key.clear();
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeMapObjects(
+        JNIEnv* env, jclass, jstring path, jstring name) {
+    try {
+        ra3::BigArchive big(to_string(env, path));
+        const ra3::BigEntry* entry = big.find(to_string(env, name));
+        if (!entry) return nullptr;
+        const auto objects = ra3::parse_objects(big.read(*entry));
+        jclass string_class = env->FindClass("java/lang/String");
+        jobjectArray result = env->NewObjectArray(
+            static_cast<jsize>(objects.size()), string_class, nullptr);
+        for (size_t i = 0; i < objects.size(); ++i) {
+            const auto& object = objects[i];
+            std::ostringstream oss;
+            oss << object.name << '|' << object.x << '|' << object.y << '|'
+                << object.z << '|' << object.angle;
+            env->SetObjectArrayElement(result, static_cast<jsize>(i),
+                                       from_string(env, oss.str()));
+        }
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
     }
 }

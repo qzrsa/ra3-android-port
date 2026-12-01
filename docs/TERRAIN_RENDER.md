@@ -44,3 +44,7 @@ PC 端 `native_probe terrain ...` 输出的 `rgba_crc32=78672f7d` 与手机完�
 
 - 地形颜色目前来自真实纹理平均色 + 高程着色，不是逐像素地形贴图 atlas；下一轮可做纹理单元到 64×64 cell 的 UV 映射。
 - 尚未解析对象实例（`ObjectsList`）、建筑/单位模型与地图脚本；这些属于后续阶段。
+
+## V4 更新（同日后续）
+
+上述边界中的前两项已推进：地形颜色改为真实 atlas UV 采样，对象实例已解析并在 GLES 中以点标记显示。详见 `docs/ATLAS_OBJECTS.md` 与截图 `docs/terrain-atlas.png`。注意：V3 记录的 `rgba_crc32=78672f7d` 对应旧的路径硬编码查找；修正为归一化匹配后平均色预览 CRC 为 `e491c2b7`。

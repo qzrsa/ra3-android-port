@@ -74,10 +74,29 @@ u32 magic1, magic2(=0), blendDescriptions..., cliffMappings...
 
 `tutorial_controls_smith`：numTiles=72,850，textureCellCount=288，18 张地形纹理（如 `Pavement_Heidel09`、`Grass_NewYork01`、`Sand_Cannes01`）。纹理文件在 BIG 中通常带 `t` 前缀，例如 `art\terrain\tgrass_newyork01.tga`；缺失的条目回退到按名称分类的调色板。
 
+## ObjectsList（v3，子 asset 流）
+
+`ObjectsList` chunk 负载不是“对象数组”那么简单：它按 `ParseAssets` 反复读取 `[u32 assetIndex][u16 version][u32 dataSize][payload]`，本样本 2,156 条记录的 assetIndex 恒为 126（`Object`）、version 恒为 3。每条 payload 为：
+
+```
+float x, y, z        // 世界坐标，约 10 单位/格
+float angle          // 弧度
+u32 roadType
+u16 nameLength + ASCII name
+AssetPropertyCollection（本实现按 dataSize 跳过）
+```
+
+名称 CRC32（`dad164e9`）与坐标范围 `x=[-129.17, 2004.60]`、`y=[-328.50, 2689.30]` 已在 PC/手机交叉验证。GLES 以红点标出单位/建筑、绿点标出 `Amb_` 环境对象。
+
+## 地形纹理 atlas（V4）
+
+18 张纹理各 16 个 64×64 cell，排列为每纹理一行：`1024×1152` RGBA；cell `c` 的 UV 左上角为 `((c%16)*64/1024, floor(c/16)*64/1152)`。纹理 TGA 名称用归一化匹配（含可选 `t` 前缀）从 `Terrain.big` 查找，缺失的两张用调色板填充。本样本 atlas CRC32 `f66af2e8`，PC/手机一致。
+
 ## 工具与验证
 
 - `native/native_probe.exe map <big> <entry-name>`：打印容器与 chunk 信息。
-- `native/native_probe.exe terrain <map-big> <map-entry> [terrain-big] [out.rgba]`：解析高度图/混合贴图并导出 RGBA 预览。
-- JNI：`nativeMapInfo` / `nativeTerrainInfo` / `nativeTerrainSize` / `nativeTerrainHeights` / `nativeTerrainPixels`。
-- App：按钮 9 显示容器信息；按钮 10 打开 GLES 地形网格。
-- PC 与测试机 `192.168.11.111:5555` 均得到：`235x310 chunks=25 textures=18 elev=5367..6435 rgba_crc32=78672f7d`。
+- `native/native_probe.exe objects <big> <entry-name>`：打印对象数量、名称 CRC32 与前 8 条记录。
+- `native/native_probe.exe terrain <map-big> <map-entry> [terrain-big] [out.rgba]`：解析高度图/混合贴图与 atlas，导出 RGBA 预览。
+- JNI：`nativeMapInfo` / `nativeMapObjects` / `nativeTerrainInfo` / `nativeTerrainSize` / `nativeTerrainHeights` / `nativeTerrainTiles` / `nativeTerrainPixels` / `nativeTerrainAtlas*` / `nativeTerrainTileUV` / `nativeTerrainRelease`。
+- App：按钮 9 显示容器信息；按钮 10 打开 GLES 地形纹理网格与对象标记。
+- PC 与测试机 `192.168.11.111:5555` 均得到：`235x310 chunks=25 textures=18 elev=5367..6435 atlas=1024x1152 atlas_crc32=f66af2e8 objects=2156`；V3 的平均色预览 CRC 因纹理查找修正由 `78672f7d` 变为 `e491c2b7`。

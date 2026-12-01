@@ -35,7 +35,8 @@ int main(int argc, char** argv) {
             std::cerr << "commands: info <big> | extract <big> <name> <out> | "
                          "crc <file> | selftest <big> <name> <expected_crc_hex> | "
                          "tga <file> | unpack <file> | decode <file> | bigtex <big> <name> | "
-                         "map <big> <name> | terrain <big> <name> [terrainbig] [out.rgba]\n";
+                         "map <big> <name> | terrain <big> <name> [terrainbig] [out.rgba] | "
+                         "objects <big> <name>\n";
             return 2;
         }
         const std::string cmd = argv[1];
@@ -133,14 +134,38 @@ int main(int argc, char** argv) {
                       << " elev=" << terrain.min_elevation << ".." << terrain.max_elevation
                       << " rgba_crc32=" << hex32(crc32(terrain.rgba))
                       << " rgba_bytes=" << terrain.rgba.size() << "\n";
+            std::cout << "atlas " << terrain.atlas_width << "x" << terrain.atlas_height
+                      << " cells=" << terrain.tile_u.size()
+                      << " atlas_crc32=" << hex32(crc32(terrain.atlas)) << "\n";
             for (size_t i = 0; i < terrain.texture_names.size() && i < 8; ++i) {
-                std::cout << "  " << terrain.texture_names[i] << "\n";
+                std::cout << "  " << terrain.texture_names[i] << " cellStart="
+                          << terrain.cell_starts[i] << " cellCount=" << terrain.cell_counts[i]
+                          << " uv=" << terrain.tile_u[terrain.cell_starts[i]] << ","
+                          << terrain.tile_v[terrain.cell_starts[i]] << "\n";
             }
             if (argc > 5) {
                 std::ofstream out(argv[5], std::ios::binary);
                 out.write(reinterpret_cast<const char*>(terrain.rgba.data()),
                           static_cast<std::streamsize>(terrain.rgba.size()));
                 std::cout << "wrote " << argv[5] << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "objects") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto objects = parse_objects(big.read(*entry));
+            uint32_t crc = 0;
+            for (const auto& object : objects) crc = crc32(
+                reinterpret_cast<const uint8_t*>(object.name.data()), object.name.size());
+            std::cout << "objects count=" << objects.size()
+                      << " name_crc32=" << hex32(crc) << "\n";
+            for (size_t i = 0; i < objects.size() && i < 8; ++i) {
+                std::cout << "  " << objects[i].name << " @" << objects[i].x << ","
+                          << objects[i].y << "," << objects[i].z
+                          << " angle=" << objects[i].angle << "\n";
             }
             return 0;
         }

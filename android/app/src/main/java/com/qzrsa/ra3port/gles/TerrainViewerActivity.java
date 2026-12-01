@@ -62,17 +62,33 @@ public class TerrainViewerActivity extends Activity {
                         bigPath, finalMapName, finalTerrainBig);
                 byte[] pixels = NativeBridge.nativeTerrainPixels(
                         bigPath, finalMapName, finalTerrainBig);
+                short[] tiles = NativeBridge.nativeTerrainTiles(
+                        bigPath, finalMapName, finalTerrainBig);
                 int[] size = NativeBridge.nativeTerrainSize(
                         bigPath, finalMapName, finalTerrainBig);
-                if (size == null || heights == null || pixels == null) {
+                int[] atlasSize = NativeBridge.nativeTerrainAtlasSize(
+                        bigPath, finalMapName, finalTerrainBig);
+                byte[] atlas = NativeBridge.nativeTerrainAtlas(
+                        bigPath, finalMapName, finalTerrainBig);
+                float[] tileUv = NativeBridge.nativeTerrainTileUV(
+                        bigPath, finalMapName, finalTerrainBig);
+                String[] objects = NativeBridge.nativeMapObjects(bigPath, finalMapName);
+                NativeBridge.nativeTerrainRelease();
+                if (size == null || heights == null || pixels == null || tiles == null ||
+                        atlasSize == null || atlas == null || tileUv == null || objects == null) {
                     Log.e(TAG, "native terrain decode failed");
                     runOnUiThread(() -> info.setText("原生地形解码失败：" + summary));
                     return;
                 }
-                renderer.setTerrain(heights, pixels, size[0], size[1]);
-                runOnUiThread(() -> info.setText(summary + "\n" + renderer.getStatus()));
+                renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
+                        atlas, atlasSize[0], atlasSize[1], tileUv, objects);
+                final String footer = "\natlas " + atlasSize[0] + "x" + atlasSize[1]
+                        + " objects=" + objects.length + "（红=单位/建筑，绿=环境）";
+                runOnUiThread(() -> info.setText(summary + footer + "\n" + renderer.getStatus()));
                 Log.i(TAG, "GLES terrain " + size[0] + "x" + size[1]
-                        + " heights=" + heights.length + " rgba=" + pixels.length);
+                        + " heights=" + heights.length + " rgba=" + pixels.length
+                        + " atlas=" + atlas.length + " uv=" + tileUv.length
+                        + " objects=" + objects.length);
             } catch (Throwable t) {
                 Log.e(TAG, "terrain viewer error", t);
                 runOnUiThread(() -> info.setText("错误：" + t));
