@@ -723,10 +723,12 @@ CachedModel* cached_model(const std::string& path, int index) {
         clip_list += ')';
     }
     __android_log_print(ANDROID_LOG_INFO, "ra3port",
-                        "skin model %d %s verts=%d bones=%d clips=[%s]",
+                        "skin model %d %s verts=%d bones=%d remap=%d baseline=%.4f clips=[%s]",
                         index, entry.type.c_str(),
                         static_cast<int>(slot->model.vertex_count()),
-                        static_cast<int>(slot->model.bone_count()), clip_list.c_str());
+                        static_cast<int>(slot->model.bone_count()),
+                        static_cast<int>(slot->model.mesh.bone_remap.size()),
+                        slot->model.baseline, clip_list.c_str());
     g_models[key] = slot;
     return slot;
 }

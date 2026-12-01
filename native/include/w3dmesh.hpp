@@ -46,10 +46,12 @@ struct W3dMesh {
     std::vector<W3dSkin> skins;  // empty when the mesh is not skinned
     std::vector<uint32_t> indices;
 
-    // Per-mesh bone table that sits right after the declaration string. A
-    // vertex's i0 is an index into THIS table, not into the skeleton: the
-    // airfield maps 0..23 onto bone 0 and bones 5..27, deliberately skipping
-    // its four yawed corner towers. Empty when the record has no table.
+    // Per-mesh bone table, located through the vertex section header (count at
+    // +0x14, offset at +0x18). A vertex's i0 is an index into THIS table, not
+    // into the skeleton: the airfield maps 0..23 onto bone 0 and bones 5..27,
+    // deliberately skipping its four yawed corner towers, and the Soviet anti
+    // vehicle infantry maps 0..20 onto bone 0, 1 and 3..21 so bone 2 is skipped
+    // entirely. Empty when the record has no table.
     std::vector<uint16_t> bone_remap;
 
     // Bounding box measured from the actual vertex data, which can differ from

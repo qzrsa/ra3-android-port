@@ -286,9 +286,24 @@ public class TerrainViewerActivity extends Activity {
             texPixels[i] = (byte[]) entry[3];
             triangles += tris[i].length / 3;
             ++decoded;
+            // Rest-pose extent, logged per entry: it is the only cheap way to
+            // tell a bad bone table (a limb flung metres away) from a bad camera
+            // when the scene is looked at on a phone.
+            float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, minZ = Float.MAX_VALUE;
+            float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+            for (int v = 0; v + 7 < verts[i].length; v += 8) {
+                minX = Math.min(minX, verts[i][v]);
+                maxX = Math.max(maxX, verts[i][v]);
+                minY = Math.min(minY, verts[i][v + 1]);
+                maxY = Math.max(maxY, verts[i][v + 1]);
+                minZ = Math.min(minZ, verts[i][v + 2]);
+                maxZ = Math.max(maxZ, verts[i][v + 2]);
+            }
             Log.i(TAG, "model pack " + i + " " + names[i]
                     + " verts=" + verts[i].length / 8 + " tris=" + tris[i].length / 3
-                    + " tex=" + texSize[i][0] + "x" + texSize[i][1]);
+                    + " tex=" + texSize[i][0] + "x" + texSize[i][1]
+                    + String.format(java.util.Locale.US, " box=%.2f,%.2f,%.2f..%.2f,%.2f,%.2f",
+                    minX, minY, minZ, maxX, maxY, maxZ));
         }
         if (decoded == 0) return "（模型包内无可用网格）";
         renderer.setModelPack(packPath, names, verts, tris, texSize, texPixels);

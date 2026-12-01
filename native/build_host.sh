@@ -16,5 +16,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
   "$ROOT/native/src/big_set.cpp" \
   "$ROOT/native/src/w3dmesh.cpp" \
   "$ROOT/native/src/w3dhierarchy.cpp" \
+  "$ROOT/native/src/w3danim.cpp" \
+  "$ROOT/native/src/w3dskin.cpp" \
   -o "$ROOT/native/native_probe.exe"
 echo "built $ROOT/native/native_probe.exe"

@@ -1265,3 +1265,83 @@ frame 16.7 ms (60 fps) animated=34 skin=129 us
 ```
 
 **下一步**：把平移轨道接进骨骼链（跑步时的上下起伏），再定角色合成语义。
+
+## V20 —— 骨骼表改读头部字段；「角色前倾」结案（2026-12-01）
+
+V17 花了整节篇幅在猜骨骼表的位置（声明串 + NUL、对齐 4 字节、去掉结尾 0），
+V20 发现**根本不用猜**：顶点区段头的第 5、第 6 个 u32 就是项数和偏移。
+
+```
+vs+0x14 = 21         骨骼表项数
+vs+0x18 = 184028     骨骼表偏移            （记录总长 184072）
+```
+
+`184028 == align4(183940 + 86)` 对全部 36 个条目成立，这就是 V17 那条「对齐 4 字节」
+规则的来源；而真实项数是 21 而不是「剩余字节 / 2 = 22」，多出来那一项正是结尾的 0。
+
+改法：先读头部字段，校验（项数 1..1024、偏移不在顶点区里、越界检查、每项 ≤ 255）
+通过就用，不通过才退回 V17 的尾部猜测。
+
+```cpp
+const uint32_t table_count  = rd32(d + vertex_section + 20);
+const uint32_t table_offset = rd32(d + vertex_section + 24);
+```
+
+为什么要改：角色记录的声明串在**记录末尾**（`decl_offset=183940` / 长度 184072），
+尾部猜测从声明串往后读直接跑出 payload，`read_table` 返回空表 → 退回原始 `i0`。
+36 个条目现在全部走头部路径。
+
+**「角色前倾」是误判，V20 结案。** 换了三个角度拍、并把每个条目的静止姿态包围盒
+打进日志之后，真相很清楚：
+
+```
+model pack 2  SovietAntiVehicleInfantry  box=-8.24,0.00,-11.20..11.17,17.26,13.09
+model pack 6  AlliedAntiVehicleInfantry  box=-6.19,0.00,-9.08..15.53,20.91,12.83
+model pack 8  JapanAntiVehicleInfantry   box=-5.15,0.00,-8.96..15.12,22.61,13.16
+model pack 11 AlliedInfiltrationInfantry box=-2.31,0.00,-9.16..3.29,25.01,9.06
+```
+
+普通兵只有 5.6 宽，三种反载具步兵全是 20 上下——差的那 15 个单位就是**肩扛发射筒**。
+V19 看到的「一条横飞的板子」是炮身，它又黑又平、正好与视线平行，侧后看必然误读；
+绕到正前方拍（`docs/unit-marker.png`）就是双手端炮的姿势。合成语义 `R_bind · R_anim`
+保持不变，建筑（机场顶盖 90°）与角色（站、跑、端炮）同时成立，不再有第二候选。
+
+**新增的诊断日志**（每个条目一行，烘焙后按渲染坐标量）：
+
+```
+model pack <i> <type> verts=<n> tris=<n> tex=<w>x<h> box=<min>..<max>
+```
+
+这条日志比截图快得多：骨骼表读错时 `minY` 不会等于 0、横向尺寸会突然比同级单位
+大一个量级（机场停机坪那次是 `(-106,-89,-23)..(69,99,78)`）。
+
+**顺手记两件踩过的坑**：
+
+- `native/build_host.sh` 少了 `w3danim.cpp` / `w3dskin.cpp`，`native_probe.exe` 链接
+  直接报 `undefined symbol: ra3::decode_channel`。主机探针和 Android `.so` 的源文件
+  清单必须同步，否则会拿一个**几周前的旧 exe** 去验证新逻辑——本轮就被它骗过一次：
+  旧 exe 报 `remap=0`，而设备上跑的 `.so` 早就有表了，于是「改了却没变化」白查半小时。
+- 判断「设备上的画面到底有没有变」不能只看截图：`--ez freeze --ez noanim` 下画面
+  是静止的，但**状态栏那几行字（内存、温度）每秒都在变**，整图 md5 永远不同，
+  裁到模型区域才是 0 差异。
+
+**选中环 / 目标十字**（V18 只在状态栏写一行字，真机上看不清）：48 段折线贴地画圈，
+半径按模型 bind 顶点算（`max(r×1.15, 6×modelScale)`），抬高 0.0012 世界单位并保持
+深度测试。关掉深度测试会让整圈浮到车顶上，抬高 0 则与地面 z-fighting 出条纹。
+截图见 `docs/unit-marker.png`。
+
+设备实测（同一个步兵，选中 → 命令 → 跑步 → 停下）：
+
+```
+tap 941,473 of 1826x1008 -> unit 5 (selected -1)
+order: selected instance 5 (SovietAntiVehicleInfantry)
+tap 686,688 of 1826x1008 -> unit -1 (selected 5)
+order: unit 5 -> -0.030,0.026 (0.038 away)
+model 2 SUANTIVEHICLEINFANTRY_BIDA -> SUANTIVEHICLEINFANTRY_RUNA (moving)
+model 2 SUANTIVEHICLEINFANTRY_RUNA -> SUANTIVEHICLEINFANTRY_BIDA (stopped)   [0.47 s 后]
+```
+
+0.038 ÷ 0.08 = 0.475 s，与日志间隔 0.486 s 对得上。注意第一行：触摸坐标
+`941,473` 是**视口坐标**，屏幕坐标要减 `+94/+72`，这是脚本命中率的最常见坑。
+
+**下一步**：平移轨道（`VectorLen` 1..3）接进骨骼链；然后才是 GPU 蒙皮。

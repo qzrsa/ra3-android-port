@@ -167,6 +167,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final float UNIT_SPEED = 0.08f;
     /** How close a tap has to land to a unit's centre to select it, in pixels. */
     private static final float TAP_RADIUS_PX = 44f;
+    private static final int MARK_SEGMENTS = 48;
+    private FloatBuffer markBuffer;
 
     private volatile String[] previewTypes;
 
@@ -1372,6 +1374,65 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 unitTargetZ[sel] * 100);
     }
 
+    /**
+     * Draws the selection ring under the selected unit and a cross at its
+     * destination.
+     *
+     * <p>Reuses the terrain program with per-vertex colours; the ring is built
+     * in world space every frame because a unit is ~0.015 world units wide, so
+     * the marker has to follow {@code modelScale} rather than a fixed size.
+     */
+    private void drawUnitMarkers() {
+        final int sel = selectedUnit;
+        if (sel < 0 || unitMove == null || sel >= instanceCount || modelScale <= 0f) return;
+        final int o = sel * 5;
+        final float cx = instanceData[o + 1];
+        final float cz = instanceData[o + 3];
+        // Sit just above the ground so the ring is not swallowed by the terrain.
+        final float cy = instanceData[o + 2] + 0.0012f;
+        // Size the ring to the unit itself: a tank needs a wider circle than a
+        // rifleman, and both are tiny at map scale.
+        final float half = modelPass.radiusOf((int) instanceData[o]) * modelScale;
+        final float ring = Math.max(half * 1.15f, 6f * modelScale);
+        final float cross = Math.max(half * 0.5f, 4f * modelScale);
+
+        final int verts = MARK_SEGMENTS * 2 + 4;
+        if (markBuffer == null || markBuffer.capacity() < verts * FLOATS_PER_VERTEX) {
+            markBuffer = ByteBuffer.allocateDirect(verts * FLOATS_PER_VERTEX * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+        markBuffer.clear();
+        for (int i = 0; i < MARK_SEGMENTS; ++i) {
+            final double a0 = i * 2.0 * Math.PI / MARK_SEGMENTS;
+            final double a1 = (i + 1) * 2.0 * Math.PI / MARK_SEGMENTS;
+            putMarkVertex(cx + (float) Math.cos(a0) * ring, cy, cz + (float) Math.sin(a0) * ring,
+                    0.35f, 1.0f, 0.45f);
+            putMarkVertex(cx + (float) Math.cos(a1) * ring, cy, cz + (float) Math.sin(a1) * ring,
+                    0.35f, 1.0f, 0.45f);
+        }
+        if (!Float.isNaN(unitTargetX[sel])) {
+            final float tx = unitTargetX[sel];
+            final float tz = unitTargetZ[sel];
+            putMarkVertex(tx - cross, cy, tz, 1.0f, 0.85f, 0.3f);
+            putMarkVertex(tx + cross, cy, tz, 1.0f, 0.85f, 0.3f);
+            putMarkVertex(tx, cy, tz - cross, 1.0f, 0.85f, 0.3f);
+            putMarkVertex(tx, cy, tz + cross, 1.0f, 0.85f, 0.3f);
+        }
+        markBuffer.position(0);
+        bindVertexLayout(markBuffer, 0);
+        // Depth tested: the ring is sized to enclose the unit, so the hull
+        // hides its far half the way a painted circle on the ground would.
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, verts);
+    }
+
+    /** Position + flat colour in the terrain vertex layout, uv and normal zeroed. */
+    private void putMarkVertex(float x, float y, float z, float r, float g, float b) {
+        markBuffer.put(x).put(y).put(z);
+        markBuffer.put(r).put(g).put(b).put(1f);
+        markBuffer.put(0f).put(0f);
+        markBuffer.put(0f).put(1f).put(0f);
+    }
+
     @Override
     public void onDrawFrame(GL10 gl) {
         final long frameStart = System.nanoTime();
@@ -1454,6 +1515,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // The model pass owns its own program and attribute state.
             GLES20.glUseProgram(program);
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
+            GLES20.glUniform1f(texturedHandle, 0f);
+            drawUnitMarkers();
         }
         if (frameCount >= 120) {
             Log.i("ra3port", String.format(Locale.US,

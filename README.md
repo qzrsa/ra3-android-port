@@ -37,11 +37,13 @@
 | 包加载链 | `.SkuDef` 是级联清单，1.12 递归拉到 1.0 共 13 层 30 个包；后加载的包覆盖前面的（实测 353 个资源被补丁覆盖），`BigSet` 复刻这一语义，MOD 只需在链尾 `add-big`，见 `docs/SKUDEF_LOAD_ORDER.md` |
 | 骨骼层级 | `W3DHierarchy` 记录为 12 字节头 + 每骨骼 100 字节（id / 父 / pivot / 四元数 / 4×4），`ABAIRFIELD_BLD_SKL` 28 骨骼单根树；矩阵里的 1.25 是导出残留不是骨骼缩放，进链会把子骨骼 pivot 放大 1.56~1.95 倍，见 `docs/W3D_HIERARCHY.md` |
 | 蒙皮装配 | 顶点存骨骼局部空间、`w0` 恒为单骨骼权重 255（纯刚体），装配用 `world[骨骼表[i0]]`；蒙皮模型装配后包围盒与 `header_bbox` 逐位相同（`SBBARRACKS`/`SBTECHSTRUCTURE`/`ABAIRFIELD_BLD_SKN`），无 `i0/w0` 的刚性网格靠 z 下界 baseline 落地，见 `docs/model-bake-compare.png` |
-| 网格骨骼表 | 声明字符串后是 4 字节对齐的 u16 表（并以 u16 0 结尾），`i0` 是它的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼）；不走表会让十字停机坪转 90° 甩到 x=−106。角色骨架的表比建筑晚一个字节，早期版本因此整块错位、步兵蒙成一团碎片，见 `docs/unit-infantry.png` 与 `docs/W3D_MESH_FORMAT.md` §7.2 |
+| 网格骨骼表 | 顶点区段头 `+0x14`/`+0x18` 直接给出骨骼表的项数与偏移（36 个条目全部成立，且 `偏移 == align4(声明偏移+声明长度)`），`i0` 是这张表的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼；苏联反载具步兵 `0,1,3,…,21`，跳过骨头 2）。早前靠「声明串尾部 + 对齐 + 去尾 0」去猜，角色记录把声明串放在记录末尾，猜测直接跑出 payload，步兵蒙成一团碎片，见 `docs/unit-infantry.png` 与 `docs/W3D_MESH_FORMAT.md` §7.1–7.3 |
 | 动画播放 | `0x77f97305` 压缩四元数通道解出来的姿态已经进渲染循环：`w3dskin` 缓存「网格+骨架+多片段」，JNI 把每帧姿态直接写进绘制用的 DirectByteBuffer，`ModelPass` 用统一墙钟推进并按片段切换。模型包 v5 每条目带一张片段表，建造动画播一次后自动转 `_IDLA` / `_GAG`，见 `docs/anim-airfield-build.png` |
 | 单位 | 带移动片段的条目就是单位：载具 `_IDLA`/`_MOVA`，步兵 `_BIDA`/`_RUNA`。`ModelPass` 每帧比对实例位移来决定播移动还是待机，`TerrainRenderer` 给它一条演示巡逻航线。角色骨架的片段恒带 180° 基翻转，构建时整条拒收，步兵保留正确绑定姿态，见 `docs/unit-patrol.png` |
 | 指挥单位 | 点单位选中、选中后点地面下达移动命令：拾取把几何位置经同一 MVP 投影回屏幕（命中圈 44 px），地面点由相机轨道状态解射线求交（不反解 MVP）。文字面板改成浮在视口之上，视口尺寸恒定，触摸与画面 1:1，见 `docs/unit-command.png` |
 | 4 位增量流 | 动画块的 `bits` 字段决定增量是 8 位（17 字节/分量）还是 4 位（9 字节/分量，有符号半字节、高半字节在前），步长再乘块头 `VectorLen`。早前把 4 位流按 68 字节读，解出 `w≈0` 的四元数，被误判成「坐标系翻转」整条拒收；按步长解之后角色片段全部回来：`model pass loaded 36 meshes, 34 animated`，步兵能跑（`_BIDA`→`_RUNA`），见 `docs/W3D_ANIMATION.md` §7.5 |
+| 选中反馈 | 选中环与目标十字贴地绘制：48 段折线、半径由该模型的 bind 顶点算出（坦克的圈明显大于士兵）、抬高 0.0012 世界单位并保持深度测试，透视下自然压成椭圆，见 `docs/unit-marker.png` 与 `docs/W3D_ANIMATION.md` §7.6b |
+| 姿态诊断 | 每个条目在烘焙静止姿态后打印实际包围盒（`model pack <i> <type> … box=…`），`minY` 必须为 0、横向尺寸不超过高度 1.3 倍。三阵营反载具步兵量出来都是 20 上下（普通兵 5.6），据此把 V19 记的「角色前倾」判定为误读——那是肩扛发射筒，见 `docs/W3D_ANIMATION.md` §7.5b |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |
 
 ## 目录

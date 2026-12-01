@@ -89,7 +89,8 @@ public final class ModelPass {
     private int[] idleLoop;            // segment to fall back to when standing still
     private boolean[] playingMove;     // is the model on its locomotion segment
     private float[] prevPos;           // per instance x,y,z of the previous frame
-    private boolean[] modelMoved;      // scratch: did any instance of it travel
+    private boolean[] modelMoved;
+    private float[] modelRadius;       // half extent per model, mesh units      // scratch: did any instance of it travel
     private int animatedModels;
     private int animFrameCounter;
     private long skinNanos;
@@ -132,8 +133,17 @@ public final class ModelPass {
         idleLoop = new int[modelCount];
         playingMove = new boolean[modelCount];
         modelMoved = new boolean[modelCount];
+        modelRadius = new float[modelCount];
         animatedModels = 0;
         for (int i = 0; i < modelCount; ++i) {
+            // Horizontal half-extent of the rest pose: the selection ring has to
+            // fit around a tank as well as around a soldier.
+            float rx = 0f, rz = 0f;
+            for (int v = 0; v + 7 < verts[i].length; v += 8) {
+                rx = Math.max(rx, Math.abs(verts[i][v]));
+                rz = Math.max(rz, Math.abs(verts[i][v + 2]));
+            }
+            modelRadius[i] = Math.max(rx, rz);
             rawBuffers[i] = ByteBuffer.allocateDirect(verts[i].length * 4)
                     .order(ByteOrder.nativeOrder());
             buffers[i] = rawBuffers[i].asFloatBuffer();
@@ -229,6 +239,12 @@ public final class ModelPass {
     private static boolean isMove(String name) {
         return name != null
                 && (name.contains("_MOV") || name.contains("_RUN") || name.contains("_WLK"));
+    }
+
+    /** Half the horizontal extent of a model's rest pose, in mesh units. */
+    public float radiusOf(int model) {
+        return model >= 0 && modelRadius != null && model < modelRadius.length
+                ? modelRadius[model] : 0f;
     }
 
     /** True when this entry can be driven around, i.e. it has a move segment. */
