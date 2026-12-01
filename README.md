@@ -13,7 +13,8 @@
 | 条目提取 | 按资源名从归档流式提取到指定目录，路径穿越已过滤 |
 | 安卓工程 | Java + Android SDK 36 / AGP 8.2.2，无第三方依赖，可构建 debug APK |
 | 测试机 | `192.168.11.111:5555`（SCG23，arm64-v8a，Android 14），adb 连接正常；APK 已安装并在机上完成解析/提取/脚本生成，详见 `docs/TEST_REPORT.md` |
-| 原生层 | C++17 BIG 读取器编译为 ARM64 `.so` 并打包；测试机 JNI 自检 MATCH（CRC32 `52dce7b0`），详见 `docs/NATIVE_LAYER.md` |
+| 原生层 | C++17 BIG 读取器 + RefPack 解压 + TGA 解码编译为 ARM64 `.so` 并打包；测试机 JNI 自检与纹理解码均 MATCH，详见 `docs/NATIVE_LAYER.md` |
+| 纹理格式 | `10 FB` 是 EA RefPack 压缩头，解压后为标准 TGA；PC C++/Python/手机三方 RGBA CRC32 一致（`94cf7696`），详见 `docs/REFPACK_TGA_FORMAT.md` |
 
 ## 目录
 
@@ -27,6 +28,7 @@
 - `docs/REVERSE_LOG.md`：逆向移植的实时本地记录（追加写入）。
 - `docs/NATIVE_PORT_PLAN.md`：基于逆向事实的原生移植分期方案。
 - `docs/NATIVE_LAYER.md`：C++17 原生层、JNI 打包与设备实测结果。
+- `docs/REFPACK_TGA_FORMAT.md`：RA3 纹理的 RefPack + TGA 封装格式与交叉校验。
 
 ## 使用
 
@@ -66,6 +68,6 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
 
 ## 已知限制
 
-- 提取的是归档中**原始存储字节**；部分条目由游戏自行压缩（`L280`/`L253` 等），本工具不解码。
+- 提取 `.big` 条目时默认给出**原始存储字节**；`.tga` 的 RefPack 压缩已在原生层解码（`native_probe decode` / `bigtex`），其他压缩条目（`.img`、`L280`/`L253` 等）尚未覆盖。
 - 没有实现 D3D9 → OpenGL ES/Vulkan 的转换，也没有重新实现游戏逻辑；这不是开源引擎重写。
 - 启动脚本需要用户自行准备 Box64/Wine 运行库与游戏文件，脚本本身会做存在性检查。

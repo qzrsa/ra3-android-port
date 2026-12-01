@@ -68,3 +68,30 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeSelftest(JNIEnv* env, jclass,
         return from_string(env, std::string("native ERROR: ") + exc.what());
     }
 }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTexture(JNIEnv* env, jclass,
+                                                  jstring path, jstring name,
+                                                  jstring expectedCrcHex) {
+    try {
+        ra3::BigArchive big(to_string(env, path));
+        const ra3::BigEntry* entry = big.find(to_string(env, name));
+        if (!entry) return from_string(env, "native texture ERROR: entry not found");
+        const auto probe = ra3::probe_texture(big.read(*entry));
+        if (!probe.ok) {
+            return from_string(env, std::string("native texture ERROR: ") + probe.error);
+        }
+        const std::string want = to_string(env, expectedCrcHex);
+        const bool match = !want.empty() &&
+                           probe.rgba_crc32 == std::stoul(want, nullptr, 16);
+        std::ostringstream oss;
+        oss << "native texture " << probe.width << "x" << probe.height
+            << " packed=" << probe.packed_size
+            << " decoded=" << probe.decoded_size
+            << " rgba_crc32=" << hex32(probe.rgba_crc32)
+            << (match ? " MATCH" : (want.empty() ? "" : " MISMATCH"));
+        return from_string(env, oss.str());
+    } catch (const std::exception& exc) {
+        return from_string(env, std::string("native texture ERROR: ") + exc.what());
+    }
+}

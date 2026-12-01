@@ -1,4 +1,6 @@
 #include "big_archive.hpp"
+#include "refpack.hpp"
+#include "tga.hpp"
 
 #include <cstdint>
 #include <fstream>
@@ -31,7 +33,7 @@ int main(int argc, char** argv) {
         if (argc < 3) {
             std::cerr << "commands: info <big> | extract <big> <name> <out> | "
                          "crc <file> | selftest <big> <name> <expected_crc_hex> | "
-                         "tga <file>\n";
+                         "tga <file> | unpack <file> | decode <file> | bigtex <big> <name>\n";
             return 2;
         }
         const std::string cmd = argv[1];
@@ -72,14 +74,48 @@ int main(int argc, char** argv) {
             return actual == std::stoul(argv[4], nullptr, 16) ? 0 : 1;
         }
         if (cmd == "tga") {
-            const auto info = probe_tga(read_file(argv[2]));
+            const auto raw = read_file(argv[2]);
+            const auto info = probe_tga(raw);
             std::cout << "valid=" << info.valid_header
                       << " standard=" << info.standard_tga
                       << " w=" << info.width << " h=" << info.height
                       << " bpp=" << unsigned(info.bits)
                       << " type=" << unsigned(info.image_type)
-                      << " header=" << info.header_hex << "\n";
+                      << " header=" << info.header_hex
+                      << " refpack=" << is_refpack(raw) << "\n";
             return info.valid_header ? 0 : 1;
+        }
+        if (cmd == "unpack") {
+            const auto raw = read_file(argv[2]);
+            if (!is_refpack(raw)) throw std::runtime_error("input is not RefPack compressed");
+            const auto res = refpack_decompress(raw);
+            std::cout << "declared=" << res.declared_size
+                      << " decoded=" << res.data.size()
+                      << " consumed=" << res.consumed
+                      << " terminated=" << res.terminated
+                      << " crc32=" << hex32(crc32(res.data)) << "\n";
+            return res.data.size() == res.declared_size ? 0 : 1;
+        }
+        if (cmd == "decode" || cmd == "bigtex") {
+            std::vector<uint8_t> raw;
+            if (cmd == "decode") {
+                raw = read_file(argv[2]);
+            } else {
+                if (argc < 4) return 2;
+                BigArchive big(argv[2]);
+                const BigEntry* entry = big.find(argv[3]);
+                if (!entry) throw std::runtime_error("entry not found");
+                raw = big.read(*entry);
+                std::cout << "entry=" << entry->name << " packed_size=" << entry->size << "\n";
+            }
+            if (!is_refpack(raw)) throw std::runtime_error("entry is not RefPack compressed");
+            const auto res = refpack_decompress(raw);
+            const auto image = decode_tga(res.data);
+            if (!image.valid) throw std::runtime_error("TGA decode failed: " + image.error);
+            std::cout << "tga=" << image.width << "x" << image.height
+                      << " rgba_crc32=" << hex32(crc32(image.pixels))
+                      << " rgba_bytes=" << image.pixels.size() << "\n";
+            return 0;
         }
         std::cerr << "unknown command: " << cmd << "\n";
         return 2;

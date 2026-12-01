@@ -4,7 +4,11 @@ project(ra3_native LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_library(ra3native STATIC src/big_archive.cpp)
+add_library(ra3native STATIC
+  src/big_archive.cpp
+  src/refpack.cpp
+  src/tga.cpp
+)
 target_include_directories(ra3native PUBLIC include)
 
 add_executable(native_probe tools/native_probe.cpp)

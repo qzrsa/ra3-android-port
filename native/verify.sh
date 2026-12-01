@@ -9,7 +9,10 @@ TGA="$4"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 "$ZIG" c++ -std=c++17 -O2 -I"$ROOT/native/include" \
-  "$ROOT/native/tools/native_probe.cpp" "$ROOT/native/src/big_archive.cpp" \
+  "$ROOT/native/tools/native_probe.cpp" \
+  "$ROOT/native/src/big_archive.cpp" \
+  "$ROOT/native/src/refpack.cpp" \
+  "$ROOT/native/src/tga.cpp" \
   -o "$ROOT/native/native_probe.exe"
 
 EXPECTED=$(python - "$BIG" "$ENTRY" "$ROOT/tools" <<'PY'
@@ -23,4 +26,5 @@ PY
 )
 echo "python_crc32=$EXPECTED"
 "$ROOT/native/native_probe.exe" selftest "$BIG" "$ENTRY" "$EXPECTED"
-"$ROOT/native/native_probe.exe" tga "$TGA"
+"$ROOT/native/native_probe.exe" unpack "$TGA"
+"$ROOT/native/native_probe.exe" decode "$TGA"

@@ -1,4 +1,6 @@
 #include "big_archive.hpp"
+#include "refpack.hpp"
+#include "tga.hpp"
 
 #include <algorithm>
 #include <array>
@@ -134,6 +136,31 @@ TgaInfo probe_tga(const std::vector<uint8_t>& data) {
     }
     info.header_hex = oss.str();
     return info;
+}
+
+TextureProbe probe_texture(const std::vector<uint8_t>& packed) {
+    TextureProbe probe;
+    probe.packed_size = static_cast<uint32_t>(packed.size());
+    try {
+        if (!is_refpack(packed)) {
+            probe.error = "not RefPack compressed";
+            return probe;
+        }
+        const auto res = refpack_decompress(packed);
+        probe.decoded_size = static_cast<uint32_t>(res.data.size());
+        const auto image = decode_tga(res.data);
+        if (!image.valid) {
+            probe.error = image.error;
+            return probe;
+        }
+        probe.width = image.width;
+        probe.height = image.height;
+        probe.rgba_crc32 = crc32(image.pixels);
+        probe.ok = true;
+    } catch (const std::exception& exc) {
+        probe.error = exc.what();
+    }
+    return probe;
 }
 
 }  // namespace ra3

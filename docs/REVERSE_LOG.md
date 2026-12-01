@@ -68,3 +68,43 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
 1. 对 `bb_dirt01.tga` 做头部字段与数据布局反推（对比多个样本、尝试 507×256 与常见块编码）。
 2. 实现可验证的解码器并用像素/CRC 校验。
 3. 每轮继续追加本记录、提交推送。
+
+## 2026-12-01 11:06:11 +08:00
+
+**状态**：V1 完成。RA3 纹理封装已破解（RefPack + 标准 TGA），原生解压/解码全链路在测试机跑通。
+
+**本轮命令**
+
+```bash
+# 交叉校验解压（Python 独立实现，对照 C++）
+native/native_probe.exe unpack <Terrain.big 提取的 bb_dirt01.tga>
+native/native_probe.exe decode <同上>
+native/native_probe.exe bigtex "D:/Command and Conquer Red Alert 3/Data/Terrain.big" 'art\terrain\bb_dirt01.tga'
+clang++ --target=aarch64-linux-android34 -std=c++17 -O2 -shared -fPIC -static-libstdc++ \
+  -Iinclude -Iandroid -I<jdk>/include \
+  android/ra3_jni.cpp src/big_archive.cpp src/refpack.cpp src/tga.cpp -o libra3native.so
+gradle assembleDebug
+adb -s 192.168.11.111:5555 push Terrain.big /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big \
+  --ez nativecheck true --es texcrc 94cf7696
+```
+
+**观察（实测）**
+
+- 决定性发现：`10 fb 04 00 2c ...` 是 EA RefPack 压缩头，不是 TGA 头。flags `0x10`、签名 `0xfb`、偏移 2 的 3 字节大端 `0x04002c=262188` 是解压后长度；命令流自偏移 5 开始。两样本解压后均精确得到 262188 字节。
+- 解压出的标准 TGA：256×256、type=2、32 bpp、descriptor=8（bottom-left 原点），尾部 `TRUEVISION-XFILE.\x00` 完整。`18 + 256*256*4 + 26 = 262188` 与声明长度完全吻合。
+- 新增 `native/include/refpack.hpp` + `native/src/refpack.cpp`（FB10 解压）与 `native/include/tga.hpp` + `native/src/tga.cpp`（truecolor 24/32 + RLE → top-left RGBA8888）。
+- PC C++ 与 Python 独立实现输出一致：`bb_dirt01.tga` RGBA CRC32 `94cf7696`、`dirt_romania01.tga` `b12ce5ba`；`bigtex` 直接从 BIG 条目读取得到同样的 `94cf7696`。
+- 交叉编译 ARM64 `.so`（含新源码，1.4 MB）并打包；测试机 logcat：`native texture: native texture 256x256 packed=259701 decoded=262188 rgba_crc32=94cf7696 MATCH`。截图 `docs/texture-test.png`。
+
+**判定**
+
+- "自定义 TGA" 已证伪：它是标准格式 + RefPack 压缩。V1 目标（BIG 读取 + TGA 纹理加载的原生实现）全部达成并通过三方（PC C++/Python/手机 ARM）字节级交叉验证。
+- 具备把真实纹理交给 OpenGL ES 渲染的输入数据（RGBA8888 位图）。
+
+**下一步**
+
+1. V2：用 GLES 渲染解压出的地形纹理，验证像素颜色与 PC 解码结果一致。
+2. 扩展解包到 `.img` 等其他 RA3 纹理/对象条目，统计可解码比例。
+3. 每轮继续追加本记录、提交推送。

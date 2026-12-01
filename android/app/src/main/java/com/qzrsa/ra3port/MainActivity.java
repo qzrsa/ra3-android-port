@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
         addButton(root, "4. 生成 Box64/Wine 启动脚本", v -> writeLaunchScript());
         addButton(root, "5. 打开兼容层", v -> openRuntime());
         addButton(root, "6. 原生层自检（Java↔C++ CRC）", v -> runNativeCheck());
+        addButton(root, "7. 原生纹理解码（RefPack→TGA→RGBA）", v -> runTextureCheck());
 
         log(String.format(Locale.US, "设备: %s / Android %d / ABI %s",
                 Build.MODEL, Build.VERSION.SDK_INT,
@@ -72,6 +73,7 @@ public class MainActivity extends Activity {
         if (path == null && data != null) copyUriAndLoad(data);
         if (getIntent().getBooleanExtra("nativecheck", false) && archive != null) {
             runNativeCheck();
+            runTextureCheck();
         }
     }
 
@@ -220,6 +222,44 @@ public class MainActivity extends Activity {
             log("原生自检失败: " + t);
             Log.w("ra3port", "native check failed", t);
         }
+    }
+
+    private void runTextureCheck() {
+        final BigArchive selected = archive;
+        if (selected == null || currentPath == null) {
+            log("请先加载归档");
+            return;
+        }
+        String requested = getIntent().getStringExtra("texname");
+        String expected = getIntent().getStringExtra("texcrc");
+        String name = requested;
+        if (name == null || name.isEmpty()) {
+            for (BigArchive.Entry e : selected.entries) {
+                if (e.name.toLowerCase(Locale.US).endsWith(".tga")) {
+                    name = e.name;
+                    break;
+                }
+            }
+        }
+        final String finalName = name;
+        final String finalExpected = expected == null ? "" : expected;
+        if (finalName == null || finalName.isEmpty()) {
+            log("当前归档中没有 .tga 条目");
+            return;
+        }
+        final String path = currentPath;
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                String result = NativeBridge.nativeTexture(path, finalName, finalExpected);
+                runOnUiThread(() -> {
+                    log("纹理解码 " + finalName + ": " + result);
+                    Log.i("ra3port", "native texture: " + result);
+                });
+            } catch (Throwable t) {
+                runOnUiThread(() -> log("纹理解码失败: " + t));
+                Log.w("ra3port", "native texture check failed", t);
+            }
+        });
     }
 
     private void openRuntime() {

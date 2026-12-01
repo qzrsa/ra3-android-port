@@ -34,10 +34,36 @@ clang++ --target=aarch64-linux-android34 -std=c++17 -O2 -shared -fPIC \
 | 手机 Java↔C++ 交叉校验 | `native selftest: native crc32=52dce7b0 size=383779 MATCH` |
 | 界面截图 | `docs/native-test.png` |
 
-## TGA 探测结论
+## 纹理管线（已完成）
 
-从 `Terrain.big` 提取的 `art\terrain\bb_dirt01.tga` 头部为
-`10 fb 04 00 2c e0 00 00 02 00 18 00 fb 01 00 01 20 08`，探测结果：
-`valid=1 standard=0 w=507 h=256 bpp=32 type=4`。
+`10 fb ...` 是 EA RefPack 压缩头，不是 TGA 头。解压后是标准 TGA，详见 `docs/REFPACK_TGA_FORMAT.md`。
 
-这不是标准 TGA（color map type 0xfb、image type 4），说明 RA3 的纹理条目使用了自定义封装/压缩。**纹理解码尚未实现**，当前只做头部探测与原始字节提取。这是 V1 的剩余工作。
+- `native/include/refpack.hpp` + `native/src/refpack.cpp`：FB10 解压（2/3/4 字节命令 + 结束命令，重叠回指）。
+- `native/include/tga.hpp` + `native/src/tga.cpp`：truecolor 24/32 位、type 2/10（RLE）→ top-left RGBA8888。
+- `probe_texture(packed)`：一站式"RefPack→TGA→RGBA"并给出 CRC32，供 JNI 在设备端验证。
+- `native_probe.cpp` 新增 `unpack` / `decode` / `bigtex` 命令。
+
+| 项 | 结果 |
+| --- | --- |
+| C++ vs Python 解压+解码（`bb_dirt01.tga`） | RGBA CRC32 `94cf7696` 一致 |
+| C++ vs Python（`dirt_romania01.tga`） | RGBA CRC32 `b12ce5ba` 一致 |
+| 从 BIG 条目直接解码（`Terrain.big`） | RGBA CRC32 `94cf7696` 一致 |
+| 手机 ARM64 JNI 纹理解码 | `native texture 256x256 packed=259701 decoded=262188 rgba_crc32=94cf7696 MATCH` |
+| 界面截图 | `docs/texture-test.png` |
+
+## 构建命令（含新源码）
+
+```bash
+# PC 端（Zig 0.13）
+zig c++ -std=c++17 -O2 -Inative/include \
+  native/tools/native_probe.cpp native/src/big_archive.cpp \
+  native/src/refpack.cpp native/src/tga.cpp -o native/native_probe.exe
+
+# Android arm64（NDK r27c）
+clang++ --target=aarch64-linux-android34 -std=c++17 -O2 -shared -fPIC \
+  -static-libstdc++ -Inative/include -Inative/android -I<jdk>/include \
+  native/android/ra3_jni.cpp native/src/big_archive.cpp \
+  native/src/refpack.cpp native/src/tga.cpp -o libra3native.so
+```
+
+`bash native/verify.sh` 已更新为一次编译并依次跑 `selftest` / `unpack` / `decode`。

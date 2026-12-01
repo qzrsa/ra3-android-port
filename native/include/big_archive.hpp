@@ -53,4 +53,16 @@ struct TgaInfo {
 /** Identify TGA-style headers, including RA3's non-standard variant. */
 TgaInfo probe_tga(const std::vector<uint8_t>& data);
 
+/** Decode a RefPack-compressed TGA entry into statistics for device verification. */
+struct TextureProbe {
+    bool ok = false;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t packed_size = 0;
+    uint32_t decoded_size = 0;
+    uint32_t rgba_crc32 = 0;
+    std::string error;
+};
+TextureProbe probe_texture(const std::vector<uint8_t>& packed);
+
 }  // namespace ra3
