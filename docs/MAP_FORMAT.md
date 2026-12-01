@@ -1,57 +1,83 @@
-# RA3 地图文件格式（阶段性）
+# RA3 地图文件格式
 
-## 外层：双重 RefPack
+## 外层：双层 RefPack
 
 `.map` 条目在 BIG 中是**双层 RefPack 压缩**：
 
-1. 条目整体是一个 `10 FB` RefPack 流，解压后得到外层容器。
-2. 外层容器头：`EAR\0`（4 字节）+ u32 LE（内层解压长度），偏移 8 开始是第二个 `10 FB` RefPack 流。
-3. 第二次解压得到真实地图数据，开头是 `CkMp` chunk 流。
+1. 条目整体是 `10 FB` RefPack 流，解压后得到 `EAR\0` 外层容器。
+2. 外层容器 = `EAR\0`（4 字节）+ u32 LE（内层解压长度）+ 第二个 `10 FB` 流（偏移 8）。
+3. 第二次解压得到真实的 `CkMp` 地图数据。
 
-以 `tutorial_controls_smith.map` 为例：
+`tutorial_controls_smith.map`：BIG 条目 120,779 → 外层 131,111 → 内层 1,369,786。
 
-| 层 | 字节数 |
-| --- | --- |
-| BIG 条目（压缩） | 120,779 |
-| 外层解压（EAR 容器） | 131,111 |
-| 内层解压（CkMp 地图） | 1,369,786 |
-
-## 内层 CkMp chunk 头
-
-头 4 字节 `CkMp`，之后是重复的字段描述：
+## 内层 CkMp 布局（按 OpenSAGE 格式对齐）
 
 ```
-[u32 LE chunk-id][u8 name-length][ASCII name bytes]
+"CkMp" (4 bytes)
+u32 numAssetStrings
+repeat numAssetStrings times, i = N..1:
+    u8 nameLength + ASCII name + u32 assetIndex (must equal i)
+repeat until EOF:                       // 25 chunks in tutorial sample
+    u32 assetIndex -> name from table
+    u16 version
+    u32 dataSize
+    u8 payload[dataSize]
 ```
 
-字段包括 `WaypointsList`、`CameraAnimationList`、`NamedCameras`、`EnvironmentData`、
-`PostEffectsChunk`、`GlobalLighting`、`StandingWaveAreas`、`RiverAreas`、
-`StandingWaterAreas`、`MissionObjectives`、`BlendTileData`、`HeightMapData`、
-`AssetList` 等。
+**修正**：早前把资产名表数量（164）误判为 chunk 数，把 `AssetList` 的负载长度（988）与字段误判为地图尺寸。真实 chunk 数为 25，精确读到文件尾（剩余 0 字节）。
 
-`AssetList` 后有地图参数字段：偏移 `+19` 的 u32 是地图尺寸 A，`+23` 的 u32 是尺寸 B。
+`tutorial_controls_smith.map` 的 25 个 chunk（版本 / 负载长度）：
 
-## 实测地图参数
+| chunk | v | size | chunk | v | size |
+| --- | --- | --- | --- | --- | --- |
+| AssetList | 1 | 988 | ObjectsList | 3 | 356,059 |
+| HeightMapData | 6 | 145,736 | TriggerAreas | 1 | 210 |
+| BlendTileData | 27 | 808,301 | GlobalWaterSettings | 1 | 8 |
+| WorldInfo | 1 | 105 | FogSettings | 1 | 24 |
+| MPPositionList | 0 | 126 | MissionHotSpots | 1 | 4 |
+| SidesList | 6 | 2,347 | MissionObjectives | 3 | 409 |
+| LibraryMapLists | 1 | 640 | StandingWaterAreas | 2 | 4 |
+| Teams | 1 | 1,164 | RiverAreas | 3 | 4 |
+| PlayerScriptsList | 1 | 48,682 | StandingWaveAreas | 4 | 4 |
+| BuildLists | 1 | 327 | GlobalLighting | 11 | 452 |
+| PostEffectsChunk | 2 | 20 | EnvironmentData | 5 | 43 |
+| NamedCameras | 2 | 106 | CameraAnimationList | 3 | 4 |
+| WaypointsList | 1 | 108 |  |  |  |
 
-| 地图 | 尺寸 A | 尺寸 B | chunk 数 |
-| --- | --- | --- | --- |
-| `tutorial_controls_smith` | 988 | 123 | 164 |
-| `map_mp_2_black1b` | 852 | 106 | 75 |
-| `camp_a01_brightonbeach_smith` | 1836 | 229 | 246 |
+## HeightMapData（v6）
 
-尺寸 A 与内层数据量呈正相关，判定为主要地图尺度参数；尺寸 B 可能是高度/层数。
-二者的精确几何语义仍在逆向中——本阶段只确认了容器结构、字段与尺寸值。
+```
+u32 width, height, borderWidth, borderCount
+borderCount * (u32 corner1X, corner1Y, X, Y)   // v>=6
+u32 area                                        // width * height
+u16 elevations[area]                            // v>=5, row-major y then x
+```
+
+`tutorial_controls_smith`：235 × 310，borderWidth=30，borderCount=1，area=72,850，高程 5,367–6,435；高程 CRC32（u16 LE 序列）`44e0910e`。RA3 垂直比例 0.0390625（OpenSAGE: `VerticalScale`）。
+
+## BlendTileData（v27）
+
+```
+u32 numTiles (= area)
+u16 tiles[area]                       // 纹理单元索引
+u16 blends[area], threeWayBlends[area], cliffTextures[area]
+[bit arrays: Impassability, ImpassabilityToPlayers, PassageWidths,
+ ExtraPassability, Visibility, Buildability, ImpassabilityToAirUnits,
+ TiberiumGrowability]                 // 每行按字节对齐，(width+7)/8 * height
+u8 dynamicShrubberyDensity[area]      // v>=25
+u32 textureCellCount, blendsCount+1, cliffMappingsCount+1, textureCount
+repeat textureCount:
+    u32 cellStart, cellCount, cellSize, magic(=0)
+    u16 nameLength + ASCII name       // 例: Grass_NewYork01
+u32 magic1, magic2(=0), blendDescriptions..., cliffMappings...
+```
+
+`tutorial_controls_smith`：numTiles=72,850，textureCellCount=288，18 张地形纹理（如 `Pavement_Heidel09`、`Grass_NewYork01`、`Sand_Cannes01`）。纹理文件在 BIG 中通常带 `t` 前缀，例如 `art\terrain\tgrass_newyork01.tga`；缺失的条目回退到按名称分类的调色板。
 
 ## 工具与验证
 
-- `native/native_probe.exe map <big> <entry-name>`：解析并打印上述字段。
-- JNI：`nativeMapInfo(path, name)`；App 按钮 9「原生地图解析（双层RefPack）」。
-- 手机 logcat（192.168.11.111:5555）与 PC 工具输出一致：
-
-```
-native map: native map EAR/CkMp packed=120779 outer=131111 inner=1369786 size=988x123 chunks=164 first=WaypointsList
-```
-
-## 下一步
-
-从 `CkMp` chunk 中定位高度图与混合贴图数据的实际负载（当前头里 `BlendTileData`/`HeightMapData` 是 ID 引用，不是数据本体），再把地形网格交给 GLES 渲染。
+- `native/native_probe.exe map <big> <entry-name>`：打印容器与 chunk 信息。
+- `native/native_probe.exe terrain <map-big> <map-entry> [terrain-big] [out.rgba]`：解析高度图/混合贴图并导出 RGBA 预览。
+- JNI：`nativeMapInfo` / `nativeTerrainInfo` / `nativeTerrainSize` / `nativeTerrainHeights` / `nativeTerrainPixels`。
+- App：按钮 9 显示容器信息；按钮 10 打开 GLES 地形网格。
+- PC 与测试机 `192.168.11.111:5555` 均得到：`235x310 chunks=25 textures=18 elev=5367..6435 rgba_crc32=78672f7d`。

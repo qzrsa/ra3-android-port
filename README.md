@@ -17,7 +17,8 @@
 | 纹理格式 | `10 FB` 是 EA RefPack 压缩头，解压后为标准 TGA；PC C++/Python/手机三方 RGBA CRC32 一致（`94cf7696`），详见 `docs/REFPACK_TGA_FORMAT.md` |
 | 纹理覆盖率 | 全量 1008 个 `.tga` 条目 100% 可解码（压缩 + 未压缩），见 `analysis/tga_coverage.json` |
 | GLES 渲染 | 原生解码的 RGBA 纹理已在测试机用 OpenGL ES 2.0 渲染成功，见 `docs/GLES_RENDER.md` |
-| 地图解析 | `.map` 为双层 RefPack + `EAR`/`CkMp` 容器，头字段与尺寸参数已在 PC 与手机一致解析，见 `docs/MAP_FORMAT.md` |
+| 地图解析 | `.map` 为双层 RefPack + `EAR`/`CkMp` 容器，25 个 chunk 精确解析；修正了早前把资产名表数量误判为 chunk 数的结论，见 `docs/MAP_FORMAT.md` |
+| 地形渲染 | 原生解析 235×310 高度图 + 18 张地形纹理，PC/手机 RGBA CRC32 一致（`78672f7d`），已在测试机用 GLES 2.0 显示三维地形网格，见 `docs/TERRAIN_RENDER.md` |
 
 ## 目录
 
@@ -34,8 +35,9 @@
 - `docs/REFPACK_TGA_FORMAT.md`：RA3 纹理的 RefPack + TGA 封装格式与交叉校验。
 - `docs/GLES_RENDER.md`：OpenGL ES 2.0 渲染链路、纹理覆盖率与设备实测。
 - `tools/scan_textures.py`：全量 `.tga` 可解码性扫描，输出 `analysis/tga_coverage.json`。
-- `docs/MAP_FORMAT.md`：`.map` 的双层 RefPack 容器与 CkMp 头结构（阶段性）。
-- `native/src/map_file.cpp`：原生地图容器解析；`native_probe map` 与 JNI `nativeMapInfo`。
+- `docs/MAP_FORMAT.md`：`.map` 的双层 RefPack、`CkMp` chunk、高度图与混合贴图字段定义。
+- `native/src/map_file.cpp`：原生地图容器 + 地形解析；`native_probe map` / `terrain` 与对应 JNI 方法。
+- `docs/TERRAIN_RENDER.md`：地形解析链路、GLES 三维网格与设备实测证据。
 
 ## 使用
 

@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
             std::cerr << "commands: info <big> | extract <big> <name> <out> | "
                          "crc <file> | selftest <big> <name> <expected_crc_hex> | "
                          "tga <file> | unpack <file> | decode <file> | bigtex <big> <name> | "
-                         "map <big> <name>\n";
+                         "map <big> <name> | terrain <big> <name> [terrainbig] [out.rgba]\n";
             return 2;
         }
         const std::string cmd = argv[1];
@@ -119,6 +119,31 @@ int main(int argc, char** argv) {
                       << " rgba_bytes=" << probe.width * probe.height * 4 << "\n";
             return 0;
         }
+        if (cmd == "terrain") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const std::string terrain_big = argc > 4 ? argv[4] : std::string();
+            const auto terrain = parse_terrain(big.read(*entry), terrain_big);
+            if (!terrain.ok) throw std::runtime_error("terrain parse failed: " + terrain.error);
+            std::cout << "terrain " << terrain.width << "x" << terrain.height
+                      << " chunks=" << terrain.chunk_count
+                      << " textures=" << terrain.texture_names.size()
+                      << " elev=" << terrain.min_elevation << ".." << terrain.max_elevation
+                      << " rgba_crc32=" << hex32(crc32(terrain.rgba))
+                      << " rgba_bytes=" << terrain.rgba.size() << "\n";
+            for (size_t i = 0; i < terrain.texture_names.size() && i < 8; ++i) {
+                std::cout << "  " << terrain.texture_names[i] << "\n";
+            }
+            if (argc > 5) {
+                std::ofstream out(argv[5], std::ios::binary);
+                out.write(reinterpret_cast<const char*>(terrain.rgba.data()),
+                          static_cast<std::streamsize>(terrain.rgba.size()));
+                std::cout << "wrote " << argv[5] << "\n";
+            }
+            return 0;
+        }
         if (cmd == "map") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);
@@ -126,14 +151,16 @@ int main(int argc, char** argv) {
             if (!entry) throw std::runtime_error("entry not found");
             const auto info = parse_map(big.read(*entry));
             if (!info.ok) throw std::runtime_error("map parse failed: " + info.error);
+            std::string outer_magic = info.outer_magic;
+            while (!outer_magic.empty() && outer_magic.back() == '\0') outer_magic.pop_back();
             std::cout << "map packed=" << info.packed_size
                       << " outer=" << info.outer_size
                       << " inner=" << info.inner_size
-                      << " outer_magic=" << info.outer_magic
+                      << " outer_magic=" << outer_magic
                       << " inner_magic=" << info.inner_magic
-                      << " header_a=" << info.header_a
-                      << " header_b=" << info.header_b
-                      << " fields=" << info.field_names.size() << "\n";
+                      << " assets=" << info.header_a
+                      << " chunks=" << info.header_b
+                      << " names=" << info.field_names.size() << "\n";
             for (size_t i = 0; i < info.field_names.size() && i < 10; ++i) {
                 std::cout << "  " << info.field_names[i] << "\n";
             }

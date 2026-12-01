@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproducible host verification of the native layer.
-# usage: native/verify.sh <zig-exe> <big-archive> <entry-name> <extracted-tga>
+# usage: native/verify.sh <zig-exe> <big-archive> <entry-name> <extracted-tga> [map-big] [map-entry] [terrain-big]
 set -euo pipefail
 ZIG="$1"
 BIG="$2"
@@ -29,3 +29,12 @@ echo "python_crc32=$EXPECTED"
 "$ROOT/native/native_probe.exe" selftest "$BIG" "$ENTRY" "$EXPECTED"
 "$ROOT/native/native_probe.exe" unpack "$TGA"
 "$ROOT/native/native_probe.exe" decode "$TGA"
+
+if [[ $# -ge 6 ]]; then
+  MAP_BIG="$5"
+  MAP_ENTRY="$6"
+  TERRAIN_BIG="${7:-}"
+  echo "--- terrain ---"
+  "$ROOT/native/native_probe.exe" map "$MAP_BIG" "$MAP_ENTRY" | head -2
+  "$ROOT/native/native_probe.exe" terrain "$MAP_BIG" "$MAP_ENTRY" "$TERRAIN_BIG"
+fi

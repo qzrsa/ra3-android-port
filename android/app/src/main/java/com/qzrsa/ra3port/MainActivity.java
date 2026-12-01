@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
         addButton(root, "7. 原生纹理解码（RefPack→TGA→RGBA）", v -> runTextureCheck());
         addButton(root, "8. OpenGL ES 渲染首个纹理", v -> openTextureViewer());
         addButton(root, "9. 原生地图解析（双层RefPack）", v -> runMapCheck());
+        addButton(root, "10. GLES 地形网格（高度图）", v -> openTerrainViewer());
 
         log(String.format(Locale.US, "设备: %s / Android %d / ABI %s",
                 Build.MODEL, Build.VERSION.SDK_INT,
@@ -79,6 +80,9 @@ public class MainActivity extends Activity {
         }
         if (getIntent().getBooleanExtra("mapcheck", false) && archive != null) {
             runMapCheck();
+        }
+        if (getIntent().getBooleanExtra("terraincheck", false) && archive != null) {
+            openTerrainViewer();
         }
     }
 
@@ -323,6 +327,35 @@ public class MainActivity extends Activity {
         Intent intent = new Intent(this, com.qzrsa.ra3port.gles.TextureViewerActivity.class);
         intent.putExtra(com.qzrsa.ra3port.gles.TextureViewerActivity.EXTRA_BIGPATH, currentPath);
         intent.putExtra(com.qzrsa.ra3port.gles.TextureViewerActivity.EXTRA_TEXNAME, name);
+        startActivity(intent);
+    }
+
+    private void openTerrainViewer() {
+        final BigArchive selected = archive;
+        if (selected == null) {
+            log("请先选择 .big 资源包");
+            return;
+        }
+        String mapName = null;
+        for (BigArchive.Entry e : selected.entries) {
+            if (e.name.toLowerCase(Locale.US).endsWith(".map")) {
+                mapName = e.name;
+                break;
+            }
+        }
+        if (mapName == null) {
+            log("当前归档中没有 .map 条目");
+            return;
+        }
+        final String name = mapName;
+        log("地形网格: " + name);
+        android.content.Intent intent = new android.content.Intent(
+                this, com.qzrsa.ra3port.gles.TerrainViewerActivity.class);
+        intent.putExtra(com.qzrsa.ra3port.gles.TerrainViewerActivity.EXTRA_BIGPATH,
+                currentPath);
+        intent.putExtra(com.qzrsa.ra3port.gles.TerrainViewerActivity.EXTRA_MAPNAME, name);
+        intent.putExtra(com.qzrsa.ra3port.gles.TerrainViewerActivity.EXTRA_TERRAINBIG,
+                new java.io.File(getExternalFilesDir(null), "Terrain.big").getAbsolutePath());
         startActivity(intent);
     }
 

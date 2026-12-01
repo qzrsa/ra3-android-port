@@ -183,3 +183,47 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
 1. V2：用 GLES 渲染解压出的地形纹理，验证像素颜色与 PC 解码结果一致。
 2. 扩展解包到 `.img` 等其他 RA3 纹理/对象条目，统计可解码比例。
 3. 每轮继续追加本记录、提交推送。
+
+## 2026-12-01 12:02 +08:00
+
+**状态**：V3 阶段 2 完成；`.map` 的地形负载已从"ID 引用"推进到真实几何数据，并在手机上以 GLES 三维网格显示。
+
+**本轮命令**
+
+```bash
+# 依据 OpenSAGE 格式逐字段解析（Python 验证）
+python - <<'PY'
+# CkMp: numAssetStrings -> [u8 len][name][u32 index] -> [u32 index][u16 version][u32 size][payload]
+PY
+native/native_probe.exe terrain "D:/Command and Conquer Red Alert 3/Data/MapsTutorial.big" \
+  'data\maps\official\tutorial_controls_smith\tutorial_controls_smith.map' \
+  "D:/Command and Conquer Red Alert 3/Data/Terrain.big" terrain_preview.rgba
+clang++ --target=aarch64-linux-android34 -std=c++17 -O2 -shared -fPIC -static-libstdc++ \
+  -Iinclude -Iandroid -I<jdk>/include android/ra3_jni.cpp \
+  src/big_archive.cpp src/refpack.cpp src/tga.cpp src/map_file.cpp -o libra3native.so
+gradle assembleDebug
+adb -s 192.168.11.111:5555 install -r app-debug.apk
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/MapsTutorial.big \
+  --es mapname 'data/maps/official/tutorial_controls_smith/tutorial_controls_smith.map' \
+  --es terrainbig /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big
+```
+
+**观察（实测）**
+
+- 更正上轮误判：`CkMp` 头中的 164 是**资产名表数量**，不是 chunk 数；988/123 是 `AssetList` 负载长度和字段，不是地图尺寸。按 OpenSAGE 的 `AssetNameCollection` + `Asset.ParseAsset` 重解析后得到 **25 个真实 chunk**，边界精确等于文件末尾（剩余 0 字节）。
+- `HeightMapData v6`：235×310、borderWidth=30、borderCount=1、area=72,850、高程 5,367–6,435，u16 序列 CRC32 `44e0910e`。
+- `BlendTileData v27`：numTiles=72,850，tile 索引 CRC32 `63a3b1b8`，18 张具名地形纹理（如 `Grass_NewYork01`、`Sand_Cannes01`），textureCellCount=288。
+- 新增 `TerrainData` / `parse_terrain()`、`native_probe terrain`、4 个 JNI 方法、`TerrainViewerActivity` + `TerrainRenderer`，App 按钮 10。
+- PC 输出 `terrain 235x310 chunks=25 textures=18 elev=5367..6435 rgba_crc32=78672f7d rgba_bytes=291400`；测试机 logcat 为同一数值，说明 ARM64 原生解码结果与 PC 逐字节一致。
+- 截图 `docs/terrain-render.png` 显示真实高度起伏的三维地形网格与地形分区，不是平面图片。
+
+**判定**
+
+- V3 目标（地形网格进入 GLES）达成。地图对象实例、模型与脚本仍未解析；逐像素地形贴图 atlas 是下一步。
+
+**下一步**
+
+1. 把 tile 索引映射到 64×64 纹理 cell，构造 atlas UV，替换当前平均色着色。
+2. 解析 `ObjectsList` 的对象实例与坐标，先在地形上放置占位标记。
+3. 每轮继续追加本记录、提交推送。
