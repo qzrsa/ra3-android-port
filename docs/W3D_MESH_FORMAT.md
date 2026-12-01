@@ -223,6 +223,20 @@ V20 改成**先读头里的项数/偏移**，只有这两个字段不成立时�
 记录总长 184072）的角色记录——尾部猜测在这种情况下会直接跑出 payload，`remap`
 变成空表退回原始 `i0`，这正是 7.2 那段「一堆横飞平面」的另一条复现路径。
 
+`tools/mesh_audit.py` 对整包逐条目复算这套流程并输出包围盒，与设备日志里的
+`model pack <i> … box=` 逐位相同，是改蒙皮之前的第一道体检：
+
+```
+type                                  verts   tris bones remap clips  box (w x h x d)   flags
+SovietAntiVehicleInfantry              1874   1554    22    21     4   19.4 x 17.3 x 24.3
+AlliedInfiltrationInfantry              645    811    19    19     3    5.6 x 25.0 x 18.2
+JapanTechStructure                     5962   4822     0    10     1  109.2 x 32.4 x 109.2  wide,flat
+```
+
+注意 `JapanTechStructure` 那行：该记录**没有骨架**（`bones=0`），顶点本身就在模型
+空间里，`remap` 表虽然存在但无人使用。判 `no-mesh` 之前要先分清「没有网格」与
+「没有骨架」——渲染端对这两种情况的处理完全不同（后者按刚性网格直接落地）。
+
 ## 8. 坐标与蒙皮
 
 - **Z 轴向上**。按法线的投影面积统计，顶面 25.6%、底面 23.6%、前后 16%、

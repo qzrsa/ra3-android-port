@@ -63,6 +63,7 @@
 - `native/src/w3dhierarchy.cpp`：`animated_world` / `bake_pose`，把动画四元数变成摆好姿势的网格。
 - `tools/anim_decode.py`：动画通道参考解码器，打印每根骨骼的转角与单位模长残差，`--emit` 输出 `RA3Q` 轨道。
 - `tools/anim_pack.py`：给已有的模型包补上片段，输出 `RA3MPK05`（按网格内容回溯记录名，再按命名规则挂上 `_BLD` / `_IDLA` / `_OPN` / `_GAG` 等全部可用片段）。
+- `tools/mesh_audit.py`：整包体检。逐条目烘焙静止姿态，打印顶点/面数/骨骼/骨骼表项数/片段数与包围盒，并标出 `wide`（比高度还宽，多半是武器，也可能是骨架错）、`flat`（像零件不像本体）、`no-clip`（有骨架没动画）、`no-tex`、`no-mesh`。设备日志里的 `model pack … box=` 与它逐位相同，改渲染器之前先跑它。
 - `native/src/w3dskin.cpp`：`W3dSkinnedModel` / `build_skinned_model` / `skin_frame`，运行时逐帧蒙皮，一个模型可带多条片段。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelRenderer.java` / `ModelViewerActivity.java`：模型查看器。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelPass.java`：地形场景里的实例化模型通道（自带 program 与 `uMvp`）。
