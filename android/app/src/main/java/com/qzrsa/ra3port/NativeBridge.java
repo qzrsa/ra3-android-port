@@ -46,4 +46,20 @@ public final class NativeBridge {
     public static native float[] nativeTerrainEnvironment(String mapBig, String mapName);
 
     public static native void nativeTerrainRelease();
+
+    /**
+     * Loads a W3DMesh record payload plus its companion DDS payload.
+     *
+     * Returns a four element Object[]:
+     *   [0] float[]  vertices, 8 floats each: px py pz nx ny nz u v
+     *   [1] int[]    triangle indices
+     *   [2] int[]    texture size {width, height}, {0, 0} when absent
+     *   [3] byte[]   RGBA8 pixels, empty when absent
+     * When parsing fails the vertex array is null and [2] carries the reason by
+     * way of a fifth element; callers should use nativeMeshSummary() to report.
+     */
+    public static native Object[] nativeMeshLoad(String meshPath, String ddsPath);
+
+    /** Human readable dump of a mesh payload header, for logging. */
+    public static native String nativeMeshSummary(String meshPath);
 }

@@ -2,6 +2,10 @@
 #include "refpack.hpp"
 #include "tga.hpp"
 #include "map_file.hpp"
+#include "w3dmesh.hpp"
+#include "dds.hpp"
+
+#include <fstream>
 
 #include <jni.h>
 
@@ -413,4 +417,115 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeMapObjects(
     } catch (const std::exception&) {
         return nullptr;
     }
+}
+
+namespace {
+
+std::vector<uint8_t> read_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)),
+                                std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeMeshLoad(
+        JNIEnv* env, jclass, jstring mesh_path, jstring dds_path) {
+    jclass object_class = env->FindClass("java/lang/Object");
+    jclass float_class = env->FindClass("[F");
+    jclass int_class = env->FindClass("[I");
+    jclass byte_class = env->FindClass("[B");
+    jobjectArray result = env->NewObjectArray(4, object_class, nullptr);
+    if (!result) return nullptr;
+
+    const std::string mesh_file = to_string(env, mesh_path);
+    const std::vector<uint8_t> payload = read_file(mesh_file);
+    const ra3::W3dMesh mesh = ra3::parse_w3d_mesh(payload);
+
+    if (!mesh.ok) {
+        // Signal the failure with a null vertex array; summary() carries detail.
+        jfloatArray empty = env->NewFloatArray(0);
+        env->SetObjectArrayElement(result, 0, empty);
+        jintArray none = env->NewIntArray(0);
+        env->SetObjectArrayElement(result, 1, none);
+        jintArray tex = env->NewIntArray(2);
+        const jint zero[2] = {0, 0};
+        env->SetIntArrayRegion(tex, 0, 2, zero);
+        env->SetObjectArrayElement(result, 2, tex);
+        jbyteArray blank = env->NewByteArray(0);
+        env->SetObjectArrayElement(result, 3, blank);
+        return result;
+    }
+
+    const jsize vertex_count = static_cast<jsize>(mesh.vertices.size());
+    jfloatArray verts = env->NewFloatArray(vertex_count * 8);
+    {
+        std::vector<float> packed(static_cast<size_t>(vertex_count) * 8);
+        for (jsize i = 0; i < vertex_count; ++i) {
+            const auto& v = mesh.vertices[i];
+            float* o = &packed[static_cast<size_t>(i) * 8];
+            o[0] = v.px; o[1] = v.py; o[2] = v.pz;
+            o[3] = v.nx; o[4] = v.ny; o[5] = v.nz;
+            o[6] = v.u;  o[7] = v.v;
+        }
+        env->SetFloatArrayRegion(verts, 0, static_cast<jsize>(packed.size()), packed.data());
+    }
+    env->SetObjectArrayElement(result, 0, verts);
+
+    const jsize index_count = static_cast<jsize>(mesh.indices.size());
+    jintArray indices = env->NewIntArray(index_count);
+    {
+        std::vector<jint> packed(mesh.indices.begin(), mesh.indices.end());
+        env->SetIntArrayRegion(indices, 0, index_count, packed.data());
+    }
+    env->SetObjectArrayElement(result, 1, indices);
+
+    jint tex_size[2] = {0, 0};
+    std::vector<uint8_t> rgba;
+    if (dds_path != nullptr) {
+        const std::string tex_file = to_string(env, dds_path);
+        if (!tex_file.empty()) {
+            const std::vector<uint8_t> tex_payload = read_file(tex_file);
+            const ra3::DdsImage image = ra3::decode_dds(tex_payload);
+            if (image.ok) {
+                tex_size[0] = static_cast<jint>(image.width);
+                tex_size[1] = static_cast<jint>(image.height);
+                rgba = image.rgba;
+            }
+        }
+    }
+    jintArray tex = env->NewIntArray(2);
+    env->SetIntArrayRegion(tex, 0, 2, tex_size);
+    env->SetObjectArrayElement(result, 2, tex);
+
+    jbyteArray pixels = env->NewByteArray(static_cast<jsize>(rgba.size()));
+    if (!rgba.empty()) {
+        env->SetByteArrayRegion(pixels, 0, static_cast<jsize>(rgba.size()),
+                                reinterpret_cast<const jbyte*>(rgba.data()));
+    }
+    env->SetObjectArrayElement(result, 3, pixels);
+
+    (void)float_class;
+    (void)int_class;
+    (void)byte_class;
+    return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeMeshSummary(JNIEnv* env, jclass, jstring mesh_path) {
+    const std::vector<uint8_t> payload = read_file(to_string(env, mesh_path));
+    const ra3::W3dMesh mesh = ra3::parse_w3d_mesh(payload);
+    std::ostringstream oss;
+    if (!mesh.ok) {
+        oss << "mesh error: " << mesh.error;
+        return from_string(env, oss.str());
+    }
+    oss << "tri=" << mesh.triangle_count << " vert=" << mesh.vertex_count
+        << " stride=" << mesh.stride << " shader=" << mesh.shader
+        << " decl=[" << mesh.declaration << "] bbox=("
+        << mesh.data_min[0] << ',' << mesh.data_min[1] << ',' << mesh.data_min[2] << ")..("
+        << mesh.data_max[0] << ',' << mesh.data_max[1] << ',' << mesh.data_max[2] << ")";
+    return from_string(env, oss.str());
 }

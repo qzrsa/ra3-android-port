@@ -13,5 +13,6 @@
         </activity>
         <activity android:name=".gles.TextureViewerActivity" android:exported="true" />
         <activity android:name=".gles.TerrainViewerActivity" android:exported="true" />
+        <activity android:name=".gles.ModelViewerActivity" android:exported="true" />
     </application>
 </manifest>

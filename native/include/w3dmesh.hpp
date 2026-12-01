@@ -1,0 +1,53 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ra3 {
+
+// One decoded vertex, already normalised out of whatever the declaration asks
+// for (floats stay floats, 4u8n colour gets expanded to 0..1).
+struct W3dVertex {
+    float px = 0, py = 0, pz = 0;
+    float nx = 0, ny = 1, nz = 0;
+    float u = 0, v = 0;
+};
+
+struct W3dMesh {
+    bool ok = false;
+    std::string error;
+
+    // Container header (see docs/W3D_MESH_FORMAT.md).
+    uint32_t mesh_count = 0;
+    uint32_t triangle_count = 0;
+    uint32_t header_size = 0;
+    uint32_t vertex_count = 0;
+    uint32_t stride = 0;
+    float bbox_min[3] = {0, 0, 0};
+    float bbox_max[3] = {0, 0, 0};
+    float radius = 0;
+
+    std::string declaration;          // "p0:00:3f32 p1:0C:3f32 ..."
+    std::string shader;               // "BuildingsSoviet.fx"
+    std::vector<std::string> params;  // "DiffuseTexture" ...
+
+    std::vector<W3dVertex> vertices;
+    std::vector<uint32_t> indices;
+
+    // Bounding box measured from the actual vertex data, which can differ from
+    // the header box because the header covers the whole skinned skeleton.
+    float data_min[3] = {0, 0, 0};
+    float data_max[3] = {0, 0, 0};
+};
+
+// Parses a W3DMesh record payload as stored in static.bin. The layout was
+// reverse engineered; every offset is validated so a truncated or unrelated
+// blob fails cleanly instead of reading out of bounds.
+W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload);
+
+// Writes a Wavefront OBJ (+ companion MTL naming the same texture) so the mesh
+// can be inspected in any external viewer.
+bool write_obj(const W3dMesh& mesh, const std::string& path, const std::string& mtl_name);
+
+}  // namespace ra3

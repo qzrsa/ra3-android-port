@@ -2,6 +2,8 @@
 #include "refpack.hpp"
 #include "tga.hpp"
 #include "map_file.hpp"
+#include "w3dmesh.hpp"
+#include "dds.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -129,8 +131,14 @@ ManifestCatalog catalog_manifest(const std::vector<uint8_t>& data) {
         p = q + 1;
     }
     // Stage 3: walk the fixed-size section while the name offsets stay aligned.
-    // Each name_end points at the NUL that terminates the record's own name, so
-    // the text itself starts one byte past the previous name_end.
+    //
+    // The name table opens with a stray empty string (names[0] == ""), so record
+    // k is named by names[k + 1], not names[k]. The cumulative name_end values
+    // still bound the walk because they are the same numbers either way; only
+    // the text lookup shifts by one. Cross-check: the 1,001 "Texture:*" names
+    // live at indices 157..1428 while the 1,001 texture-typed records occupy
+    // 156..1427, and switching to names[k + 1] takes the prefix/type agreement
+    // from 99.5% to 100.0%.
     int64_t prev = -1;
     size_t off = 48;
     while (off + 48 <= best_base) {
@@ -149,8 +157,8 @@ ManifestCatalog catalog_manifest(const std::vector<uint8_t>& data) {
         rec.size = u32(32);
         const size_t end = best_base + rec.name_end;
         if (static_cast<int64_t>(rec.name_end) <= prev || end >= n || data[end] != 0) break;
-        const size_t start = best_base + static_cast<size_t>(prev) + 1;
-        rec.name.assign(reinterpret_cast<const char*>(&data[start]), end - start);
+        const size_t name_index = out.records.size() + 1;
+        if (name_index < out.names.size()) rec.name = out.names[name_index];
         out.records.push_back(rec);
         prev = rec.name_end;
         off += 48;
@@ -546,6 +554,66 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "mesh") {
+            // mesh <payload-file> [out.obj]
+            if (argc < 3) return 2;
+            std::ifstream in(argv[2], std::ios::binary);
+            if (!in) throw std::runtime_error("cannot open payload");
+            std::vector<uint8_t> payload((std::istreambuf_iterator<char>(in)),
+                                         std::istreambuf_iterator<char>());
+            const auto mesh = ra3::parse_w3d_mesh(payload);
+            if (!mesh.ok) throw std::runtime_error("parse failed: " + mesh.error);
+            std::cout << "mesh_count=" << mesh.mesh_count
+                      << " triangles=" << mesh.triangle_count
+                      << " vertices=" << mesh.vertex_count
+                      << " stride=" << mesh.stride
+                      << " header=" << mesh.header_size << "\n";
+            std::cout << "decl=" << mesh.declaration << "\n";
+            std::cout << "shader=" << mesh.shader << " params=";
+            for (const auto& p : mesh.params) std::cout << p << ' ';
+            std::cout << "\n";
+            std::cout << std::fixed << std::setprecision(3)
+                      << "header_bbox=(" << mesh.bbox_min[0] << ',' << mesh.bbox_min[1] << ','
+                      << mesh.bbox_min[2] << ")..(" << mesh.bbox_max[0] << ',' << mesh.bbox_max[1]
+                      << ',' << mesh.bbox_max[2] << ")\n";
+            std::cout << "data_bbox=(" << mesh.data_min[0] << ',' << mesh.data_min[1] << ','
+                      << mesh.data_min[2] << ")..(" << mesh.data_max[0] << ',' << mesh.data_max[1]
+                      << ',' << mesh.data_max[2] << ")\n";
+            for (uint32_t i = 0; i + 2 < mesh.indices.size() && i < 3; i += 3) {
+                std::cout << "  tri " << (i / 3) << ": " << mesh.indices[i] << ' '
+                          << mesh.indices[i + 1] << ' ' << mesh.indices[i + 2] << "\n";
+            }
+            if (argc > 3) {
+                const bool wrote = ra3::write_obj(mesh, argv[3], "");
+                std::cout << "obj=" << argv[3] << " written=" << (wrote ? 1 : 0) << "\n";
+            }
+            return 0;
+        }
+
+        if (cmd == "tex") {
+            // tex <payload-file> [out.ppm]
+            if (argc < 3) return 2;
+            std::ifstream in(argv[2], std::ios::binary);
+            if (!in) throw std::runtime_error("cannot open payload");
+            std::vector<uint8_t> payload((std::istreambuf_iterator<char>(in)),
+                                         std::istreambuf_iterator<char>());
+            const auto img = ra3::decode_dds(payload);
+            if (!img.ok) throw std::runtime_error("dds failed: " + img.error);
+            std::cout << "tex " << img.width << 'x' << img.height << " format=" << img.format
+                      << " mips=" << img.mip_count << " magic_at=" << img.source_offset << "\n";
+            if (argc > 3) {
+                FILE* f = std::fopen(argv[3], "wb");
+                if (!f) throw std::runtime_error("cannot write ppm");
+                std::fprintf(f, "P6\n%u %u\n255\n", img.width, img.height);
+                for (size_t i = 0; i + 3 < img.rgba.size(); i += 4) {
+                    std::fwrite(&img.rgba[i], 1, 3, f);
+                }
+                std::fclose(f);
+                std::cout << "ppm=" << argv[3] << "\n";
+            }
+            return 0;
+        }
+
         if (cmd == "map") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);

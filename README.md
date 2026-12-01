@@ -26,6 +26,9 @@
 | 资产流结构 | `manifest` 为 48 字节定长记录 + 17,052 条名称表，名称表基准已解出（`name_base=878616`，对齐得分 3000/3000），`.cdata` 命名 `<类型>.<bundle>.<part>.<data>`，`OnDemandTexture`/`PathMusicTrack` 与分块数一一对应，见 `docs/ASSET_STREAM_FORMAT.md` |
 | 隐式偏移 | `.bin` 去掉 4 字节流头后是记录按序拼接，`sum(+0x20)` 与解码长度精确吻合（`320,187,608` vs `320,187,612`；`worldbuilder` 同样差 4），因此资产偏移是累加和 |
 | 模型定位 | 类型哈希 `0xC2B1A262` = `W3DMesh`，占 `static.bin` 154.6 MB（48%）；`payload` 命令已能按记录名取出载荷（`ABAIRFIELD_BLD_SKN.NEWSKIN` 1,187,300 字节，CRC `efe69aff`），头部含包围盒与顶点计数 |
+| 模型解析 | `W3DMesh` 记录可解析成顶点/索引缓冲：96 字节头 + 三角形平面表 + 索引 + 材质块 + 顶点区段 + 自描述顶点声明 + 骨骼表，1,172,296 字节的载荷能被精确解释干净，见 `docs/W3D_MESH_FORMAT.md` |
+| 贴图解码 | 自写 DXT1/DXT3/DXT5 解码器，与 Pillow 输出逐像素一致；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
+| 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
 
 ## 目录
 
@@ -33,8 +36,11 @@
 - `android/app/src/main/java/.../BigArchive.java`：同一格式的 Java 实现，供 APK 使用。
 - `android/app/src/main/java/.../MainActivity.java`：资产选择、解析、提取、兼容层检测、启动脚本生成。
 - `assets/asset-manifest.json`：本地资源盘点结果（归档、条目数、样例路径）。
-- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `map`。
+- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `mesh` / `tex` / `map`。
 - `docs/ASSET_STREAM_FORMAT.md`：`StaticStream` 四件套（`.bin` / `.imp` / `.manifest` / `.relo`）与 `.cdata` 块的字段级说明。
+- `docs/W3D_MESH_FORMAT.md`：`W3DMesh` 记录的字段级布局（分区、顶点声明、材质块、坐标约定）。
+- `docs/MODEL_RENDER.md`：设备端真实模型渲染管线与已知缺口。
+- `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelRenderer.java` / `ModelViewerActivity.java`：模型查看器。
 - `tools/analyze_pe.py` / `tools/extract_type_names.py`：二进制静态 triage 与类型名导出。
 - `analysis/`：PE 静态分析 JSON 与引擎类型名清单。
 - `docs/BIG4_FORMAT.md`：容器格式说明。
