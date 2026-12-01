@@ -218,6 +218,84 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "bigpack") {
+            // bigpack <out.big> <entry> <file> [<entry> <file> ...]
+            // Writes a minimal BIG4 archive so one extracted asset can be handed
+            // to the app without pushing a multi-hundred-MB retail .big.
+            if (argc < 5 || ((argc - 3) % 2) != 0) {
+                std::cerr << "usage: bigpack <out.big> <entry> <file> [...]\n";
+                return 2;
+            }
+            struct Item { std::string name; std::vector<uint8_t> data; };
+            std::vector<Item> items;
+            for (int i = 3; i + 1 < argc; i += 2) {
+                std::ifstream in(argv[i + 1], std::ios::binary);
+                if (!in) throw std::runtime_error(std::string("cannot open ") + argv[i + 1]);
+                items.push_back({argv[i], std::vector<uint8_t>(
+                        std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>())});
+            }
+
+            auto put_be = [](std::string& s, uint32_t v) {
+                s.push_back(static_cast<char>((v >> 24) & 0xff));
+                s.push_back(static_cast<char>((v >> 16) & 0xff));
+                s.push_back(static_cast<char>((v >> 8) & 0xff));
+                s.push_back(static_cast<char>(v & 0xff));
+            };
+            auto put_le = [](std::string& s, uint32_t v) {
+                s.push_back(static_cast<char>(v & 0xff));
+                s.push_back(static_cast<char>((v >> 8) & 0xff));
+                s.push_back(static_cast<char>((v >> 16) & 0xff));
+                s.push_back(static_cast<char>((v >> 24) & 0xff));
+            };
+
+            size_t index_size = 0;
+            for (const auto& item : items) index_size += 8 + item.name.size() + 1;
+            uint32_t at = static_cast<uint32_t>(16 + index_size);
+
+            std::string index;
+            for (const auto& item : items) {
+                put_be(index, at);
+                put_be(index, static_cast<uint32_t>(item.data.size()));
+                index.append(item.name);
+                index.push_back(' ');
+                at += static_cast<uint32_t>(item.data.size());
+            }
+
+            std::string header;
+            header.append("BIG4", 4);
+            put_le(header, at);                              // archive size
+            header.push_back(static_cast<char>((items.size() >> 24) & 0xff));
+            header.push_back(static_cast<char>((items.size() >> 16) & 0xff));
+            header.push_back(static_cast<char>((items.size() >> 8) & 0xff));
+            header.push_back(static_cast<char>(items.size() & 0xff));  // count, big-endian
+            put_be(header, static_cast<uint32_t>(index_size));
+
+            std::ofstream out(argv[2], std::ios::binary);
+            out.write(header.data(), static_cast<std::streamsize>(header.size()));
+            out.write(index.data(), static_cast<std::streamsize>(index.size()));
+            for (const auto& item : items) {
+                out.write(reinterpret_cast<const char*>(item.data.data()),
+                          static_cast<std::streamsize>(item.data.size()));
+            }
+            out.close();
+            std::cout << "packed " << items.size() << " entries, "
+                      << (header.size() + index.size() + (at - 16 - index_size))
+                      << " bytes -> " << argv[2] << "\n";
+            return 0;
+        }
+        if (cmd == "list") {
+            if (argc < 3) return 2;
+            BigArchive big(argv[2]);
+            const std::string filter = argc >= 4 ? argv[3] : std::string();
+            size_t shown = 0;
+            for (const auto& e : big.entries()) {
+                if (!filter.empty() && e.name.find(filter) == std::string::npos) continue;
+                std::cout << e.name << "\t" << e.size << "\n";
+                ++shown;
+            }
+            std::cerr << "listed " << shown << " of " << big.entries().size() << "\n";
+            return 0;
+        }
         if (cmd == "extract") {
             if (argc < 5) return 2;
             BigArchive big(argv[2]);
@@ -462,6 +540,24 @@ int main(int argc, char** argv) {
                 std::cout << "\n";
             }
             return 0;
+        }
+        if (cmd == "chunkdump") {
+            if (argc < 6) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto chunks = map_chunks(big.read(*entry));
+            const std::string want = argv[4];
+            for (const auto& chunk : chunks) {
+                if (chunk.name != want) continue;
+                std::ofstream out(argv[5], std::ios::binary);
+                out.write(reinterpret_cast<const char*>(chunk.data.data()),
+                          static_cast<std::streamsize>(chunk.data.size()));
+                std::cout << "chunk " << chunk.name << " v" << chunk.version
+                          << " wrote " << chunk.data.size() << " bytes\n";
+                return 0;
+            }
+            throw std::runtime_error("chunk not found: " + want);
         }
         if (cmd == "heights") {
             if (argc < 4) return 2;

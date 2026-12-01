@@ -351,7 +351,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Apply native map environment: ambient rgb, diffuse rgb, sun xyz, water flag/height, fog. */
     public void setEnvironment(float[] env) {
         if (env == null || env.length < 11) return;
-        this.ambient = new float[]{env[0], env[1], env[2]};
+        // Some shipping maps declare ambient 0,0,0: they lean on baked lighting
+        // and point lights we do not emulate yet, so every surface came out pure
+        // black (camp_s01_leningradcanals did exactly that). Hold a floor per
+        // channel so terrain and models stay readable while the sun direction
+        // still decides the shading.
+        final float ambientFloor = 0.40f;
+        this.ambient = new float[]{Math.max(env[0], ambientFloor),
+                Math.max(env[1], ambientFloor), Math.max(env[2], ambientFloor)};
         this.diffuse = new float[]{env[3], env[4], env[5]};
         float len = (float) Math.sqrt(env[6] * env[6] + env[7] * env[7] + env[8] * env[8]);
         if (len < 1e-4f) len = 1f;

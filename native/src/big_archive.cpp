@@ -44,7 +44,9 @@ BigArchive::BigArchive(const std::string& path) : path_(path) {
         throw std::runtime_error("header size != file size");
     }
     if (count > 1000000 || index_size_ > 256u * 1024u * 1024u) {
-        throw std::runtime_error("implausible index");
+        throw std::runtime_error("implausible index: count=" + std::to_string(count) +
+                                 " index_size=" + std::to_string(index_size_) +
+                                 " archives_size=" + std::to_string(archive_size_));
     }
 
     std::vector<uint8_t> index(index_size_);

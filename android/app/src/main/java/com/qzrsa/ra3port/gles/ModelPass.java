@@ -632,19 +632,23 @@ public final class ModelPass {
      * model -1 so the caller always skins them once before drawing.
      */
     private FloatBuffer ensureSlot(int slot, int floats) {
-        if (slotRaw == null) {
-            slotRaw = new ByteBuffer[64];
-            slotFb = new FloatBuffer[64];
-            slotModel = new int[64];
-            slotFrame = new int[64];
-            java.util.Arrays.fill(slotModel, -1);
-        } else if (slot >= slotRaw.length) {
-            final int old = slotRaw.length;
-            final int n = Math.max(slot + 1, old * 2);
-            slotRaw = java.util.Arrays.copyOf(slotRaw, n);
-            slotFb = java.util.Arrays.copyOf(slotFb, n);
-            slotModel = java.util.Arrays.copyOf(slotModel, n);
-            slotFrame = java.util.Arrays.copyOf(slotFrame, n);
+        // The first call can already be for a high slot: instances are drawn in
+        // map order, so slot 0 is not necessarily the first one asking. Growing
+        // only in an "else" branch left the arrays at their initial length and
+        // blew up with ArrayIndexOutOfBounds as soon as a map had more than 64
+        // instances (the tutorial's five units never reached that).
+        final int need = slot + 1;
+        if (slotRaw == null || slotRaw.length < need) {
+            final int old = slotRaw == null ? 0 : slotRaw.length;
+            final int n = Math.max(need, Math.max(64, old * 2));
+            slotRaw = slotRaw == null ? new ByteBuffer[n]
+                                      : java.util.Arrays.copyOf(slotRaw, n);
+            slotFb = slotFb == null ? new FloatBuffer[n]
+                                    : java.util.Arrays.copyOf(slotFb, n);
+            slotModel = slotModel == null ? new int[n]
+                                          : java.util.Arrays.copyOf(slotModel, n);
+            slotFrame = slotFrame == null ? new int[n]
+                                          : java.util.Arrays.copyOf(slotFrame, n);
             for (int k = old; k < n; ++k) slotModel[k] = -1;
         }
         if (slotFb[slot] == null || slotFb[slot].capacity() < floats) {

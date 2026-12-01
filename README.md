@@ -53,7 +53,7 @@
 - `android/app/src/main/java/.../BigArchive.java`：同一格式的 Java 实现，供 APK 使用。
 - `android/app/src/main/java/.../MainActivity.java`：资产选择、解析、提取、兼容层检测、启动脚本生成。
 - `assets/asset-manifest.json`：本地资源盘点结果（归档、条目数、样例路径）。
-- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `mesh` / `tex` / `map` / `hier` / `skinmesh` / `anim` / `animdec` / `animplay` / `modelpack`。
+- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `mesh` / `tex` / `map` / `hier` / `skinmesh` / `anim` / `animdec` / `animplay` / `modelpack` / `list` / `chunkdump` / `bigpack`。
 - `docs/ASSET_STREAM_FORMAT.md`：`StaticStream` 四件套（`.bin` / `.imp` / `.manifest` / `.relo`）与 `.cdata` 块的字段级说明。
 - `docs/W3D_MESH_FORMAT.md`：`W3DMesh` 记录的字段级布局（分区、顶点声明、材质块、坐标约定）。
 - `docs/MODEL_RENDER.md`：设备端真实模型渲染管线与已知缺口。

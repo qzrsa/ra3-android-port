@@ -1515,3 +1515,32 @@ bug，是动画数据本身的幅度。性能 60 fps / skin 107~113 us，无回�
 
 附带发现：用 `--ez freeze true --ei frame 0` 做截图对照时，广角画面里看不到那 5 个
 步兵，差异全落在 HUD 的温度/频率读数上；要验证模型必须 `--es focus` 到具体实例。
+
+## V25 —— 战役地图跑起来了：槽位数组越界、地图环境光为 0
+
+前几轮都在教程图上验证，那张图只有 5 个实体。这次换成战役第一关
+`camp_s01_leningradcanals`（410×410，4605 个对象，其中 100 个能命中 pack 的 36 个模型），
+立刻暴露两个只在"多实例"和"真实地图"下才会出现的缺陷。
+
+**① `ModelPass.ensureSlot()` 越界崩溃。** 槽位数组按 64 预留，扩容写在一个 `else if`
+分支里，于是**第一次调用如果就是高槽位**（本图首个被绘制的实例下标是 80），数组停在
+64 而直接索引 80 → `ArrayIndexOutOfBoundsException: length=64; index=80`，GL 线程
+崩溃、Activity 被系统 force finish（logcat 里只有 `Force finishing`，很容易误判成
+"加载失败"）。改成先按 `slot + 1` 算需求长度，初次分配与扩容走同一条路径。
+
+**② 部分零售地图的 `GlobalLighting` 环境光是 `0,0,0`。** 本图
+`ambient=0,0,0 diffuse=1.6,1.45,1.45`：它靠预烘焙光照和点光源，我们没有这些，
+于是整个世界纯黑（截图里只剩水面的一点蓝）。`setEnvironment()` 给每个通道加
+`0.40` 下限，太阳方向仍决定明暗；教程图 `0.59` 高于下限，画面零变化。
+
+**③ 工具补齐。** 宿主机探针新增 `list`（`info` 只打前 5 条，看不到全量条目）、
+`chunkdump`（按名字导出任意 chunk）、`bigpack`（把单个资产封成最小 BIG4）。
+有了 `bigpack` 就不必把 203 MB 的 `MapsCampaign.big` 推上测试机：抽出 346 KB 的
+`.map` 重新封包即可。注意 BIG4 头的端序是混的——`archive_size` 小端、`count` 与
+`index_size` 大端，索引里 offset/size 都是大端；写错就会得到
+`implausible index: count=1 index_size=1493172224`。
+
+**实测。** 60 fps / skin 37 us / `animated=34`；100 个实例里 69 个带移动片段，
+近景能看到日军步兵的卡其色军装与护甲，远景能看到岛屿地形、草地与建筑轮廓。
+遗留：水面附近出现上下镜像的重影，尚未定位（怀疑水面 plane 与地形双重绘制）；
+地图贴图在近景呈明显的重复平铺块，属于既有的 atlas/UV 问题。
