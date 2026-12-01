@@ -1,0 +1,512 @@
+[
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Apt.big",
+    "magic": "BIG4",
+    "size": 105705468,
+    "entries": 748,
+    "index_size": 33986,
+    "payload_bytes": 105642645,
+    "sample": [
+      "data\\aptui\\a01_global_briefing.bin",
+      "data\\aptui\\a01_global_briefing.imp",
+      "data\\aptui\\a01_global_briefing.manifest",
+      "data\\aptui\\a01_global_briefing.relo",
+      "data\\aptui\\a01_objective_briefing.bin"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\ChineseT.big",
+    "magic": "BIGF",
+    "size": 80193200,
+    "entries": 14,
+    "index_size": 692,
+    "payload_bytes": 80192507,
+    "sample": [
+      "data\\fonts\\bhei00m.ttf",
+      "data\\fonts\\bhei01b.ttf",
+      "data\\gamestrings.csf",
+      "data\\locale.bin",
+      "data\\locale.imp"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core10.big",
+    "magic": "BIG4",
+    "size": 6019075,
+    "entries": 25,
+    "index_size": 814,
+    "payload_bytes": 6017370,
+    "sample": [
+      "data\\static.10.bin",
+      "data\\static.10.imp",
+      "data\\static.10.manifest",
+      "data\\static.10.relo",
+      "data\\static.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core11.big",
+    "magic": "BIG4",
+    "size": 101159043,
+    "entries": 113,
+    "index_size": 4631,
+    "payload_bytes": 101150231,
+    "sample": [
+      "art\\terrain\\dirt_romania01.tga",
+      "art\\terrain\\dirt_romania01_nrm.tga",
+      "art\\terrain\\dirt_sakhalin01.tga",
+      "art\\terrain\\dirt_sakhalin01_nrm.tga",
+      "art\\terrain\\dock_romania01.tga"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core12.big",
+    "magic": "BIG4",
+    "size": 4032298,
+    "entries": 210,
+    "index_size": 9189,
+    "payload_bytes": 4016906,
+    "sample": [
+      "data\\global.12.bin",
+      "data\\global.12.imp",
+      "data\\global.12.manifest",
+      "data\\global.12.relo",
+      "data\\global.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core5.big",
+    "magic": "BIG4",
+    "size": 27888763,
+    "entries": 196,
+    "index_size": 8508,
+    "payload_bytes": 27871495,
+    "sample": [
+      "data\\global.5.bin",
+      "data\\global.5.imp",
+      "data\\global.5.manifest",
+      "data\\global.5.relo",
+      "data\\global.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core6.big",
+    "magic": "BIG4",
+    "size": 4184066,
+    "entries": 30,
+    "index_size": 1007,
+    "payload_bytes": 4182101,
+    "sample": [
+      "data\\global.6.bin",
+      "data\\global.6.imp",
+      "data\\global.6.manifest",
+      "data\\global.6.relo",
+      "data\\global.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core7.big",
+    "magic": "BIG4",
+    "size": 1284610,
+    "entries": 15,
+    "index_size": 683,
+    "payload_bytes": 1283318,
+    "sample": [
+      "data\\stringhashes.7.bin",
+      "data\\stringhashes.7.imp",
+      "data\\stringhashes.7.manifest",
+      "data\\stringhashes.7.relo",
+      "data\\stringhashes.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core8.big",
+    "magic": "BIG4",
+    "size": 9218637,
+    "entries": 106,
+    "index_size": 4349,
+    "payload_bytes": 9209844,
+    "sample": [
+      "data\\global.8.bin",
+      "data\\global.8.imp",
+      "data\\global.8.manifest",
+      "data\\global.8.relo",
+      "data\\global.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Core9.big",
+    "magic": "BIG4",
+    "size": 20684354,
+    "entries": 50,
+    "index_size": 1879,
+    "payload_bytes": 20680579,
+    "sample": [
+      "data\\global.9.bin",
+      "data\\global.9.imp",
+      "data\\global.9.manifest",
+      "data\\global.9.relo",
+      "data\\global.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\English.big",
+    "magic": "BIG4",
+    "size": 383843,
+    "entries": 1,
+    "index_size": 53,
+    "payload_bytes": 383779,
+    "sample": [
+      "data\\gamestrings.csf"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\EnglishAudio.big",
+    "magic": "BIG4",
+    "size": 669729355,
+    "entries": 11924,
+    "index_size": 798762,
+    "payload_bytes": 668608867,
+    "sample": [
+      "data\\audio\\cdata\\166b084d.53c81e47.00004da7.8677381a.cdata",
+      "data\\audio\\cdata\\166b084d.53c81e47.0003a9ed.29749e71.cdata",
+      "data\\audio\\cdata\\166b084d.53c81e47.0011e6d0.99188a21.cdata",
+      "data\\audio\\cdata\\166b084d.53c81e47.00168e2e.d0189fb2.cdata",
+      "data\\audio\\cdata\\166b084d.53c81e47.002c9928.3b9afa37.cdata"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\EnglishMovieAudio.big",
+    "magic": "BIG4",
+    "size": 762634316,
+    "entries": 575,
+    "index_size": 18154,
+    "payload_bytes": 762598808,
+    "sample": [
+      "data\\movies\\a01mm01.snd",
+      "data\\movies\\a01mm02.snd",
+      "data\\movies\\a01th01.snd",
+      "data\\movies\\a01th02.snd",
+      "data\\movies\\a01th03.snd"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\GlobalStream.big",
+    "magic": "BIG4",
+    "size": 51589360,
+    "entries": 15,
+    "index_size": 704,
+    "payload_bytes": 51588341,
+    "sample": [
+      "data\\global.bin",
+      "data\\global.imp",
+      "data\\global.manifest",
+      "data\\global.relo",
+      "data\\locale.bin"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Lang-ChineseT11.big",
+    "magic": "BIG4",
+    "size": 820035,
+    "entries": 1,
+    "index_size": 53,
+    "payload_bytes": 819981,
+    "sample": [
+      "data\\gamestrings.csf"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Libraries.big",
+    "magic": "BIG4",
+    "size": 56959,
+    "entries": 29,
+    "index_size": 1873,
+    "payload_bytes": 54291,
+    "sample": [
+      "libraries\\lib_camp_restrictions\\lib_camp_restrictions.map",
+      "libraries\\lib_camp_restrictions\\map.xml",
+      "libraries\\lib_camp_restrictions_allplayers_everything\\lib_camp_restrictions_allplayers_everything.map",
+      "libraries\\lib_camp_restrictions_allplayers_everything\\lib_camp_restrictions_allplayers_everything.tga",
+      "libraries\\lib_camp_restrictions_allplayers_everything\\map.xml"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Maps10.big",
+    "magic": "BIG4",
+    "size": 9884931,
+    "entries": 370,
+    "index_size": 22522,
+    "payload_bytes": 9846660,
+    "sample": [
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.10.bin",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.10.imp",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.10.manifest",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.10.relo",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Maps11.big",
+    "magic": "BIG4",
+    "size": 60570499,
+    "entries": 388,
+    "index_size": 23557,
+    "payload_bytes": 60531406,
+    "sample": [
+      "data\\mapmetadata.bin",
+      "data\\mapmetadata.imp",
+      "data\\mapmetadata.manifest",
+      "data\\mapmetadata.relo",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.11.bin"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Maps12.big",
+    "magic": "BIG4",
+    "size": 251,
+    "entries": 1,
+    "index_size": 58,
+    "payload_bytes": 187,
+    "sample": [
+      "data\\mapmetadata.manifest"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Maps5.big",
+    "magic": "BIG4",
+    "size": 39319834,
+    "entries": 386,
+    "index_size": 23408,
+    "payload_bytes": 39281160,
+    "sample": [
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.5.bin",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.5.imp",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.5.manifest",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.5.relo",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Maps8.big",
+    "magic": "BIG4",
+    "size": 9076162,
+    "entries": 140,
+    "index_size": 8963,
+    "payload_bytes": 9061473,
+    "sample": [
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.8.bin",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.8.imp",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.8.manifest",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.8.relo",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Maps9.big",
+    "magic": "BIG4",
+    "size": 32178690,
+    "entries": 370,
+    "index_size": 22226,
+    "payload_bytes": 32141461,
+    "sample": [
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.9.bin",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.9.imp",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.9.manifest",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.9.relo",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\map.version"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\MapsCampaign.big",
+    "magic": "BIG4",
+    "size": 203508023,
+    "entries": 251,
+    "index_size": 18056,
+    "payload_bytes": 203482052,
+    "sample": [
+      "data\\mapmetadata.bin",
+      "data\\mapmetadata.imp",
+      "data\\mapmetadata.manifest",
+      "data\\mapmetadata.relo",
+      "data\\maps\\official\\camp_a01_brightonbeach_smith\\camp_a01_brightonbeach_smith.map"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\MapsMultiplayer.big",
+    "magic": "BIG4",
+    "size": 197558901,
+    "entries": 198,
+    "index_size": 11828,
+    "payload_bytes": 197540529,
+    "sample": [
+      "data\\maps\\official\\map_mp_2_black1b\\map.bin",
+      "data\\maps\\official\\map_mp_2_black1b\\map.imp",
+      "data\\maps\\official\\map_mp_2_black1b\\map.manifest",
+      "data\\maps\\official\\map_mp_2_black1b\\map.relo",
+      "data\\maps\\official\\map_mp_2_black1b\\map_mp_2_black1b.map"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\MapsTutorial.big",
+    "magic": "BIG4",
+    "size": 27127008,
+    "entries": 45,
+    "index_size": 3239,
+    "payload_bytes": 27122343,
+    "sample": [
+      "data\\maps\\official\\tutorial_advanced_smith\\map.bin",
+      "data\\maps\\official\\tutorial_advanced_smith\\map.imp",
+      "data\\maps\\official\\tutorial_advanced_smith\\map.manifest",
+      "data\\maps\\official\\tutorial_advanced_smith\\map.relo",
+      "data\\maps\\official\\tutorial_advanced_smith\\tutorial_05_blue.tga"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Misc.big",
+    "magic": "BIG4",
+    "size": 5098961,
+    "entries": 441,
+    "index_size": 20627,
+    "payload_bytes": 5064533,
+    "sample": [
+      "langdata.dat",
+      "data\\fonts\\cour.ttf",
+      "data\\fonts\\courbd.ttf",
+      "data\\fonts\\lsans.ttf",
+      "data\\fonts\\lsansd.ttf"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\scfontpack.big",
+    "magic": "BIG4",
+    "size": 56739332,
+    "entries": 14,
+    "index_size": 693,
+    "payload_bytes": 56738639,
+    "sample": [
+      "data\\fonts\\bhei00m.ttf",
+      "data\\fonts\\bhei01b.ttf",
+      "data\\locale\\cdata\\9312b9ac.f8488ede.01f402c3.91a9c787.cdata",
+      "data\\locale\\cdata\\9312b9ac.f8488ede.172bc056.241504e1.cdata",
+      "data\\locale\\cdata\\9312b9ac.f8488ede.4aecb093.b3aa9e80.cdata"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Shaders.big",
+    "magic": "BIG4",
+    "size": 866222,
+    "entries": 218,
+    "index_size": 9930,
+    "payload_bytes": 848671,
+    "sample": [
+      "shaders\\compiled\\basic.scrape.dep",
+      "shaders\\compiled\\basic.scrapeo",
+      "shaders\\compiled\\basicw3d.fx.dep",
+      "shaders\\compiled\\basicw3d.fxo",
+      "shaders\\compiled\\basicw3dholographic.fx.dep"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\StaticStream.big",
+    "magic": "BIG4",
+    "size": 699449845,
+    "entries": 128,
+    "index_size": 8234,
+    "payload_bytes": 699439402,
+    "sample": [
+      "data\\static.bin",
+      "data\\static.imp",
+      "data\\static.manifest",
+      "data\\static.relo",
+      "data\\static\\cdata\\9312b9ac.f8488ede.06451573.01f220cb.cdata"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\Terrain.big",
+    "magic": "BIG4",
+    "size": 127304571,
+    "entries": 744,
+    "index_size": 32198,
+    "payload_bytes": 127249710,
+    "sample": [
+      "art\\terrain\\bb_dirt01.tga",
+      "art\\terrain\\bb_dirt01_nrm.tga",
+      "art\\terrain\\bb_dirt02.tga",
+      "art\\terrain\\bb_dirt02_nrm.tga",
+      "art\\terrain\\bb_gravel01.tga"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\WBData.big",
+    "magic": "BIG4",
+    "size": 1191437808,
+    "entries": 12,
+    "index_size": 454,
+    "payload_bytes": 1191437065,
+    "sample": [
+      "data\\editor\\molds\\bowl.max",
+      "data\\editor\\molds\\bowl.w3d",
+      "data\\editor\\molds\\curvedramp.max",
+      "data\\editor\\molds\\curvedramp.w3d",
+      "data\\editor\\molds\\hemisphere.max"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\WBData_12.big",
+    "magic": "BIG4",
+    "size": 1330449436,
+    "entries": 4,
+    "index_size": 150,
+    "payload_bytes": 1330449143,
+    "sample": [
+      "data\\worldbuilder.bin",
+      "data\\worldbuilder.manifest",
+      "data\\worldbuilder.relo",
+      "data\\worldbuilder.imp"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\WBGlobal_12.big",
+    "magic": "BIG4",
+    "size": 3865296,
+    "entries": 4,
+    "index_size": 126,
+    "payload_bytes": 3865104,
+    "sample": [
+      "data\\global.bin",
+      "data\\global.manifest",
+      "data\\global.relo",
+      "data\\global.imp"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\WBStatic_12.big",
+    "magic": "BIG4",
+    "size": 328283740,
+    "entries": 4,
+    "index_size": 126,
+    "payload_bytes": 328283535,
+    "sample": [
+      "data\\static.bin",
+      "data\\static.manifest",
+      "data\\static.relo",
+      "data\\static.imp"
+    ]
+  },
+  {
+    "path": "D:\\Command and Conquer Red Alert 3\\Data\\WBStringHashes_12.big",
+    "magic": "BIG4",
+    "size": 12116671,
+    "entries": 13,
+    "index_size": 448,
+    "payload_bytes": 12115818,
+    "sample": [
+      "data\\stringhashes.bin",
+      "data\\stringhashes.manifest",
+      "data\\stringhashes.relo",
+      "data\\stringhashes.imp",
+      "data\\stringhashes_l.bin"
+    ]
+  }
+]
