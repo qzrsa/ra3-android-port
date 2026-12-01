@@ -3,6 +3,7 @@
 #include "tga.hpp"
 #include "map_file.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
@@ -24,6 +25,140 @@ std::vector<uint8_t> read_file(const std::string& path) {
     if (!in) throw std::runtime_error("cannot open " + path);
     return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)),
                                 std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+namespace {
+
+/**
+ * RA3 asset stream manifest.
+ *
+ * Layout (verified on StaticStream.big / data\static.manifest):
+ *   [48-byte records][NUL separated name table]
+ * The first section uses a fixed 48-byte record with the asset type hash at
+ * +0x00, the id hash at +0x04, the container hash at +0x08, the data hash at
+ * +0x0C, the cumulative table end offset of the asset name at +0x18 and the
+ * recorded asset size at +0x20. Later sections switch to shorter pair records
+ * (8 bytes: [type hash][id hash]) that carry no name offset at all, so only the
+ * leading section can be paired with a name; the walker reports where it stops.
+ */
+struct ManifestRecord {
+    uint32_t type_hash = 0;
+    uint32_t id_hash = 0;
+    uint32_t container_hash = 0;
+    uint32_t data_hash = 0;
+    uint32_t name_end = 0;
+    uint32_t size = 0;
+    std::string name;
+};
+
+struct ManifestCatalog {
+    bool ok = false;
+    size_t name_base = 0;
+    size_t records_end = 0;
+    std::vector<std::string> names;
+    std::vector<ManifestRecord> records;
+    std::string error;
+};
+
+ManifestCatalog catalog_manifest(const std::vector<uint8_t>& data) {
+    ManifestCatalog out;
+    const size_t n = data.size();
+    if (n < 4096) {
+        out.error = "too small";
+        return out;
+    }
+    // Stage 1: collect the name-end offsets carried by the leading fixed-size
+    // record section (they are cumulative, so they are all distinct).
+    std::vector<uint32_t> ends;
+    ends.reserve(4096);
+    for (size_t off = 48; off + 48 <= n && ends.size() < 4096; off += 48) {
+        const uint32_t v = static_cast<uint32_t>(data[off + 24]) |
+                           (static_cast<uint32_t>(data[off + 25]) << 8) |
+                           (static_cast<uint32_t>(data[off + 26]) << 16) |
+                           (static_cast<uint32_t>(data[off + 27]) << 24);
+        if (v > 0 && static_cast<size_t>(v) < n) ends.push_back(v);
+    }
+    if (ends.empty()) {
+        out.error = "no record offsets";
+        return out;
+    }
+    // Stage 2: brute force the base. A correct base makes every name_end land on
+    // the NUL that terminates its name, so the score is essentially binary:
+    // 3000/3000 at the right base versus a couple of hundred anywhere else.
+    const size_t coarse = ends.size() < 64 ? ends.size() : 64;
+    size_t best_base = 0;
+    size_t best_score = 0;
+    for (size_t base = n / 4; base + 64 < n; ++base) {
+        size_t score = 0;
+        for (size_t i = 0; i < coarse; ++i) {
+            const size_t p = base + ends[i];
+            if (p < n && data[p] == 0) ++score;
+        }
+        if (score > best_score) {
+            best_score = score;
+            best_base = base;
+        }
+    }
+    // Refine against every collected offset.
+    size_t refined = best_base;
+    size_t refined_score = 0;
+    const size_t lo = best_base > 24 ? best_base - 24 : 0;
+    for (size_t base = lo; base <= best_base + 24 && base < n; ++base) {
+        size_t score = 0;
+        for (uint32_t v : ends) {
+            const size_t p = base + v;
+            if (p < n && data[p] == 0) ++score;
+        }
+        if (score > refined_score) {
+            refined_score = score;
+            refined = base;
+        }
+    }
+    if (refined_score * 4 < ends.size() * 3) {
+        out.error = "no consistent name base";
+        return out;
+    }
+    best_base = refined;
+    out.name_base = best_base;
+    for (size_t p = best_base; p < n;) {
+        size_t q = p;
+        while (q < n && data[q] != 0) ++q;
+        out.names.emplace_back(reinterpret_cast<const char*>(&data[p]), q - p);
+        p = q + 1;
+    }
+    // Stage 3: walk the fixed-size section while the name offsets stay aligned.
+    // Each name_end points at the NUL that terminates the record's own name, so
+    // the text itself starts one byte past the previous name_end.
+    int64_t prev = -1;
+    size_t off = 48;
+    while (off + 48 <= best_base) {
+        ManifestRecord rec;
+        const uint8_t* r = &data[off];
+        auto u32 = [r](int i) {
+            return static_cast<uint32_t>(r[i]) | (static_cast<uint32_t>(r[i + 1]) << 8) |
+                   (static_cast<uint32_t>(r[i + 2]) << 16) |
+                   (static_cast<uint32_t>(r[i + 3]) << 24);
+        };
+        rec.type_hash = u32(0);
+        rec.id_hash = u32(4);
+        rec.container_hash = u32(8);
+        rec.data_hash = u32(12);
+        rec.name_end = u32(24);
+        rec.size = u32(32);
+        const size_t end = best_base + rec.name_end;
+        if (static_cast<int64_t>(rec.name_end) <= prev || end >= n || data[end] != 0) break;
+        const size_t start = best_base + static_cast<size_t>(prev) + 1;
+        rec.name.assign(reinterpret_cast<const char*>(&data[start]), end - start);
+        out.records.push_back(rec);
+        prev = rec.name_end;
+        off += 48;
+    }
+    out.records_end = off;
+    out.ok = !out.records.empty();
+    if (!out.ok) out.error = "no aligned records";
+    return out;
 }
 
 }  // namespace
@@ -257,6 +392,158 @@ int main(int argc, char** argv) {
                 i = j;
             }
             std::cout << "distinct=" << distinct << "\n";
+            return 0;
+        }
+        if (cmd == "manifest") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            std::vector<uint8_t> data = big.read(*entry);
+            const bool packed = is_refpack(data);
+            if (packed) {
+                const auto res = refpack_decompress(data);
+                data = res.data;
+            }
+            std::cout << "manifest stored=" << entry->size << " refpack=" << packed
+                      << " decoded=" << data.size() << "\n";
+            const auto cat = catalog_manifest(data);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            std::cout << "name_base=" << cat.name_base
+                      << " names=" << cat.names.size()
+                      << " records=" << cat.records.size()
+                      << " records_end=0x" << std::hex << cat.records_end << std::dec;
+            {
+                // Assets are concatenated into the .bin in record order, so the
+                // running sum of the recorded sizes must equal the decoded bin
+                // length (plus its 4-byte stream header). This is the check that
+                // proves offsets are implicit.
+                uint64_t sum = 0;
+                for (const auto& rec : cat.records) sum += rec.size;
+                std::cout << " size_sum=" << sum;
+            }
+            std::cout << "\n";
+            // Per type hash summary in first appearance order.
+            std::vector<std::pair<uint32_t, uint32_t>> order;
+            for (const auto& rec : cat.records) {
+                bool seen = false;
+                for (auto& o : order) {
+                    if (o.first == rec.type_hash) {
+                        ++o.second;
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) order.emplace_back(rec.type_hash, 1u);
+            }
+            for (const auto& o : order) {
+                std::cout << "  type 0x" << std::hex << o.first << std::dec
+                          << " records=" << o.second << "\n";
+            }
+            for (size_t i = 0; i < cat.records.size() && i < 10; ++i) {
+                const auto& rec = cat.records[i];
+                std::cout << "  [" << i << "] " << rec.name
+                          << " id=0x" << std::hex << rec.id_hash << std::dec
+                          << " size=" << rec.size << "\n";
+            }
+            for (size_t i = 0; i < cat.names.size() && i < 3; ++i) {
+                std::cout << "  name[" << i << "]=" << cat.names[i] << "\n";
+            }
+            {
+                // Extension census: tells us at a glance which asset kinds the
+                // stream declares (models show up as .w3x).
+                std::vector<std::pair<std::string, uint32_t>> ext;
+                auto bump = [&ext](const std::string& key) {
+                    for (auto& e : ext) {
+                        if (e.first == key) {
+                            ++e.second;
+                            return;
+                        }
+                    }
+                    ext.emplace_back(key, 1u);
+                };
+                for (const auto& name : cat.names) {
+                    const size_t dot = name.rfind('.');
+                    bump(dot == std::string::npos ? std::string("(none)") : name.substr(dot));
+                }
+                std::sort(ext.begin(), ext.end(),
+                          [](const auto& a, const auto& b) { return a.second > b.second; });
+                std::cout << "  extensions:";
+                for (size_t i = 0; i < ext.size() && i < 10; ++i) {
+                    std::cout << ' ' << ext[i].first << '=' << ext[i].second;
+                }
+                std::cout << "\n";
+            }
+            if (argc > 4) {
+                const uint32_t want = static_cast<uint32_t>(std::stoul(argv[4], nullptr, 16));
+                std::cout << "filter type=0x" << std::hex << want << std::dec << "\n";
+                for (const auto& rec : cat.records) {
+                    if (rec.type_hash != want) continue;
+                    std::cout << "  " << rec.name << " container=0x" << std::hex
+                              << rec.container_hash << " data=0x" << rec.data_hash
+                              << std::dec << " size=" << rec.size << "\n";
+                }
+            }
+            return 0;
+        }
+        if (cmd == "payload") {
+            if (argc < 6) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* man_entry = big.find(argv[3]);
+            const BigEntry* bin_entry = big.find(argv[4]);
+            if (!man_entry || !bin_entry) throw std::runtime_error("entry not found");
+            std::vector<uint8_t> man = big.read(*man_entry);
+            if (is_refpack(man)) man = refpack_decompress(man).data;
+            std::vector<uint8_t> bin = big.read(*bin_entry);
+            if (is_refpack(bin)) bin = refpack_decompress(bin).data;
+            const auto cat = catalog_manifest(man);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            const std::string want = argv[5];
+            // Assets are concatenated in record order right after the 4-byte
+            // stream header, so the offset is the running sum of all sizes.
+            uint64_t offset = 4;
+            const ManifestRecord* found = nullptr;
+            for (const auto& rec : cat.records) {
+                if (rec.name == want) {
+                    found = &rec;
+                    break;
+                }
+                offset += rec.size;
+            }
+            if (!found) {
+                // Allow a unique substring match for convenience.
+                offset = 4;
+                size_t hits = 0;
+                for (const auto& rec : cat.records) {
+                    if (rec.name.find(want) != std::string::npos) {
+                        found = &rec;
+                        ++hits;
+                    }
+                    if (hits > 1) break;
+                    offset += rec.size;
+                }
+                if (hits != 1) throw std::runtime_error("record not found or ambiguous: " + want);
+            }
+            std::cout << "record=" << found->name << " type=0x" << std::hex << found->type_hash
+                      << std::dec << " bin_offset=" << offset << " size=" << found->size
+                      << " bin_size=" << bin.size() << "\n";
+            if (offset + found->size > bin.size())
+                throw std::runtime_error("record payload out of bounds");
+            const uint8_t* p = &bin[static_cast<size_t>(offset)];
+            std::cout << "head:";
+            for (size_t i = 0; i < 64 && i < found->size; ++i) {
+                std::cout << ' ' << std::hex << std::setfill('0') << std::setw(2)
+                          << static_cast<int>(p[i]);
+            }
+            std::cout << std::dec << "\n";
+            std::cout << "crc32=" << hex32(crc32(std::vector<uint8_t>(
+                                     p, p + found->size))) << "\n";
+            if (argc > 6) {
+                std::ofstream out(argv[6], std::ios::binary);
+                out.write(reinterpret_cast<const char*>(p),
+                          static_cast<std::streamsize>(found->size));
+                std::cout << "wrote " << argv[6] << "\n";
+            }
             return 0;
         }
         if (cmd == "map") {

@@ -182,3 +182,100 @@ refpack wide=0 declared=1557180 decoded=1557180 crc32=96fa9330
 entry=data\static.relo     stored=563466
 refpack wide=0 declared=6082908 decoded=6082908 crc32=6cd77951
 ```
+
+## 8. 记录区与名称表对齐（已打通）
+
+V6 记录的「记录 ↔ 名称对齐还差 1–2 字节」在本轮解决。做法是**搜索名称表基准**：
+记录的 `+0x18` 是名称的累计结束偏移，正确基准 `B` 会让每个偏移都落在那条名字
+后面的 `NUL` 上，得分几乎是二值的（正确基准 3000/3000，其他位置约 200/3000）。
+`native_probe` 用 64 个样本粗扫整段后半区、再用全部样本在 ±24 内精修。
+
+```
+static.manifest   name_base=878616  names=17052  records=12039  records_end=0x8d180
+static_l.manifest name_base=875817  names=17016  records=12004  records_end=0x8caf0
+static_m.manifest name_base=876393  names=17025  records=12012  records_end=0x8cc70
+```
+
+每条名字的文本起点是「上一条的结束偏移 + 1」（结束偏移指向 NUL），第一条约从
+`B+1` 开始。
+
+## 9. 资产在 `.bin` 里首尾相接（关键结论）
+
+`+0x20` 是这条记录的**资产字节数**，`.bin` 去掉开头 4 字节流头之后就是所有记录
+的数据按记录顺序直接拼接。两个独立流都对上了：
+
+| 流 | `sum(+0x20)` | `.bin` 解码长度 | 差 |
+| --- | --- | --- | --- |
+| `static.bin` | 320,187,608 | 320,187,612 | 4 |
+| `worldbuilder.bin` | 1,308,421,700 | 1,308,421,704 | 4 |
+
+**因此偏移是隐式的累加和，不需要 `.imp` 参与定位。** 这也解释了 `.imp` 里既不是
+偏移也不是尺寸的两列数据 —— 它服务于别的用途。
+
+## 10. 类型哈希 → 资产种类
+
+用 `stringhashes.xml` 反查记录区出现的类型哈希：
+
+| 类型哈希 | 名称 | static.bin 占用 |
+| --- | --- | --- |
+| `0xC2B1A262` | **W3DMesh** | **154,648,380 字节（48%）** |
+| `0x21E727DA` | Texture | 128,628,368 |
+| `0x3A6C5E8E` | ArmorTemplate | — |
+| `0x9312B9AC` | OnDemandTexture | 114 条，与 114 个 cdata 分块一一对应 |
+| `0xA70BC1D6` | PathMusicTrack | 2 条，与 2 个 cdata 分块一一对应 |
+| `0xB5AD65F8` | ButtonSingleStateData | — |
+| `0x7D464170` | LogicCommand | — |
+| `0x732477A0` | JoypadCommandBarTemplate | — |
+
+`OnDemandTexture` / `PathMusicTrack` 的条数与 cdata 分块数完全一致，而且记录的
+`container_hash` / `data_hash` 就是 cdata 文件名的第 2、4 段（实测
+`container=0xf8488ede`、`data=0xe77af016` ↔ `9312b9ac.f8488ede.188dfe39.e77af016.cdata`）。
+
+名称表里的 `.w3x`（2,274 条）只是**声明**，真正落地的是
+`W3DMesh:<名称>.<部件>` 记录，例如：
+
+```
+W3DMesh:ABAIRFIELD_BLD_SKN.NEWSKIN          1,187,300 字节
+W3DMesh:JBBASEDEFENSEADVANCED_SKN.NEWSKIN   1,184,472
+W3DMesh:ABAIRFIELD.NEWSKIN_FILL             1,172,296
+```
+
+全库 35 个归档里**没有任何** `.w3x` 实体条目，这也印证了模型只以 `W3DMesh`
+记录形式存在于 `.bin` 中。
+
+## 11. `payload` 命令与 W3DMesh 头部
+
+```bash
+native/native_probe.exe payload <big> <manifest-entry> <bin-entry> <记录名> [out.raw]
+```
+
+实测：
+
+```
+record=W3DMesh:ABAIRFIELD_BLD_SKN.NEWSKIN type=0xc2b1a262
+       bin_offset=155171364 size=1187300 bin_size=320187612
+crc32=efe69aff
+```
+
+载荷前 64 字节是头部，已确认字段：
+
+```
+0x00 u32    0
+0x04 u32    0x33DB0 = 212,400
+0x08 u32    1
+0x0C float6 包围盒 min(-59.684, -89.514, -0.033) max(59.832, 89.514, 90.163)
+0x24 float  109.562          半径
+0x28 float  6.399
+0x2C float  2.608
+0x30 float  2.638
+0x34 u32    0x1704 = 5,892
+0x38 u32    0x60   = 96
+0x3C u32    0x12   = 18
+```
+
+紧随其后的是一张 24 字节记录表（`[u32 3][u32 递增 12 的偏移][float4]`，float4 的
+前三项是单位向量），表中的偏移从 `0x228C0` 起每次 +12。实体几何从载荷偏移
+约 108,136 处开始出现连续的世界坐标浮点三元组（约 8,672 个顶点），说明顶点缓冲
+在头表之后、与索引/面数据分区存放。
+
+几何解析尚未完成，但取数链路已经闭合：**名称 → 记录 → 隐式偏移 → 载荷 → 顶点区**。

@@ -329,3 +329,68 @@ mesh 360x360 quads 32041 atlas 1024x2048 tex 1 objects 1127/1963 water on@200 fo
 1. 收口 manifest 记录 ↔ 名称表对齐（只差名称表起始那 1–2 个字节），打通 `art:*.w3x` → 记录 → `.bin` 偏移，才能拿到真实模型。
 2. `.w3x` 容器本身仍未解析；`ra3_1.12.game` 里的加载器是唯一可靠入口。
 3. 对象占地目前是启发式，拿到模型后可换成真实 OBB。
+
+## V7：manifest 记录对齐、隐式偏移与 W3DMesh 定位
+
+**名称表基准破解**
+
+V6 遗留的「记录 ↔ 名称差 2 字节」本轮用搜索法解决：记录的 `+0x18` 是名称累计
+结束偏移，正确基准会让每个偏移都落在名字后面的 `NUL` 上。粗扫 64 个样本、
+±24 内精修后得分是 3000/3000，而任意其他位置约 200/3000，因此判定唯一。
+
+```
+static.manifest   name_base=878616  names=17052  records=12039
+static_l.manifest name_base=875817  names=17016  records=12004
+static_m.manifest name_base=876393  names=17025  records=12012
+```
+
+**资产在 .bin 里首尾相接**
+
+`+0x20` 是资产字节数，`.bin` 去掉 4 字节流头后就是所有记录按顺序拼接：
+
+```
+static.bin        size_sum=320187608  解码 320187612  (差 4)
+worldbuilder.bin  size_sum=1308421700 解码 1308421704 (差 4)
+```
+
+两个独立流都精确吻合，**偏移是累加和，`.imp` 不参与定位**。
+
+**类型哈希反查**
+
+`WBStringHashes_12.big` 的 `stringhashes.xml` 可直接把类型哈希翻成名字：
+
+```
+0xC2B1A262 W3DMesh            154,648,380 字节（static.bin 的 48%）
+0x21E727DA Texture            128,628,368
+0x9312B9AC OnDemandTexture    114 条 = 114 个 cdata 分块
+0xA70BC1D6 PathMusicTrack     2 条 = 2 个 cdata 分块
+0x3A6C5E8E ArmorTemplate / 0xB5AD65F8 ButtonSingleStateData
+0x7D464170 LogicCommand  / 0x732477A0 JoypadCommandBarTemplate
+```
+
+`OnDemandTexture` 记录的 `container_hash` / `data_hash` 与 cdata 文件名第 2、4 段
+完全一致（`0xf8488ede` / `0xe77af016`），交叉验证通过。
+
+**模型找到了**
+
+名称表里 2,274 条 `.w3x` 只是声明；真正的几何是 `W3DMesh:<名称>.<部件>` 记录。
+全库 35 个归档中**没有**任何 `.w3x` 实体条目，确认模型只存在于 `.bin` 的
+`W3DMesh` 记录里。
+
+新增 `native_probe payload <big> <manifest> <bin> <记录名> [out]` 取载荷：
+
+```
+record=W3DMesh:ABAIRFIELD_BLD_SKN.NEWSKIN type=0xc2b1a262
+       bin_offset=155171364 size=1187300 crc32=efe69aff
+```
+
+载荷头部 64 字节含包围盒 `min(-59.684,-89.514,-0.033) max(59.832,89.514,90.163)`、
+半径 109.562、以及 `5892 / 96 / 18` 三个计数；随后是 24 字节的
+`[u32 3][u32 偏移][float4]` 单位向量表，实体顶点区从偏移约 108,136 开始。
+
+**下一步**
+
+1. 解析 W3DMesh 头部之后的顶点缓冲 / 索引缓冲布局（顶点步长、法线与 UV 编码），
+   并把一个真实建筑模型渲染到安卓上。
+2. 把 `ObjectsList` 的类型名映射到 `W3DMesh:<...>` 记录，替换当前的启发式盒体。
+3. 地形贴图与模型共用同一 GLES 管线后，再考虑 `.xml` 里的动画与材质。

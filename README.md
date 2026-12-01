@@ -23,7 +23,9 @@
 | 资产流格式 | 大 `.bin` 流使用 `90 FB` + 32 位长度头，`static.bin` 解压 320,187,612 字节校验通过，见 `docs/REFPACK_TGA_FORMAT.md` |
 | 对象实体化 | `ObjectsList` 的 1,963 个对象按类型过滤（丢弃 72 个 waypoint、38 个环境音源、约 709 个地面贴花）后，1,127 个绘制为带朝向的立体盒，占地由类型关键字表给出，配色按阵营区分；单击可拾取并显示 `选中: <类型> @ <x>, <y>`，见 `docs/TERRAIN_RENDER.md` |
 | 雾与水面 | 片元线性雾取自 `FogSettings`，水面按 `GlobalWaterSettings` 高度条件生成，相机位置由视图矩阵仿射逆求得 |
-| 资产流结构 | `manifest` 为 48 字节定长记录 + 17,052 条名称表，`.imp` 为 13,258 项桶表，`.cdata` 命名 `<类型>.<bundle>.<part>.<data>`，`OnDemandTexture`/`PathMusicTrack` 已用 `stringhashes.xml` 反查确认，见 `docs/ASSET_STREAM_FORMAT.md` |
+| 资产流结构 | `manifest` 为 48 字节定长记录 + 17,052 条名称表，名称表基准已解出（`name_base=878616`，对齐得分 3000/3000），`.cdata` 命名 `<类型>.<bundle>.<part>.<data>`，`OnDemandTexture`/`PathMusicTrack` 与分块数一一对应，见 `docs/ASSET_STREAM_FORMAT.md` |
+| 隐式偏移 | `.bin` 去掉 4 字节流头后是记录按序拼接，`sum(+0x20)` 与解码长度精确吻合（`320,187,608` vs `320,187,612`；`worldbuilder` 同样差 4），因此资产偏移是累加和 |
+| 模型定位 | 类型哈希 `0xC2B1A262` = `W3DMesh`，占 `static.bin` 154.6 MB（48%）；`payload` 命令已能按记录名取出载荷（`ABAIRFIELD_BLD_SKN.NEWSKIN` 1,187,300 字节，CRC `efe69aff`），头部含包围盒与顶点计数 |
 
 ## 目录
 
@@ -31,7 +33,7 @@
 - `android/app/src/main/java/.../BigArchive.java`：同一格式的 Java 实现，供 APK 使用。
 - `android/app/src/main/java/.../MainActivity.java`：资产选择、解析、提取、兼容层检测、启动脚本生成。
 - `assets/asset-manifest.json`：本地资源盘点结果（归档、条目数、样例路径）。
-- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `map`。
+- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `map`。
 - `docs/ASSET_STREAM_FORMAT.md`：`StaticStream` 四件套（`.bin` / `.imp` / `.manifest` / `.relo`）与 `.cdata` 块的字段级说明。
 - `tools/analyze_pe.py` / `tools/extract_type_names.py`：二进制静态 triage 与类型名导出。
 - `analysis/`：PE 静态分析 JSON 与引擎类型名清单。
