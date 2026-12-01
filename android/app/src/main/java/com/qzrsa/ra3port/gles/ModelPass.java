@@ -41,7 +41,7 @@ public final class ModelPass {
             + "varying vec2 vUv;\n"
             + "void main() {\n"
             + "    vUv = vec2(aUv.x, 1.0 - aUv.y);\n"
-            + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.12);\n"
+            + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.30);\n"
             + "    vLight = uAmbient + uDiffuse * ndl;\n"
             + "    gl_Position = uMvp * vec4(aPos, 1.0);\n"
             + "}\n";
@@ -52,9 +52,22 @@ public final class ModelPass {
             + "varying vec2 vUv;\n"
             + "uniform sampler2D uTexture;\n"
             + "uniform float uTextured;\n"
+            + "uniform float uAlphaTest;\n"
+            + "uniform vec3 uTint;\n"
+            + "uniform vec3 uVoid;\n"
             + "void main() {\n"
             + "    vec3 base = vec3(0.62, 0.65, 0.70);\n"
-            + "    if (uTextured > 0.5) base = texture2D(uTexture, vUv).rgb;\n"
+            + "    if (uTextured > 0.5) {\n"
+            + "        vec4 tex = texture2D(uTexture, vUv);\n"
+            + "        if (uAlphaTest > 0.5 && tex.a < 0.5) discard;\n"
+            + "        base = tex.rgb * uTint;\n"
+            + "        // Character sheets leave most of the UV space unused, and the\n"
+            + "        // unused texels are transparent black. Sampling them paints the\n"
+            + "        // face black, which is what makes a soldier look like a striped\n"
+            + "        // shirt. Four fifths of this mesh lands there; the sheet's own\n"
+            + "        // average tone is a far better guess than zero.\n"
+            + "        if (tex.a < 0.5) base = uVoid * uTint;\n"
+            + "    }\n"
             + "    gl_FragColor = vec4(base * vLight, 1.0);\n"
             + "}\n";
 
@@ -68,6 +81,102 @@ public final class ModelPass {
     private int uDiffuse = -1;
     private int uTexture = -1;
     private int uTextured = -1;
+    private int uAlphaTest = -1;
+    private int uTint = -1;
+    private int uVoid = -1;
+    /** Per-model stand-in colour for unpainted UV space. */
+    private float[] modelVoid;
+    private final float[] voidScratch = new float[3];
+
+    /**
+     * Per-model colour multiplier, applied in the fragment shader.
+     *
+     * <p>Infantry sheets are painted in greyscale: the Soviet anti vehicle
+     * infantry's opaque texels average 147/150/150 with a saturation of 4, while
+     * the barracks averages 81/84/65 with a saturation of 22. Buildings and
+     * vehicles therefore carry their own colour, and the soldiers were drawn as
+     * light-and-shade only, because RA3's infantry shader multiplies them by a
+     * faction colour at draw time. Without that multiply a soldier renders flat
+     * grey. Sheets whose saturation gives them away as grey get a faction tint
+     * here; the rest keep 1,1,1.
+     */
+    private float[] modelTint;
+    private String[] modelNames = new String[0];
+
+    /**
+     * Face culling mode: 0 = draw both sides, 1 = keep counter-clockwise
+     * triangles, 2 = keep clockwise ones.
+     *
+     * <p>Drawing both sides is what makes the soldier look like a striped
+     * shirt. Infantry meshes are double-walled in places (uniform over body),
+     * and the inner wall's UVs sit on the empty half of the sheet, so wherever
+     * the two walls are within a depth-buffer step of each other the black
+     * inside wins and the model goes black-and-white. Buildings are single
+     * walled and were never affected, which is why this went unnoticed.
+     */
+    private int cullMode = 0;
+    private boolean alphaTest = false;
+
+    public void setCullMode(int mode) {
+        cullMode = mode;
+    }
+
+    public void setAlphaTest(boolean on) {
+        alphaTest = on;
+    }
+
+    /** Type names, in the same order as the arrays handed to setModels. */
+    public void setModelNames(String[] names) {
+        modelNames = names == null ? new String[0] : names;
+    }
+
+    /** Mean (max-min) of the opaque texels: near zero means a greyscale sheet. */
+    private static float saturation(byte[] rgba) {
+        long sum = 0;
+        int n = 0;
+        for (int i = 0; i + 3 < rgba.length; i += 4 * 13) {
+            if ((rgba[i + 3] & 0xff) < 128) continue;
+            final int r = rgba[i] & 0xff;
+            final int g = rgba[i + 1] & 0xff;
+            final int b = rgba[i + 2] & 0xff;
+            sum += Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+            ++n;
+        }
+        return n == 0 ? 255f : (float) sum / n;
+    }
+
+    /** Faction tint for a greyscale sheet, read off the type name. */
+    private static float[] factionTint(String name) {
+        final String n = name == null ? "" : name;
+        if (n.startsWith("Allied")) return new float[]{0.58f, 0.65f, 0.78f};
+        if (n.startsWith("Soviet")) return new float[]{0.66f, 0.64f, 0.55f};
+        if (n.startsWith("Japan")) return new float[]{0.84f, 0.80f, 0.70f};
+        return new float[]{1f, 1f, 1f};
+    }
+
+    /**
+     * Mean colour of the sheet's opaque texels, used as the stand-in for UV
+     * space the sheet never painted.
+     */
+    private static float[] meanColor(byte[] rgba, float[] out) {
+        long r = 0, g = 0, b = 0;
+        int n = 0;
+        for (int i = 0; i + 3 < rgba.length; i += 4 * 7) {
+            if ((rgba[i + 3] & 0xff) < 128) continue;
+            r += rgba[i] & 0xff;
+            g += rgba[i + 1] & 0xff;
+            b += rgba[i + 2] & 0xff;
+            ++n;
+        }
+        if (n == 0) {
+            out[0] = out[1] = out[2] = 0.52f;
+            return out;
+        }
+        out[0] = r / (n * 255f);
+        out[1] = g / (n * 255f);
+        out[2] = b / (n * 255f);
+        return out;
+    }
 
     private int modelCount;
     private FloatBuffer[] buffers;
@@ -134,6 +243,10 @@ public final class ModelPass {
         playingMove = new boolean[modelCount];
         modelMoved = new boolean[modelCount];
         modelRadius = new float[modelCount];
+        modelTint = new float[modelCount * 3];
+        java.util.Arrays.fill(modelTint, 1f);
+        modelVoid = new float[modelCount * 3];
+        java.util.Arrays.fill(modelVoid, 0.52f);
         animatedModels = 0;
         for (int i = 0; i < modelCount; ++i) {
             // Horizontal half-extent of the rest pose: the selection ring has to
@@ -209,6 +322,16 @@ public final class ModelPass {
                         GLES20.GL_REPEAT);
                 textureIds[i] = ids[0];
                 textureSizes[i] = texSize[i][0];
+                if (saturation(texPixels[i]) < 8f) {
+                    final float[] t = factionTint(i < modelNames.length ? modelNames[i] : "");
+                    modelTint[i * 3] = t[0];
+                    modelTint[i * 3 + 1] = t[1];
+                    modelTint[i * 3 + 2] = t[2];
+                }
+                meanColor(texPixels[i], voidScratch);
+                modelVoid[i * 3] = voidScratch[0];
+                modelVoid[i * 3 + 1] = voidScratch[1];
+                modelVoid[i * 3 + 2] = voidScratch[2];
             }
         }
         Log.i(TAG, "model pass loaded " + modelCount + " meshes, "
@@ -444,6 +567,9 @@ public final class ModelPass {
         uDiffuse = GLES20.glGetUniformLocation(program, "uDiffuse");
         uTexture = GLES20.glGetUniformLocation(program, "uTexture");
         uTextured = GLES20.glGetUniformLocation(program, "uTextured");
+        uAlphaTest = GLES20.glGetUniformLocation(program, "uAlphaTest");
+        uTint = GLES20.glGetUniformLocation(program, "uTint");
+        uVoid = GLES20.glGetUniformLocation(program, "uVoid");
     }
 
     /**
@@ -460,7 +586,15 @@ public final class ModelPass {
         GLES20.glUniform3f(uAmbient, ambient[0], ambient[1], ambient[2]);
         GLES20.glUniform3f(uDiffuse, diffuse[0], diffuse[1], diffuse[2]);
         GLES20.glUniform1i(uTexture, 0);
+        GLES20.glUniform1f(uAlphaTest, alphaTest ? 1f : 0f);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glFrontFace(GLES20.GL_CCW);
+        if (cullMode > 0) {
+            GLES20.glEnable(GLES20.GL_CULL_FACE);
+            GLES20.glCullFace(cullMode == 1 ? GLES20.GL_BACK : GLES20.GL_FRONT);
+        } else {
+            GLES20.glDisable(GLES20.GL_CULL_FACE);
+        }
 
         drawnInstances = 0;
         updateMovingState(inst, count);
@@ -483,6 +617,14 @@ public final class ModelPass {
             if (textureIds[model] != 0) {
                 GLES20.glUniform1f(uTextured, 1f);
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
+                if (modelTint != null) {
+                    GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
+                            modelTint[model * 3 + 2]);
+                }
+                if (modelVoid != null) {
+                    GLES20.glUniform3f(uVoid, modelVoid[model * 3], modelVoid[model * 3 + 1],
+                            modelVoid[model * 3 + 2]);
+                }
             } else {
                 GLES20.glUniform1f(uTextured, 0f);
             }
@@ -504,6 +646,7 @@ public final class ModelPass {
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aNormal);
         GLES20.glDisableVertexAttribArray(aUv);
+        if (cullMode > 0) GLES20.glDisable(GLES20.GL_CULL_FACE);
     }
 
     private void releaseTextures() {

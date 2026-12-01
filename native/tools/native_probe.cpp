@@ -1053,6 +1053,214 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (cmd == "findrec") {
+            // findrec <staticbig> <manifest> <substr> - name + type + size for
+            // every record whose name contains the substring. Character art is
+            // split across several W3DMesh records per unit (body, weapon,
+            // newskin variant) and only the pair that shares a UV layout looks
+            // right, so the full list matters.
+            if (argc < 5) return 2;
+            BigArchive sbig(argv[2]);
+            const BigEntry* man_entry = sbig.find(argv[3]);
+            if (!man_entry) throw std::runtime_error("stream entry not found");
+            std::vector<uint8_t> man = sbig.read(*man_entry);
+            if (is_refpack(man)) man = refpack_decompress(man).data;
+            const auto cat = catalog_manifest(man);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            const std::string needle = lower(argv[4]);
+            for (const auto& rec : cat.records) {
+                if (lower(rec.name).find(needle) == std::string::npos) continue;
+                const char* kind = "?";
+                if (rec.type_hash == 0xc2b1a262u) kind = "mesh";
+                else if (rec.type_hash == 0x21e727dau) kind = "tex";
+                else if (rec.type_hash == 0x61d7ea40u) kind = "hier";
+                else if (rec.type_hash == 0x2448ae30u) kind = "anim";
+                std::printf("%-4s %9u  %s\n", kind, rec.size, rec.name.c_str());
+            }
+            return 0;
+        }
+
+        if (cmd == "texlist") {
+            // texlist <staticbig> <manifest> <bin> <substr>
+            //
+            // Lists every Texture record whose name contains the substring, with
+            // the decoded size and the mean colour of the top mip. This is how
+            // the pack builder's stem guess gets checked: a unit body and its
+            // weapon both answer to the same prefix, and picking the wrong one
+            // paints the whole model in the weapon's grey atlas.
+            if (argc < 6) return 2;
+            BigArchive sbig(argv[2]);
+            const BigEntry* man_entry = sbig.find(argv[3]);
+            const BigEntry* bin_entry = sbig.find(argv[4]);
+            if (!man_entry || !bin_entry) throw std::runtime_error("stream entry not found");
+            std::vector<uint8_t> man = sbig.read(*man_entry);
+            if (is_refpack(man)) man = refpack_decompress(man).data;
+            std::vector<uint8_t> bin = sbig.read(*bin_entry);
+            if (is_refpack(bin)) bin = refpack_decompress(bin).data;
+            const auto cat = catalog_manifest(man);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            const std::string needle = lower(argv[5]);
+            uint64_t cur = 4;
+            int hits = 0;
+            for (const auto& rec : cat.records) {
+                const uint64_t start = cur;
+                cur += rec.size;
+                if (rec.type_hash != 0x21e727dau) continue;
+                if (lower(rec.name).find(needle) == std::string::npos) continue;
+                ++hits;
+                std::vector<uint8_t> payload(bin.begin() + start, bin.begin() + start + rec.size);
+                const auto img = ra3::decode_dds(payload);
+                if (!img.ok) {
+                    std::cout << rec.name << " (dds failed: " << img.error << ")\n";
+                    continue;
+                }
+                double r = 0, g = 0, b = 0;
+                size_t n = 0;
+                for (size_t i = 0; i + 3 < img.rgba.size(); i += 4 * 37) {
+                    r += img.rgba[i];
+                    g += img.rgba[i + 1];
+                    b += img.rgba[i + 2];
+                    ++n;
+                }
+                if (n == 0) n = 1;
+                std::printf("%-52s %4ux%-4u %-4s mean %5.1f %5.1f %5.1f\n", rec.name.c_str(),
+                            img.width, img.height, img.format.c_str(), r / n, g / n, b / n);
+            }
+            std::cout << "hits=" << hits << std::endl;
+            return 0;
+        }
+
+        if (cmd == "texmatch") {
+            // texmatch <staticbig> <manifest> <bin> <mesh.dump> [topN]
+            //
+            // Ranks every Texture record by how much of THIS mesh's surface
+            // lands on opaque texels. The pack builder pairs mesh and texture by
+            // name, and for characters that guess is wrong: the Soviet anti
+            // vehicle infantry ends up wearing a 128x128 sheet whose white parts
+            // cover only a quarter of the UV space, so four fifths of its faces
+            // sample the empty black half and the soldier renders in stripes.
+            // The right sheet is the one this metric likes.
+            if (argc < 6) return 2;
+            const int top_n = argc > 6 ? std::atoi(argv[6]) : 8;
+            {
+                std::ifstream mf(argv[5], std::ios::binary);
+                if (!mf) throw std::runtime_error("cannot open mesh dump");
+                std::vector<uint8_t> payload((std::istreambuf_iterator<char>(mf)),
+                                             std::istreambuf_iterator<char>());
+                const ra3::W3dMesh mesh = ra3::parse_w3d_mesh(payload);
+                if (!mesh.ok) throw std::runtime_error("mesh parse failed: " + mesh.error);
+                std::printf("mesh verts=%u tris=%u decl=%s\n",
+                            static_cast<unsigned>(mesh.vertex_count),
+                            static_cast<unsigned>(mesh.triangle_count), mesh.declaration.c_str());
+
+                BigArchive sbig(argv[2]);
+                const BigEntry* man_entry = sbig.find(argv[3]);
+                const BigEntry* bin_entry = sbig.find(argv[4]);
+                if (!man_entry || !bin_entry) throw std::runtime_error("stream entry not found");
+                std::vector<uint8_t> man = sbig.read(*man_entry);
+                if (is_refpack(man)) man = refpack_decompress(man).data;
+                std::vector<uint8_t> bin = sbig.read(*bin_entry);
+                if (is_refpack(bin)) bin = refpack_decompress(bin).data;
+                const auto cat = catalog_manifest(man);
+                if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+
+                struct Score {
+                    double score;
+                    std::string name;
+                    uint32_t w, h;
+                    double inside, outside;
+                };
+                // Rasterise the UV layout once: which cells of a 96x96 grid the
+                // mesh actually covers. Coverage alone cannot identify a sheet
+                // (any sheet with a seam scores about its own opaque ratio), but
+                // correlation can: on the right sheet the covered cells are
+                // opaque and the gutters between islands are empty.
+                constexpr int GRID = 96;
+                std::vector<uint8_t> covered(GRID * GRID, 0);
+                for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+                    const uint32_t ia = mesh.indices[t], ib = mesh.indices[t + 1],
+                                   ic = mesh.indices[t + 2];
+                    if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() ||
+                        ic >= mesh.vertices.size()) {
+                        continue;
+                    }
+                    const double ux[3] = {mesh.vertices[ia].u * (GRID - 1),
+                                          mesh.vertices[ib].u * (GRID - 1),
+                                          mesh.vertices[ic].u * (GRID - 1)};
+                    const double vy[3] = {(1.0 - mesh.vertices[ia].v) * (GRID - 1),
+                                          (1.0 - mesh.vertices[ib].v) * (GRID - 1),
+                                          (1.0 - mesh.vertices[ic].v) * (GRID - 1)};
+                    const double den = (vy[1] - vy[2]) * (ux[0] - ux[2]) +
+                                       (ux[2] - ux[1]) * (vy[0] - vy[2]);
+                    if (std::fabs(den) < 1e-9) continue;
+                    const int x0 = static_cast<int>(std::floor(std::min({ux[0], ux[1], ux[2]})));
+                    const int x1 = static_cast<int>(std::ceil(std::max({ux[0], ux[1], ux[2]})));
+                    const int y0 = static_cast<int>(std::floor(std::min({vy[0], vy[1], vy[2]})));
+                    const int y1 = static_cast<int>(std::ceil(std::max({vy[0], vy[1], vy[2]})));
+                    for (int y = std::max(0, y0); y <= std::min(GRID - 1, y1); ++y) {
+                        for (int x = std::max(0, x0); x <= std::min(GRID - 1, x1); ++x) {
+                            const double w0 = ((vy[1] - vy[2]) * (x - ux[2]) +
+                                               (ux[2] - ux[1]) * (y - vy[2])) / den;
+                            const double w1 = ((vy[2] - vy[0]) * (x - ux[2]) +
+                                               (ux[0] - ux[2]) * (y - vy[2])) / den;
+                            const double w2 = 1.0 - w0 - w1;
+                            if (w0 >= -0.02 && w1 >= -0.02 && w2 >= -0.02) {
+                                covered[y * GRID + x] = 1;
+                            }
+                        }
+                    }
+                }
+                std::vector<Score> scores;
+                uint64_t cur = 4;
+                for (const auto& rec : cat.records) {
+                    const uint64_t start = cur;
+                    cur += rec.size;
+                    if (rec.type_hash != 0x21e727dau) continue;
+                    const std::string n = lower(rec.name);
+                    if (n.find("_nrm") != std::string::npos || n.find("_spm") != std::string::npos ||
+                        n.find("_srm") != std::string::npos) {
+                        continue;
+                    }
+                    if (rec.size > 8u * 1024 * 1024) continue;
+                    std::vector<uint8_t> blob(bin.begin() + start, bin.begin() + start + rec.size);
+                    const auto img = ra3::decode_dds(blob);
+                    if (!img.ok || img.width == 0) continue;
+                    size_t in_hit = 0, in_tot = 0, out_hit = 0, out_tot = 0;
+                    for (int y = 0; y < GRID; ++y) {
+                        for (int x = 0; x < GRID; ++x) {
+                            const uint32_t tx = static_cast<uint32_t>(
+                                    (x + 0.5) / GRID * img.width);
+                            const uint32_t ty = static_cast<uint32_t>(
+                                    (y + 0.5) / GRID * img.height);
+                            const size_t o = (static_cast<size_t>(ty) * img.width + tx) * 4;
+                            const bool opaque = o + 3 < img.rgba.size() && img.rgba[o + 3] > 8;
+                            if (covered[y * GRID + x]) {
+                                in_tot += 1;
+                                if (opaque) in_hit += 1;
+                            } else {
+                                out_tot += 1;
+                                if (opaque) out_hit += 1;
+                            }
+                        }
+                    }
+                    if (in_tot == 0 || out_tot == 0) continue;
+                    const double pin = static_cast<double>(in_hit) / in_tot;
+                    const double pout = static_cast<double>(out_hit) / out_tot;
+                    scores.push_back({pin - pout, rec.name, img.width, img.height, pin, pout});
+                }
+                std::sort(scores.begin(), scores.end(),
+                          [](const Score& a, const Score& b) { return a.score > b.score; });
+                for (int i = 0; i < top_n && i < static_cast<int>(scores.size()); ++i) {
+                    std::printf("%+6.3f  in %5.1f%%  out %5.1f%%  %4ux%-4u  %s\n",
+                                scores[i].score, scores[i].inside * 100.0,
+                                scores[i].outside * 100.0, scores[i].w, scores[i].h,
+                                scores[i].name.c_str());
+                }
+                std::printf("candidates=%zu\n", scores.size());
+            }
+            return 0;
+        }
+
         if (cmd == "modelpack") {
             // modelpack <staticbig> <manifest> <bin> <mapbig> <mapentry> <out.pak>
             if (argc < 8) return 2;

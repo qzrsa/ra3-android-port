@@ -90,6 +90,14 @@ public class TerrainViewerActivity extends Activity {
         // --ez frame N pins every model to frame N of its clip, so two builds
         // can be compared on an identical pose instead of a random phase.
         renderer.setFixedFrame(getIntent().getIntExtra("frame", -1));
+        // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.
+        // Infantry meshes are double walled and the inner wall's UVs land on the
+        // empty half of the sheet, which is what turns a soldier into a striped
+        // shirt; buildings have a single wall and never showed it.
+        renderer.setCullMode(getIntent().getIntExtra("cull", 0));
+        // --ez alpha true drops texels below half alpha instead of drawing them
+        // black, which is what RA3's own shaders do for character sheets.
+        renderer.setAlphaTest(getIntent().getBooleanExtra("alpha", false));
         view.setRenderer(renderer);
         // The text panel floats over the scene instead of sitting above it: the
         // viewport keeps one size for the whole session (so the picture does not

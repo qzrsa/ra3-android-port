@@ -115,6 +115,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile float[] ambient = {0.6f, 0.6f, 0.6f};
     private volatile float[] diffuse = {1.0f, 1.0f, 1.0f};
     private volatile float[] lightDir = {0.5f, 0.4f, -0.75f};
+    /** Model lighting is lifted off the map's terrain ambient; see setEnvironment. */
+    private float[] modelAmbient = {0.46f, 0.47f, 0.50f};
+    private float[] modelDiffuse = {0.92f, 0.92f, 0.90f};
     private volatile boolean waterEnabled;
     private volatile float waterHeight;
     /** Water surface in heightmap units, -1 when the map has no visible water. */
@@ -338,6 +341,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         float len = (float) Math.sqrt(env[6] * env[6] + env[7] * env[7] + env[8] * env[8]);
         if (len < 1e-4f) len = 1f;
         this.lightDir = new float[]{env[6] / len, env[7] / len, env[8] / len};
+        // The map's ambient is a terrain value (0.14 on the tutorial map), and a
+        // unit sheet averages 75/255, so terrain lighting renders every model at
+        // roughly a third of the brightness it was painted with - which is what
+        // reads as "the colours are wrong". Models get their own floor instead of
+        // the terrain's, and keep the sun direction so shading still matches.
+        final float lift = 0.34f;
+        this.modelAmbient = new float[]{env[0] * 0.5f + lift, env[1] * 0.5f + lift,
+                env[2] * 0.5f + lift * 1.08f};
+        this.modelDiffuse = new float[]{0.92f, 0.92f, 0.90f};
         this.waterEnabled = env[9] > 0.5f;
         this.waterHeight = env[10];
         if (env.length >= 13) {
@@ -932,23 +944,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static void objectColor(String type, float[] out) {
         final String n = type == null ? "" : type.toLowerCase(Locale.US);
         float r, g, b;
+        // These boxes stand in for objects whose mesh is not in the pack, and
+        // there are hundreds of them across a skirmish map. Saturated faction
+        // colours turned the whole scene into a field of red and blue pillars,
+        // which reads as "the renderer has the colours wrong"; desaturated
+        // faction tints keep the sides readable without shouting.
         if (n.startsWith("allied")) {
-            r = 0.42f; g = 0.58f; b = 0.88f;
+            r = 0.50f; g = 0.54f; b = 0.60f;
         } else if (n.startsWith("soviet")) {
-            r = 0.86f; g = 0.34f; b = 0.28f;
+            r = 0.56f; g = 0.47f; b = 0.43f;
         } else if (n.startsWith("japan")) {
-            r = 0.92f; g = 0.90f; b = 0.84f;
+            r = 0.58f; g = 0.56f; b = 0.50f;
         } else if (n.startsWith("tutorial")) {
-            r = 0.80f; g = 0.72f; b = 0.28f;
+            r = 0.52f; g = 0.49f; b = 0.36f;
         } else {
             // Scenery props cycle through moss green, dry grass and stone grey.
             final int k = Math.abs(type == null ? 0 : type.hashCode()) % 3;
             if (k == 0) {
-                r = 0.30f; g = 0.42f; b = 0.22f;
+                r = 0.34f; g = 0.40f; b = 0.28f;
             } else if (k == 1) {
-                r = 0.48f; g = 0.44f; b = 0.28f;
+                r = 0.44f; g = 0.41f; b = 0.30f;
             } else {
-                r = 0.46f; g = 0.46f; b = 0.44f;
+                r = 0.44f; g = 0.44f; b = 0.42f;
             }
         }
         final int h = type == null ? 0 : type.hashCode();
@@ -1161,6 +1178,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private boolean unitsPatrol = true;
     private boolean animationOn = true;
     private boolean patrolOn = true;
+    private int modelPackCull = 0;
+    private boolean modelPackAlphaTest = false;
     private volatile int selectedUnit = -1;
 
     /** Diagnostic switch: draw the pack's own vertices and stop the unit demo. */
@@ -1173,6 +1192,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Freezes animation on one frame (debug), -1 plays normally. */
     public void setFixedFrame(int frame) {
         modelPass.setFixedFrame(frame);
+    }
+
+    /** 0 = two sided, 1 = keep CCW, 2 = keep CW. See ModelPass#setCullMode. */
+    public void setCullMode(int mode) {
+        modelPackCull = mode;
+        modelPass.setCullMode(mode);
+    }
+
+    /** Drops texels with alpha < 0.5 instead of painting them black. */
+    public void setAlphaTest(boolean on) {
+        modelPackAlphaTest = on;
+        modelPass.setAlphaTest(on);
     }
 
     /**
@@ -1443,6 +1474,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             ++frameCount;
         }
         lastFrameNanos = frameStart;
+        // Sky reads off the map's own ambient: the clear colour used to be a
+        // fixed dark navy, which under a daylight terrain looked like a night
+        // sky pasted over a sunny map. Night maps keep their dark clear because
+        // their ambient is low.
+        final float sky = Math.min(0.78f, 0.26f + ambient[0] * 0.88f);
+        GLES20.glClearColor(sky * 0.84f, sky * 0.93f, sky * 1.06f, 1.0f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
         if (program == 0) return;
         if (meshPending) buildMesh();
@@ -1502,6 +1539,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (packPending) {
             packPending = false;
             if (packVerts != null) {
+                modelPass.setCullMode(modelPackCull);
+                modelPass.setAlphaTest(modelPackAlphaTest);
+                modelPass.setModelNames(packNames);
                 modelPass.setModels(packPath, packVerts, packIndices, packTexSize,
                         packTexPixels);
                 initUnits();
@@ -1511,7 +1551,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             GLES20.glUniform1f(texturedHandle, 0f);
             updateUnits(dt);
             modelPass.draw(mvp, instanceData, instanceCount, modelScale,
-                    lightDir, ambient, diffuse);
+                    lightDir, modelAmbient, modelDiffuse);
             // The model pass owns its own program and attribute state.
             GLES20.glUseProgram(program);
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
