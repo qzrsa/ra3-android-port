@@ -153,6 +153,29 @@ public final class ModelPass {
         return n == 0 ? 255f : (float) sum / n;
     }
 
+    /**
+     * True when this type is a character, i.e. the one family whose sheets are
+     * deliberately painted in greyscale and tinted at draw time.
+     *
+     * <p>Saturation alone is not enough: `JapanPowerPlant`, `JapanNavyScoutShip`
+     * and `JapanAntiInfantryVehicle` are also near-greyscale (5.7–6.5 measured),
+     * but their sheets carry the colours the art department painted. Tinting
+     * those turned power plants yellow and ships brown. Only a character token
+     * at the *end* of the type name qualifies, so `AlliedAntiVehicleInfantry`
+     * passes while `JapanAntiInfantryVehicle` does not.
+     */
+    private static boolean isCharacterSheet(String name) {
+        final String n = name == null ? "" : name.toLowerCase(java.util.Locale.US);
+        for (final String suffix : new String[]{
+                "infantry", "ranger", "engineer", "sniper", "rocketeer",
+                "trooper", "conscript", "commando", "spy"}) {
+            if (n.endsWith(suffix)) return true;
+        }
+        // Tech-variant agents (e.g. JapanCommandoTech1) do not end in the
+        // bare class name, but are still characters rather than vehicles.
+        return n.contains("commando") && !n.contains("vehicle") && !n.contains("ship");
+    }
+
     /** Faction tint for a greyscale sheet, read off the type name. */
     private static float[] factionTint(String name) {
         final String n = name == null ? "" : name;
@@ -391,12 +414,17 @@ public final class ModelPass {
                 // gutter gets filled in: saturation decides whether this is a
                 // monochrome sheet, the mean colour is the fallback for texels
                 // the dilation cannot reach.
-                if (saturation(texPixels[i]) < 8f) {
-                    final float[] t = factionTint(i < modelNames.length ? modelNames[i] : "");
+                final String modelName = i < modelNames.length ? modelNames[i] : "";
+                final float sheetSaturation = saturation(texPixels[i]);
+                if (sheetSaturation < 8f && isCharacterSheet(modelName)) {
+                    final float[] t = factionTint(modelName);
                     modelTint[i * 3] = t[0];
                     modelTint[i * 3 + 1] = t[1];
                     modelTint[i * 3 + 2] = t[2];
                     modelMono[i] = 1f;
+                    Log.i(TAG, String.format(java.util.Locale.US,
+                            "faction sheet #%d %s sat=%.2f tint=%.2f/%.2f/%.2f",
+                            i, modelName, sheetSaturation, t[0], t[1], t[2]));
                 }
                 meanColor(texPixels[i], voidScratch);
                 modelVoid[i * 3] = voidScratch[0];

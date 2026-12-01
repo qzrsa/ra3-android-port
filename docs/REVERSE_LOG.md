@@ -1623,3 +1623,29 @@ GLES 视图上面叠了一个不参与触摸的 `SelectionOverlay`，只在长�
 `order: group 2 -> 0.168,0.578` 与 `-> 0.189,0.568`；两名步兵按编队移动到目标区域，
 HUD 显示 `选中: 路径 ×2 → 19,57（第1段）`。60 fps / skin 25 us / animated=13，无 FATAL。
 截图 `docs/unit-group-path.png`。
+
+## V29 —— DXT3 显式 alpha 与「灰阶贴图」误判
+
+用户反馈「有些贴图显示都不对，感觉颜色也不对」。先把战役包 14 张贴图和教程包
+36 张贴图全部导成对照图，再看数据，而不是直接调灯或整体改色。
+
+**DXT3。** `decode_dxt5()` 过去被复用来解 DXT3/DXT2，把显式 4 位 alpha 当成
+DXT5 的 8 级插值，锐利镂空变soft梯度；DXT2/DXT4 的预乘颜色也没还原。
+现在 `decode_dxt3()` 按 nibble×17 读 alpha，`write_straight()` 对预乘格式做除法。
+主机端 `native_probe dds` 与独立 Python 解码对比：DXT3 贴图
+`JapanAntiVehicleVehicleTech1` 的 RGBA CRC 都是 `9b750383`，DXT5
+`JapanScoutInfantry` 都是 `270aa27e`。
+
+**颜色。** V21 的判据是「不透明像素饱和度 < 8」，但实测
+`JapanPowerPlant` 6.45、`JapanNavyScoutShip` 6.00、`JapanAntiInfantryVehicle`
+5.69、`JapanAntiVehicleShip` 6.88 都是自带颜色的建筑/载具贴图，被整张乘上日本黄；
+日志里能直接数出旧版一共给 8 个类型加了 tint，其中 3 个不是角色。
+新判据加上类型名后缀白名单：只有 `Infantry/Ranger/Engineer/Sniper/Rocketeer/
+Trooper/Conscript/Commando/Spy` 结尾（或含 `commando` 且不是车辆/舰船）的角色贴图
+才允许染色。设备日志从 8 条降到 4 条，正好是战役图里 4 个步兵。
+
+**实机。** `192.168.11.111:5555`，列宁格勒图聚焦 `JapanAntiVehicleVehicleTech1`
+同一机位：修复前右侧电厂/建筑是黄褐色，修复后恢复灰白机身配青/红警示细节，
+与 `Texture:JBPowerPlant` 的原图一致；士兵聚焦场景仍是日本黄褐。
+60 fps / skin 25 us，无崩溃。对比图 `docs/texture-color-fix.png`。
+新工具 `tools/inspect_pak_tex.py` 可以导出整个模型包的贴图对照图。

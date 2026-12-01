@@ -393,3 +393,32 @@ frame = floorMod(base + phase, frames)     // base = 当前模型帧，或 freez
 跑步片段 `RUNA` 同样两帧的最大位移是 11.77，1167 个顶点明显移动，移动时会各不相同。
 
 代价是每实例一份顶点缓冲：5 个步兵约 300 KB，大场景按实例数线性增长。
+
+### 9.7 贴图和颜色的二次修正（V29）
+
+V21/V23 用「饱和度 < 8」判定灰阶明度图，这一条在战役包上仍然过于宽松。
+把 `s01_anim.pak` 的 14 张贴图逐张解码、按 Java 侧同样的步长采样后：
+
+| 类型 | 饱和度 | 是否角色 | 旧行为 |
+| --- | --- | --- | --- |
+| `JapanAntiVehicleInfantry` | 2.60 | 是 | 染色，正确 |
+| `JapanScoutInfantry` | 4.50 | 是 | 染色，正确 |
+| `JapanAntiInfantryVehicle` | 5.69 | **否** | 误染成日本黄 |
+| `JapanPowerPlant` | 6.45 | **否** | 误染成日本黄 |
+| `JapanNavyScoutShip` | 6.00 | **否** | 误染成日本黄 |
+| `JapanAntiVehicleShip` | 6.88 | **否** | 误染成日本黄 |
+
+现在除了饱和度，还要求类型名以 `Infantry / Ranger / Engineer / Sniper /
+Rocketeer / Trooper / Conscript / Commando / Spy` 结尾（或含 `commando`
+且不是车辆/舰船）。这样 `AlliedAntiVehicleInfantry` 仍然通过，
+`JapanAntiInfantryVehicle` 被排除。设备日志只打印 4 条 `faction sheet`，
+分别对应战役图里真正需要染色的 4 个步兵类型。实机前后对比见
+`docs/texture-color-fix.png`：右侧日本电厂恢复灰白机身和青/红警示细节，
+不再是一整块黄褐色；士兵仍是阵营黄褐。
+
+同时修正 `native/src/dds.cpp`：DXT3/DXT2 过去被当成 DXT5 的插值 alpha
+解码，现在按显式 4 位 alpha 读取；DXT2/DXT4 的预乘颜色做除法还原。
+新增 `native_probe dds <file> [out.rgba]` 做主机端核对：战役包中的
+`JapanAntiVehicleVehicleTech1`（DXT3）解出 RGBA CRC `9b750383`，
+`JapanScoutInfantry`（DXT5）解出 `270aa27e`，与独立的 Python 参考解码逐字节相同。
+`tools/inspect_pak_tex.py` 可以把整个模型包的贴图导成带标签的对照图。

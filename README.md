@@ -27,7 +27,7 @@
 | 隐式偏移 | `.bin` 去掉 4 字节流头后是记录按序拼接，`sum(+0x20)` 与解码长度精确吻合（`320,187,608` vs `320,187,612`；`worldbuilder` 同样差 4），因此资产偏移是累加和 |
 | 模型定位 | 类型哈希 `0xC2B1A262` = `W3DMesh`，占 `static.bin` 154.6 MB（48%）；`payload` 命令已能按记录名取出载荷（`ABAIRFIELD_BLD_SKN.NEWSKIN` 1,187,300 字节，CRC `efe69aff`），头部含包围盒与顶点计数 |
 | 模型解析 | `W3DMesh` 记录可解析成顶点/索引缓冲：96 字节头 + 三角形平面表 + 索引 + 材质块 + 顶点区段 + 自描述顶点声明 + 骨骼表，1,172,296 字节的载荷能被精确解释干净，见 `docs/W3D_MESH_FORMAT.md` |
-| 贴图解码 | 自写 DXT1/DXT3/DXT5 解码器，与 Pillow 输出逐像素一致；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
+| 贴图解码 | 自写 DXT1/DXT2/DXT3/DXT4/DXT5 解码器，与独立参考解码逐像素一致（CRC `9b750383` DXT3、`270aa27e` DXT5）；DXT3 用显式 4 位 alpha，DXT2/DXT4 做预乘还原；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
 | 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
 | 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK02`；可选尾参按 stem 直接加资产（调试画廊用）。tutorial_advanced 图 18 种类型 + 5 个 stem = 23 个，22 个带 `_SKL` 骨架 |
 | 地图物体 | `ObjectsList` 的 1,963 个摆位按世界坐标实例化，模型包 36 个类型全部命中（105,979 面）；阵营前缀 `allied` 长度写错曾让整个盟军无模型，候选记录改为「蒙皮优先 + 取最大」，未识别类型不再画占位盒，见 `docs/MODEL_RENDER.md` §8、`docs/map-allied-base.png` |
@@ -42,7 +42,7 @@
 | 单位 | 带移动片段的条目就是单位：载具 `_IDLA`/`_MOVA`，步兵 `_BIDA`/`_RUNA`。`ModelPass` 每帧比对实例位移来决定播移动还是待机，`TerrainRenderer` 给它一条演示巡逻航线。角色骨架的片段恒带 180° 基翻转，构建时整条拒收，步兵保留正确绑定姿态，见 `docs/unit-patrol.png` |
 | 指挥单位 | 点单位选中、选中后点地面下达移动命令：拾取把几何位置经同一 MVP 投影回屏幕（命中圈 44 px），地面点由相机轨道状态解射线求交（不反解 MVP）。文字面板改成浮在视口之上，视口尺寸恒定，触摸与画面 1:1，见 `docs/unit-command.png` |
 | 4 位增量流 | 动画块的 `bits` 字段决定增量是 8 位（17 字节/分量）还是 4 位（9 字节/分量，有符号半字节、高半字节在前），步长再乘块头 `VectorLen`。早前把 4 位流按 68 字节读，解出 `w≈0` 的四元数，被误判成「坐标系翻转」整条拒收；按步长解之后角色片段全部回来：`model pass loaded 36 meshes, 34 animated`，步兵能跑（`_BIDA`→`_RUNA`），见 `docs/W3D_ANIMATION.md` §7.5 |
-| 模型配色 | 建筑/载具贴图自带颜色（兵营饱和度 21.5、坦克 11.1），角色贴图是纯灰阶明度图（2.5~4.2），且 UV 有八成落在 `alpha=0` 的透明黑区——两者叠加就是「黑白斑马纹」。按贴图饱和度自动判定，灰阶图乘阵营色；透明区用该图不透明像素的平均色填；模型另有一套比地形亮的光照。见 `docs/MODEL_RENDER.md` §9 与 `docs/unit-color.png` |
+| 模型配色 | 角色贴图是纯灰阶明度图（2.5~4.2）且八成 UV 落在透明黑区，按类型名判定为角色后乘阵营色并用平均色/扩散填透明区；V29 起不再只看饱和度——`JapanPowerPlant`、`JapanNavyScoutShip`、`JapanAntiInfantryVehicle` 同样接近灰阶（5.7~6.5）但贴图自带颜色，强行染色会把电厂和舰船整体染黄/染褐。修正后只有名字以 Infantry/Ranger/Engineer/… 结尾的角色被染色，见 `docs/MODEL_RENDER.md` §9 与 `docs/texture-color-fix.png` |
 | 选中反馈 | 选中环与目标十字贴地绘制：48 段折线、半径由该模型的 bind 顶点算出（坦克的圈明显大于士兵）、抬高 0.0012 世界单位并保持深度测试，透视下自然压成椭圆，见 `docs/unit-marker.png` 与 `docs/W3D_ANIMATION.md` §7.6b |
 | 姿态诊断 | 每个条目在烘焙静止姿态后打印实际包围盒（`model pack <i> <type> … box=…`），`minY` 必须为 0、横向尺寸不超过高度 1.3 倍。三阵营反载具步兵量出来都是 20 上下（普通兵 5.6），据此把 V19 记的「角色前倾」判定为误读——那是肩扛发射筒，见 `docs/W3D_ANIMATION.md` §7.5b |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |

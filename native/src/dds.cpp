@@ -1,5 +1,6 @@
 #include "dds.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace ra3 {
@@ -83,7 +84,56 @@ void decode_dxt1(DdsImage& image, const uint8_t* data, size_t size) {
     }
 }
 
-void decode_dxt5(DdsImage& image, const uint8_t* data, size_t size, bool premultiplied_alpha) {
+// DXT2/DXT4 store colour already multiplied by alpha. GLES expects straight
+// alpha, so divide it back out; otherwise dark fringes appear wherever a
+// partially transparent texel is blended.
+void write_straight(std::vector<uint8_t>& rgba, size_t index,
+                    const uint8_t colors[4], uint8_t a, bool premultiplied) {
+    if (!premultiplied || a == 0) {
+        write_px(rgba, index, colors[0], colors[1], colors[2], a);
+        return;
+    }
+    const int r = std::min(255, static_cast<int>(colors[0]) * 255 / a);
+    const int g = std::min(255, static_cast<int>(colors[1]) * 255 / a);
+    const int b = std::min(255, static_cast<int>(colors[2]) * 255 / a);
+    write_px(rgba, index, static_cast<uint8_t>(r), static_cast<uint8_t>(g),
+             static_cast<uint8_t>(b), a);
+}
+
+// DXT3 (and its premultiplied sibling DXT2) carries an explicit 4-bit alpha
+// per texel in the first 64 bits of the block. Treating it as DXT5's
+// interpolated alpha turns sharp cut-outs into soft gradients.
+void decode_dxt3(DdsImage& image, const uint8_t* data, size_t size, bool premultiplied) {
+    const uint32_t bw = (image.width + 3) / 4;
+    const uint32_t bh = (image.height + 3) / 4;
+    for (uint32_t by = 0; by < bh; ++by) {
+        for (uint32_t bx = 0; bx < bw; ++bx) {
+            const size_t off = (static_cast<size_t>(by) * bw + bx) * 16;
+            if (off + 16 > size) return;
+            const uint8_t* block = data + off;
+            uint8_t colors[4][4];
+            bool transparent = false;
+            decode_color_block(block + 8, colors, transparent);
+            for (uint32_t py = 0; py < 4; ++py) {
+                const uint32_t y = by * 4 + py;
+                if (y >= image.height) break;
+                for (uint32_t px = 0; px < 4; ++px) {
+                    const uint32_t x = bx * 4 + px;
+                    if (x >= image.width) continue;
+                    const uint32_t bit = py * 4 + px;
+                    const uint8_t nibble = (block[bit >> 1] >> ((bit & 1) * 4)) & 0xf;
+                    const uint8_t a = static_cast<uint8_t>(nibble * 17);
+                    const uint32_t sel = (static_cast<uint32_t>(block[12 + (bit >> 2)]) >>
+                                          ((bit & 3) * 2)) & 0x3;
+                    write_straight(image.rgba, static_cast<size_t>(y) * image.width + x,
+                                   colors[sel], a, premultiplied);
+                }
+            }
+        }
+    }
+}
+
+void decode_dxt5(DdsImage& image, const uint8_t* data, size_t size, bool premultiplied) {
     const uint32_t bw = (image.width + 3) / 4;
     const uint32_t bh = (image.height + 3) / 4;
     for (uint32_t by = 0; by < bh; ++by) {
@@ -124,13 +174,8 @@ void decode_dxt5(DdsImage& image, const uint8_t* data, size_t size, bool premult
                     const uint32_t sel = (static_cast<uint32_t>(block[12 + (bit >> 2)]) >>
                                           ((bit & 3) * 2)) & 0x3;
                     const uint8_t a = alphas[(bits >> (3 * bit)) & 0x7];
-                    if (premultiplied_alpha) {
-                        write_px(image.rgba, static_cast<size_t>(y) * image.width + x,
-                                 colors[sel][0], colors[sel][1], colors[sel][2], a);
-                    } else {
-                        write_px(image.rgba, static_cast<size_t>(y) * image.width + x,
-                                 colors[sel][0], colors[sel][1], colors[sel][2], a);
-                    }
+                    write_straight(image.rgba, static_cast<size_t>(y) * image.width + x,
+                                   colors[sel], a, premultiplied);
                 }
             }
         }
@@ -230,12 +275,12 @@ DdsImage decode_dds(const std::vector<uint8_t>& data) {
         decode_dxt1(image, pixels, pixel_size);
     } else if (std::strcmp(cc, "DXT5") == 0) {
         decode_dxt5(image, pixels, pixel_size, false);
-    } else if (std::strcmp(cc, "DXT3") == 0) {
-        decode_dxt5(image, pixels, pixel_size, true);
-    } else if (std::strcmp(cc, "DXT2") == 0) {
-        decode_dxt5(image, pixels, pixel_size, true);
     } else if (std::strcmp(cc, "DXT4") == 0) {
-        decode_dxt5(image, pixels, pixel_size, false);
+        decode_dxt5(image, pixels, pixel_size, true);
+    } else if (std::strcmp(cc, "DXT3") == 0) {
+        decode_dxt3(image, pixels, pixel_size, false);
+    } else if (std::strcmp(cc, "DXT2") == 0) {
+        decode_dxt3(image, pixels, pixel_size, true);
     } else {
         decode_uncompressed(image, pixels, pixel_size, bits, rm, gm, bm, am);
     }

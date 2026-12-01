@@ -392,6 +392,23 @@ int main(int argc, char** argv) {
                       << " rgba_bytes=" << probe.width * probe.height * 4 << "\n";
             return 0;
         }
+        if (cmd == "dds") {
+            // dds <file.dds> [out.rgba] - independent check of the C++ decoder.
+            if (argc < 3) return 2;
+            const auto image = ra3::decode_dds(read_file(argv[2]));
+            if (!image.ok) throw std::runtime_error("dds decode failed: " + image.error);
+            std::cout << "dds " << image.width << "x" << image.height << " "
+                      << image.format << " mips=" << image.mip_count
+                      << " source=" << image.source_offset
+                      << " rgba_crc32=" << hex32(crc32(image.rgba)) << "\n";
+            if (argc > 3) {
+                std::ofstream out(argv[3], std::ios::binary);
+                out.write(reinterpret_cast<const char*>(image.rgba.data()),
+                          static_cast<std::streamsize>(image.rgba.size()));
+                std::cout << "wrote " << argv[3] << "\n";
+            }
+            return 0;
+        }
         if (cmd == "terrain") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);
