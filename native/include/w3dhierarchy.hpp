@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -70,5 +71,29 @@ bool write_hierarchy_obj(const W3dHierarchy& hierarchy, const std::string& path)
  * the hierarchy is unusable.
  */
 size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh);
+
+/**
+ * Compose world matrices for one animated frame.
+ *
+ * `delta` holds one unit quaternion (x, y, z, w) per bone, applied in bone
+ * space on top of the rest rotation, i.e. the local transform becomes
+ * `translate(pivot) * rotate(rest * delta)`. Bones missing from `delta` keep
+ * their rest rotation. `out` receives `bones.size() * 16` floats, row major.
+ *
+ * Returns false when the hierarchy is unusable.
+ */
+bool animated_world(const W3dHierarchy& hierarchy,
+                    const std::vector<std::array<float, 4>>& delta,
+                    std::vector<float>& out);
+
+/**
+ * Skins a mesh with caller-supplied world matrices (`16` floats per bone).
+ *
+ * This is the animation counterpart of `bake_rest_pose`; pass the output of
+ * `animated_world` to move the model into an animated pose. Returns the number
+ * of vertices moved.
+ */
+size_t bake_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh,
+                 const std::vector<float>& world);
 
 }  // namespace ra3

@@ -173,7 +173,28 @@ filtertable[16 + i] = 1 - sin(radians(0.375 * i))
 | `native/src/w3danim.cpp` | 上面这套算术的原生实现，已接入 `CMakeLists.txt` |
 | `tools/anim_decode.py` | Python 参考实现，跑得动、能验证，`--emit` 出 `RA3Q` 轨道 |
 | `native_probe animdec` | 逐帧打印四元数与模长，用来比对原生实现 |
+| `native_probe animplay` | 按帧摆姿势：`animplay <mesh> <hier> <anim> <outprefix> [帧…]`，每帧一个 OBJ |
+| `w3dhierarchy.hpp` | `animated_world()` 合成动画世界矩阵，`bake_pose()` 用给定世界矩阵蒙皮 |
 
 三处实现的是同一套算术，改一处必须同步另外两处。
 
-动画播放可以开始接了：解码结果已经是连续、单位化的旋转。
+### 6.1 设备实测（192.168.11.111:5555，arm64）
+
+```
+$ np animplay abairfield_mesh.raw th.raw anim_bld.raw out/a 0 12 24 47
+anim frames=45 fps=24 channels=10 bones=28
+frame  0 driven=10 baked=9747 ...
+frame 12 driven=10 baked=9747 ...
+frame 24 driven=10 baked=9747 bbox y_min -89.08
+frame 47 driven=10 baked=9747 bbox z_min -25.52
+```
+
+拿回四帧 OBJ 逐顶点比对：
+
+| 帧 | 位移顶点数 | 最大位移 |
+|---|---|---|
+| 12 | 0 | 0.000 |
+| 24 | 3,426 | 35.899 |
+| 47 | 4,355 | 59.238 |
+
+前 12 帧静止、之后部件转满 90°，与解码出来的转角完全对得上。动画播放可以接了。

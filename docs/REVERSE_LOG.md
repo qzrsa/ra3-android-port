@@ -947,3 +947,45 @@ ABCONYARD_SKN 待机     3 通道  残差 1e-4  739 度（雷达持续旋转）
 
 **下一步**：把 `RA3Q` 接到蒙皮烘焙，先让机库门在静止模型上真正开合；再补
 `W3DHierarchy` 下标与块表的对齐，然后才谈混合与状态机。
+
+## V15b —— 动画落到模型上：`animplay` 跑通（2026-12-01）
+
+**状态**：解码出来的四元数已经能驱动真实网格，端到端验证完成。
+
+**改动。**
+
+- `w3dhierarchy` 新增 `animated_world()`：按 `translate(pivot) * rotate(rest * delta)`
+  逐骨合成世界矩阵，`delta` 是动画给的单位四元数（骨骼局部空间里后乘）。父链不保证
+  父在前，所以按「父已就绪就合成」多趟推进，残缺链回退静止姿态而不是把模型清零。
+- `bake_rest_pose` 拆出 `bake_pose(hierarchy, mesh, world)`，两者共用同一段蒙皮循环。
+- `native_probe animplay <mesh> <hier> <anim> <outprefix> [帧…]`：每帧把顶点还原成
+  骨骼空间的原始拷贝，再摆姿势、导出 OBJ。
+
+**设备实测**（arm64，`192.168.11.111:5555`）：
+
+```
+anim frames=45 fps=24 channels=10 bones=28
+frame 0/12/24/47 baked=9747
+```
+
+四帧 OBJ 逐顶点比对：
+
+| 帧 | 位移顶点 | 最大位移 |
+|---|---|---|
+| 12 | 0 | 0.000 |
+| 24 | 3,426 | 35.899 |
+| 47 | 4,355 | 59.238 |
+
+前 12 帧静止、之后部件转满 90° —— 与解码出的转角一致。
+
+**顺带确认的坑。**
+
+- 探针上设备必须 `-static-libstdc++`，否则 `cannot locate symbol _ZTTNSt6__ndk1...`。
+- adb 在 Git Bash 下要把 `MSYS_NO_PATHCONV=1` 打开，本地路径用 `cygpath -w`，
+  否则 `/data/local/tmp/x` 会被改写成 `D:/Program Files/.../data/local/tmp/x`。
+- `door.raw`（`SBAIRFIELD_DOOR_OPN`）有 18 条通道、骨骼下标到 22，而手头的
+  `door_skl.raw` 只有 9 根骨，配不上；机场那对（`abairfield_mesh.raw` + `th.raw`
+  28 骨 + `anim_bld.raw`）才是正确配对。
+
+**下一步**：把 `bake_pose` 搬到设备渲染里 —— `ModelPass` 目前把世界坐标烘死在顶点
+缓冲，需要改成带骨骼的实例化通道，才能让动画真的动起来，而不是导出 OBJ。

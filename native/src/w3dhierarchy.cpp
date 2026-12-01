@@ -48,8 +48,9 @@ void multiply(const float a[16], const float b[16], float out[16]) {
  * child pivots by 1.25^depth (up to 2.4x) and the parts no longer meet.
  * docs/W3D_HIERARCHY.md section 6 has the measurements.
  */
-void local_matrix(const W3dBone& bone, float out[16]) {
-    const float x = bone.quat[0], y = bone.quat[1], z = bone.quat[2], w = bone.quat[3];
+/** translate(pivot) * rotate(quat), both given explicitly. */
+void local_matrix(const float pivot[3], const float quat[4], float out[16]) {
+    const float x = quat[0], y = quat[1], z = quat[2], w = quat[3];
     float rot[16];
     identity(rot);
     rot[0] = 1 - 2 * (y * y + z * z);
@@ -68,9 +69,23 @@ void local_matrix(const W3dBone& bone, float out[16]) {
         out[r * 4 + 1] = rot[r * 4 + 1];
         out[r * 4 + 2] = rot[r * 4 + 2];
     }
-    out[3] = bone.pivot[0];
-    out[7] = bone.pivot[1];
-    out[11] = bone.pivot[2];
+    out[3] = pivot[0];
+    out[7] = pivot[1];
+    out[11] = pivot[2];
+}
+
+/** out = a * b for unit quaternions stored as (x, y, z, w). */
+void quat_multiply(const float a[4], const float b[4], float out[4]) {
+    const float ax = a[0], ay = a[1], az = a[2], aw = a[3];
+    const float bx = b[0], by = b[1], bz = b[2], bw = b[3];
+    out[0] = aw * bx + ax * bw + ay * bz - az * by;
+    out[1] = aw * by - ax * bz + ay * bw + az * bx;
+    out[2] = aw * bz + ax * by - ay * bx + az * bw;
+    out[3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+
+void local_matrix(const W3dBone& bone, float out[16]) {
+    local_matrix(bone.pivot, bone.quat, out);
 }
 
 /** 4x4 inverse specialised to the affine matrices used here. */
@@ -173,9 +188,11 @@ void inverse_bind_matrix(const W3dHierarchy& hierarchy, size_t bone, float out[1
     if (!invert(world, out)) identity(out);
 }
 
-size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh) {
+size_t bake_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh,
+                 const std::vector<float>& world) {
     if (!hierarchy.ok || mesh.skins.size() != mesh.vertices.size()) return 0;
-    const size_t bone_count = hierarchy.bones.size();
+    if (world.empty() || world.size() % 16 != 0) return 0;
+    const size_t bone_count = world.size() / 16;
     size_t moved = 0;
     for (size_t i = 0; i < mesh.vertices.size(); ++i) {
         const W3dSkin& skin = mesh.skins[i];
@@ -193,8 +210,7 @@ size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh) {
             size_t bone = skin.bone[k];
             if (bone < mesh.bone_remap.size()) bone = mesh.bone_remap[bone];
             if (bone >= bone_count) continue;  // a bad index must not read past the table
-            const float* m = hierarchy.world(bone);
-            if (!m) continue;
+            const float* m = world.data() + bone * 16;
             any_bone = true;
             const float w = skin.weight[k];
             for (int r = 0; r < 3; ++r) {
@@ -233,6 +249,62 @@ size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh) {
         }
     }
     return moved;
+}
+
+size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh) {
+    return bake_pose(hierarchy, mesh, hierarchy.rest_world);
+}
+
+bool animated_world(const W3dHierarchy& hierarchy,
+                    const std::vector<std::array<float, 4>>& delta,
+                    std::vector<float>& out) {
+    if (!hierarchy.ok || hierarchy.bones.empty()) return false;
+    const size_t count = hierarchy.bones.size();
+    out.assign(count * 16, 0.0f);
+    std::vector<char> done(count, 0);
+
+    // Bones are not guaranteed to be stored parents-first, so resolve in
+    // passes: a bone can be composed as soon as its parent is.
+    for (size_t pass = 0; pass < count; ++pass) {
+        bool progress = false;
+        for (size_t i = 0; i < count; ++i) {
+            if (done[i]) continue;
+            const int parent = hierarchy.bones[i].parent;
+            const bool has_parent = parent >= 0 && static_cast<size_t>(parent) < count;
+            if (has_parent && !done[static_cast<size_t>(parent)]) continue;
+
+            float quat[4] = {hierarchy.bones[i].quat[0], hierarchy.bones[i].quat[1],
+                             hierarchy.bones[i].quat[2], hierarchy.bones[i].quat[3]};
+            if (i < delta.size()) {
+                const auto& d = delta[i];
+                if (d[0] != 0.0f || d[1] != 0.0f || d[2] != 0.0f || d[3] != 1.0f) {
+                    float composed[4];
+                    quat_multiply(quat, d.data(), composed);
+                    std::memcpy(quat, composed, sizeof(quat));
+                }
+            }
+
+            float local[16];
+            local_matrix(hierarchy.bones[i].pivot, quat, local);
+            if (has_parent) {
+                multiply(&out[static_cast<size_t>(parent) * 16], local,
+                         &out[i * 16]);
+            } else {
+                std::memcpy(&out[i * 16], local, sizeof(local));
+            }
+            done[i] = 1;
+            progress = true;
+        }
+        if (!progress) break;
+    }
+
+    // A malformed parent chain must not zero the model out: fall back to rest.
+    if (hierarchy.rest_world.size() >= count * 16) {
+        for (size_t i = 0; i < count; ++i) {
+            if (!done[i]) std::memcpy(&out[i * 16], &hierarchy.rest_world[i * 16], sizeof(float) * 16);
+        }
+    }
+    return true;
 }
 
 bool write_hierarchy_obj(const W3dHierarchy& hierarchy, const std::string& path) {

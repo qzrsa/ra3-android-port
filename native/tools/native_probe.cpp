@@ -6,6 +6,7 @@
 #include "big_set.hpp"
 #include "w3dhierarchy.hpp"
 #include "w3dmesh.hpp"
+#include "w3danim.hpp"
 #include "dds.hpp"
 
 #include <algorithm>
@@ -959,6 +960,71 @@ int main(int argc, char** argv) {
             if (argc > 4) {
                 std::cout << (ra3::write_obj(mesh, argv[4], "") ? "wrote " : "failed ")
                           << argv[4] << "\n";
+            }
+            return 0;
+        }
+
+        if (cmd == "animplay") {
+            // animplay <mesh.raw> <hierarchy.raw> <anim.raw> <outprefix> [frame...]
+            //
+            // Skins the mesh at the requested frames using the quaternion
+            // tracks from the animation record, and writes one OBJ per frame.
+            // Vertices are restored from a pristine copy every time, because
+            // bake_pose rewrites them in place.
+            if (argc < 6) return 2;
+            auto mesh = ra3::parse_w3d_mesh(read_file(argv[2]));
+            if (!mesh.ok) throw std::runtime_error("mesh parse failed: " + mesh.error);
+            const auto hierarchy = parse_w3d_hierarchy(read_file(argv[3]));
+            if (!hierarchy.ok) throw std::runtime_error("hierarchy parse failed: " + hierarchy.error);
+            const auto anim = ra3::load_animation(argv[4]);
+            if (!anim.ok) throw std::runtime_error("animation parse failed: " + anim.error);
+
+            std::cout << "anim frames=" << anim.frames << " fps=" << anim.fps
+                      << " channels=" << anim.channels.size()
+                      << " bones=" << hierarchy.bones.size() << "\n";
+            for (const auto& channel : anim.channels) {
+                std::cout << "  channel pivot=" << channel.pivot << " frames=" << channel.frames
+                          << " scale=" << channel.scale << " bytes=" << channel.stream.size();
+                if (channel.pivot >= hierarchy.bones.size()) std::cout << "  (no such bone)";
+                std::cout << "\n";
+            }
+
+            const std::vector<ra3::W3dVertex> pristine = mesh.vertices;
+            std::vector<size_t> frames;
+            for (int i = 6; i < argc; ++i) frames.push_back(static_cast<size_t>(std::atoi(argv[i])));
+            if (frames.empty()) {
+                frames.push_back(0);
+                frames.push_back(anim.frames / 2);
+                frames.push_back(anim.frames ? anim.frames - 1 : 0);
+            }
+
+            for (size_t frame : frames) {
+                std::vector<std::array<float, 4>> delta(hierarchy.bones.size(), {0, 0, 0, 1});
+                size_t driven = 0;
+                for (const auto& channel : anim.channels) {
+                    if (channel.pivot >= hierarchy.bones.size()) continue;
+                    const std::vector<float> track = ra3::decode_channel(channel);
+                    const size_t at = frame * 4;
+                    if (at + 3 >= track.size()) continue;
+                    delta[channel.pivot] = {track[at], track[at + 1], track[at + 2], track[at + 3]};
+                    ++driven;
+                }
+
+                std::vector<float> world;
+                if (!ra3::animated_world(hierarchy, delta, world)) {
+                    throw std::runtime_error("animated_world failed");
+                }
+                mesh.vertices = pristine;
+                const size_t moved = ra3::bake_pose(hierarchy, mesh, world);
+                std::ostringstream path;
+                path << argv[5] << std::setw(2) << std::setfill('0') << frame << ".obj";
+                const bool wrote = ra3::write_obj(mesh, path.str(), "");
+                std::cout << std::fixed << std::setprecision(2) << "frame " << frame
+                          << " driven=" << driven << " baked=" << moved << " bbox=("
+                          << mesh.data_min[0] << ',' << mesh.data_min[1] << ',' << mesh.data_min[2]
+                          << ")..(" << mesh.data_max[0] << ',' << mesh.data_max[1] << ','
+                          << mesh.data_max[2] << ") " << (wrote ? "wrote " : "failed ")
+                          << path.str() << "\n";
             }
             return 0;
         }
