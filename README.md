@@ -20,7 +20,11 @@
 - `android/app/src/main/java/.../BigArchive.java`：同一格式的 Java 实现，供 APK 使用。
 - `android/app/src/main/java/.../MainActivity.java`：资产选择、解析、提取、兼容层检测、启动脚本生成。
 - `assets/asset-manifest.json`：本地资源盘点结果（归档、条目数、样例路径）。
+- `tools/analyze_pe.py` / `tools/extract_type_names.py`：二进制静态 triage 与类型名导出。
+- `analysis/`：PE 静态分析 JSON 与引擎类型名清单。
 - `docs/BIG4_FORMAT.md`：容器格式说明。
+- `docs/REVERSE_LOG.md`：逆向移植的实时本地记录（追加写入）。
+- `docs/NATIVE_PORT_PLAN.md`：基于逆向事实的原生移植分期方案。
 
 ## 使用
 
