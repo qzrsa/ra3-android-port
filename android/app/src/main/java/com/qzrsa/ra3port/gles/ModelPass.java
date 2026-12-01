@@ -76,15 +76,19 @@ public final class ModelPass {
     private int[] textureIds;
     private int[] textureSizes;
 
-    // Animation: one clip per model, sampled on a shared wall clock.
+    // Animation: every model carries a small clip table, sampled on one clock.
     private String packPath;
-    private int[] animFrames;
-    private int[] animFps;
-    private int[] animCurrent;
-    private boolean[] animLoop;
+    private String[][] clipNames;      // per model, per clip
+    private int[][] clipFrames;
+    private int[][] clipFps;
+    private boolean[][] clipLoop;
+    private int[] clipCurrent;         // which clip the model is playing
+    private long[] clipStartNanos;     // when that clip started
+    private int[] clipFrame;           // last frame uploaded
     private int animatedModels;
-    private long animStartNanos;
     private int animFrameCounter;
+    private long skinNanos;
+    private int skinCalls;
 
     private final float[] modelMatrix = new float[16];
     private final float[] mvp = new float[16];
@@ -101,12 +105,14 @@ public final class ModelPass {
         indices = new ShortBuffer[modelCount];
         textureIds = new int[modelCount];
         textureSizes = new int[modelCount];
-        animFrames = new int[modelCount];
-        animFps = new int[modelCount];
-        animCurrent = new int[modelCount];
-        animLoop = new boolean[modelCount];
+        clipNames = new String[modelCount][];
+        clipFrames = new int[modelCount][];
+        clipFps = new int[modelCount][];
+        clipLoop = new boolean[modelCount][];
+        clipCurrent = new int[modelCount];
+        clipStartNanos = new long[modelCount];
+        clipFrame = new int[modelCount];
         animatedModels = 0;
-        animStartNanos = 0;
         for (int i = 0; i < modelCount; ++i) {
             rawBuffers[i] = ByteBuffer.allocateDirect(verts[i].length * 4)
                     .order(ByteOrder.nativeOrder());
@@ -114,16 +120,32 @@ public final class ModelPass {
             buffers[i].put(verts[i]).position(0);
             // A clip is only useful when the entry actually carries one; the
             // rest pose already in the buffer stays valid otherwise.
-            final int[] anim = packPath == null || !NativeBridge.nativeModelPackHasAnim(packPath, i)
-                    ? null : NativeBridge.nativeModelPackAnim(packPath, i);
-            if (anim != null && anim[0] > 1) {
-                animFrames[i] = anim[0];
-                animFps[i] = Math.max(1, anim[1]);
-                animCurrent[i] = -1;
-                animLoop[i] = anim.length < 4 || anim[3] != 0;
-                ++animatedModels;
-                Log.i(TAG, "animated model " + i + " frames=" + anim[0] + " fps=" + anim[1]
-                        + " bones=" + anim[2] + (animLoop[i] ? " loop" : " once"));
+            clipCurrent[i] = -1;
+            clipFrame[i] = -1;
+            final String[] names = packPath == null
+                    || !NativeBridge.nativeModelPackHasAnim(packPath, i)
+                    ? null : NativeBridge.nativeModelPackClips(packPath, i);
+            if (names != null && names.length > 0) {
+                clipNames[i] = names;
+                clipFrames[i] = new int[names.length];
+                clipFps[i] = new int[names.length];
+                clipLoop[i] = new boolean[names.length];
+                boolean playable = false;
+                for (int c = 0; c < names.length; ++c) {
+                    final int[] info = NativeBridge.nativeModelPackClipInfo(packPath, i, c);
+                    if (info == null) continue;
+                    clipFrames[i][c] = info[0];
+                    clipFps[i][c] = Math.max(1, info[1]);
+                    clipLoop[i][c] = info[2] != 0;
+                    playable |= info[0] > 1;
+                }
+                if (playable) {
+                    clipCurrent[i] = startClip(i);
+                    ++animatedModels;
+                    Log.i(TAG, "animated model " + i + " clips=" + names.length
+                            + " start=" + names[clipCurrent[i]]
+                            + " frames=" + clipFrames[i][clipCurrent[i]]);
+                }
             }
             indices[i] = ByteBuffer.allocateDirect(tris[i].length * 2)
                     .order(ByteOrder.nativeOrder()).asShortBuffer();
@@ -165,24 +187,75 @@ public final class ModelPass {
      * JNI call only does the arithmetic. A model whose frame did not change is
      * skipped, which is most of them at 24 fps on a 60 Hz display.
      */
+    /** True when the clip name says this is a construction animation. */
+    private static boolean isBuild(String name) {
+        return name != null && (name.contains("_BLD") || name.contains("_BUILD"));
+    }
+
+    /**
+     * Which clip a model starts on: the construction animation when it has one,
+     * so a base builds itself up once, then settles into whatever comes next.
+     */
+    private int startClip(int model) {
+        final String[] names = clipNames[model];
+        for (int c = 0; c < names.length; ++c) {
+            if (isBuild(names[c]) && clipFrames[model][c] > 1) return c;
+        }
+        for (int c = 0; c < names.length; ++c) {
+            if (clipFrames[model][c] > 1) return c;
+        }
+        return 0;
+    }
+
+    /** The clip to fall into when a one-shot finishes, -1 when there is none. */
+    private int idleClip(int model, int from) {
+        final String[] names = clipNames[model];
+        if (names == null) return -1;
+        for (int c = 0; c < names.length; ++c) {
+            if (c == from || clipFrames[model][c] <= 1) continue;
+            if (!isBuild(names[c])) return c;
+        }
+        return -1;
+    }
+
     private void updateAnimation() {
         if (animatedModels == 0 || packPath == null) return;
         final long now = System.nanoTime();
-        if (animStartNanos == 0) animStartNanos = now;
-        final float elapsed = (now - animStartNanos) / 1.0e9f;
         for (int i = 0; i < modelCount; ++i) {
-            if (animFrames[i] <= 1) continue;
-            // One-shot clips (building construction) hold their last frame
-            // instead of restarting, so a finished base stays finished.
-            final int raw = (int) (elapsed * animFps[i]);
-            final int frame = animLoop[i] ? raw % animFrames[i]
-                    : Math.min(raw, animFrames[i] - 1);
-            if (frame == animCurrent[i]) continue;
-            if (NativeBridge.nativeModelPackSkin(packPath, i, frame, rawBuffers[i]) < 0) {
-                animFrames[i] = 0;   // give up once, never retry every frame
+            final int clip = clipCurrent[i];
+            if (clip < 0) continue;
+            if (clipStartNanos[i] == 0) clipStartNanos[i] = now;
+            final int frames = clipFrames[i][clip];
+            final int raw = (int) ((now - clipStartNanos[i]) / 1.0e9f * clipFps[i][clip]);
+            int frame;
+            if (clipLoop[i][clip]) {
+                frame = raw % frames;
+            } else if (raw >= frames) {
+                // A construction animation is done: hand over to the idle loop
+                // if the asset has one, otherwise hold the finished pose.
+                final int next = idleClip(i, clip);
+                if (next >= 0) {
+                    Log.i(TAG, "model " + i + " " + clipNames[i][clip] + " done -> "
+                            + clipNames[i][next]);
+                    clipCurrent[i] = next;
+                    clipStartNanos[i] = now;
+                    clipFrame[i] = -1;
+                    continue;
+                }
+                frame = frames - 1;
+            } else {
+                frame = raw;
+            }
+            if (frame == clipFrame[i]) continue;
+            final long t0 = System.nanoTime();
+            if (NativeBridge.nativeModelPackSkin(packPath, i, clipCurrent[i], frame,
+                    rawBuffers[i]) < 0) {
+                clipCurrent[i] = -1;   // give up once, never retry every frame
                 continue;
             }
-            animCurrent[i] = frame;
+            skinNanos += System.nanoTime() - t0;
+            ++skinCalls;
+            clipFrame[i] = frame;
             ++animFrameCounter;
         }
     }
@@ -190,6 +263,15 @@ public final class ModelPass {
     /** Frames skinned since the pass was loaded, for status readouts. */
     public int animationFrames() {
         return animFrameCounter;
+    }
+
+    /** Average time one native pose call took, in microseconds. */
+    public float skinMicros() {
+        return skinCalls == 0 ? 0f : (skinNanos / 1000f) / skinCalls;
+    }
+
+    public int animatedCount() {
+        return animatedModels;
     }
 
     public boolean ready() {

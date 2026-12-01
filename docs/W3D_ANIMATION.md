@@ -204,38 +204,53 @@ frame 47 driven=10 baked=9747 bbox z_min -25.52
 上一节的 `animplay` 是离线烘焙，一帧一个 OBJ。要把动画放进真正的渲染循环，
 还需要三块：可复用的模型缓存、一条把姿态写进顶点缓冲的接口、以及渲染端的时钟。
 
-### 7.1 `w3dskin`：一个模型 = 网格 + 骨架 + 一条片段
+### 7.1 `w3dskin`：一个模型 = 网格 + 骨架 + N 条片段
 
 ```cpp
 ra3::W3dSkinnedModel model;
-ra3::build_skinned_model(mesh_blob, hier_blob, anim_blob, model);
+ra3::build_skinned_model(mesh_blob, hier_blob, clip_payloads, clip_names, model);
 
-std::vector<float> frame;                 // 8 floats per vertex, Y-up
-ra3::skin_frame(model, 24, frame);        // 任意顺序、任意帧
+std::vector<float> frame;                        // 8 floats per vertex, Y-up
+int idle = ra3::idle_clip(model);                // 挑一条循环片段
+ra3::skin_frame(model, idle, 24, frame);         // 任意片段、任意顺序、任意帧
 ```
 
 - `bind` 保存骨骼空间的原始顶点，所以任何一帧都能独立求值，不必顺序推进。
-- 通道在构建时一次性解码进 `tracks[bone]`，播放时只剩乘加。
+- 每条片段的通道在构建时一次性解码进 `clips[c].tracks[bone]`，播放时只剩乘加。
 - `baseline` 与 JNI 的静态路径同源（静止姿态的最低点），两边的 Y 轴合同一致。
 - `skin_into` 的输出布局与 `nativeModelPackMesh` 完全相同（`px py pz nx ny nz u v`），
   因此渲染端不需要区分「静止顶点」和「动画顶点」。
+- `W3dClip::is_build()` 只做名字匹配（含 `_BLD` 即建造段），策略留在上层。
 
-### 7.2 模型包 v4：把片段名也带上
+### 7.2 模型包 v5：每条目一张片段表
 
-RA3MPK02 → 03 加了动画 blob，04 再加一个片段名：
+RA3MPK02 → 03 加了动画 blob，04 补一个片段名，05 把这一栏扩成数组：
 
 ```
-magic "RA3MPK04"
+magic "RA3MPK05"
 u32 count
-per entry: u16 type_len, type[], u32 mesh, tex, hier, anim, u16 clip_len, clip[]
-then blobs back to back: mesh, tex, hier, anim
+per entry: u16 type_len, type[], u32 mesh, u32 tex, u32 hier, u16 clip_count,
+           then per clip: u32 anim_size, u16 name_len, name[]
+then blobs back to back: mesh, tex, hier, anim...
 ```
 
-片段名不是装饰：运行时靠它判断循环策略。建造动画（`*_BLD*`）只播一次并停在末帧，
-门、闸、待机（`*_OPN` / `*_IDLA`）循环。没有这一栏，机场会在落成后反复「重新建造」。
+注意 v5 的头是 **12 字节**（`u16 len + type + mesh + tex + hier`，没有 v4 那个 `anim` 槽），
+后面紧跟 `u16 clip_count`，再是片段表。按 v4 的 16 字节推进会把整张表读错位——
+这是 `anim_pack.py` 与 `ra3_jni.cpp` 都踩过的坑。
 
-包内条目从 36 个里认出 26 条片段。`tools/anim_pack.py` 可以在不重建整包的前提下，
-把一个旧包按网格内容回溯到 `static.bin` 的记录名，再按命名规则挂上片段。
+片段名不是装饰：运行时靠它判断循环策略与切换顺序。命名规则来自 `static.bin` 的记录后缀：
+
+| 后缀 | 含义 | 循环 |
+|---|---|---|
+| `_bld_bld` / `_bld` | 建造 | 播一次，切到 idle |
+| `_idla` | 待机 | 循环 |
+| `_opn` / `_door` | 门、闸 | 循环 |
+| `_gag` | 附加摆动 | 循环 |
+| `_upgrade` / `_atk` | 升级、攻击 | 播一次 |
+
+`tools/anim_pack.py` 能在不重建整包的前提下，把一个旧包按网格内容
+（`blake2b(mesh[:128])`）回溯到 `static.bin` 的记录名，再按上表挂上全部可用片段。
+36 个条目里 26 个认出了网格，合计 35 条片段。
 
 ### 7.3 JNI 与渲染端
 
@@ -243,19 +258,34 @@ then blobs back to back: mesh, tex, hier, anim
 |---|---|
 | `nativeModelPackHasAnim(pack, i)` | 只读表头，判断条目有没有片段 |
 | `nativeModelPackPrepare(pack)` | 解码全部带动画的条目，**在工作线程调用** |
-| `nativeModelPackAnim(pack, i)` | `{frames, fps, bones, loop}` |
-| `nativeModelPackSkin(pack, i, frame, dst)` | 把姿态直接写进 DirectByteBuffer |
+| `nativeModelPackClips(pack, i)` | 片段数 |
+| `nativeModelPackClipInfo(pack, i, c)` | `{frames, fps, loop}` |
+| `nativeModelPackSkin(pack, i, c, frame, dst)` | 把姿态直接写进 DirectByteBuffer |
 
-`ModelPass` 每帧用同一个墙钟算出 `frame = elapsed * fps`，只在帧号变化时调一次
-`nativeModelPackSkin`。写入的就是绘制要读的那块直接内存，所以**没有额外的上传步骤**：
-顶点属性指针照旧指向这个 `FloatBuffer`。
+包数据在 JNI 侧常驻（`PackData` + 偏移量寻址）。早期版本返回指向栈上
+`std::vector` 的指针，函数一返回就悬垂，只是恰好没炸；v5 一并修掉了。
 
-设备实测（机场，4 个模型摆在地图中心）：
+`ModelPass` 的播放状态机：
+
+1. 每个条目挑一条起始片段——优先 `_BLD`，没有就 `_IDLA`；
+2. 每帧用同一个墙钟算 `frame = elapsed * fps`，只在整数帧变化时调一次 `nativeModelPackSkin`；
+3. build 片段跑到末帧且不循环 → 自动切到 `idleClip()`（同样优先 `_IDLA`，退而求其次取第一个循环片段），并打一行日志；
+4. 写入的就是绘制要读的那块直接内存，**没有额外的上传步骤**，顶点属性指针照旧指向这个 `FloatBuffer`。
+
+设备实测（地图场景，26 个动画建筑同时播）：
 
 ```
-model pass loaded 36 meshes, 24 animated
-animated model 35 frames=45 fps=24 bones=28 once
+animated model 17 clips=2 start=JBPOWERPLANT_BLD frames=101
+model 17 JBPOWERPLANT_BLD done -> JBPOWERPLANT_IDLA
+animated model 35 clips=2 start=ABWARFACTORY_BLD frames=61
+model 35 ABWARFACTORY_BLD done -> ABWARFACTORY_GAG
+frame 16.7 ms (60 fps) animated=26 skin=153 us skinned=3150
 ```
+
+`skin=153 us` 是**一次** `nativeModelPackSkin` 的耗时，`skinned=3150` 是本轮累计
+被蒙皮的模型次数。60 fps 下 26 个模型全部保住满帧。
+
+机场建造段的画面差异（4 个模型摆在地图中心）：
 
 | 时刻 | 与首帧的差异 |
 |---|---|
@@ -267,12 +297,21 @@ animated model 35 frames=45 fps=24 bones=28 once
 左：建造动画早期，四座机库顶还是平铺的盖板；右：末帧，顶盖升起成拱。
 「只播一次」的策略生效：第二张之后再截图，画面不再变化。
 
+日本电厂切片的差异更细，可以用来看 build → idle 的接缝：
+
+| 阶段对 | 变化像素 |
+|---|---|
+| build → idle | 559 |
+| idle → idle（相隔 1.4 s） | 47 |
+
 ### 7.4 已知限制
 
-- 一个条目只挂一条片段。真正的游戏需要 idle/build/door 多片段加状态机，
-  届时片段表要扩成数组。
+- 状态机还是最简形态：只认「build 播完切 idle」。攻击、开门、升级这些
+  需要事件驱动的片段，目前只能作为起始片段被选中，没有触发源。
 - 蒙皮在 CPU 上做，每帧按模型复制整份顶点（机场 9,624 个顶点 ≈ 308 KB）。
-  场景里 24 个动画建筑同时跑时这笔开销可观，下一版应换成 GPU 骨骼矩阵蒙皮
+  场景里 26 个动画建筑同时跑时这笔开销可观，下一版应换成 GPU 骨骼矩阵蒙皮
   （GLES2 的顶点 uniform 上限是 128 个 vec4，机场 28 根骨正好卡在边界上）。
 - `bones=0` 的条目（`AlliedWarFactory`、`JapanTechStructure`）是刚性网格，
   没有骨架就没有动画，退回静止姿态。
+- 单个条目的片段表是「记录名 → 网格」反查得来的，若两条记录共用同一份网格，
+  片段的归属会取第一个命中的，可能出现门动画挂到主体上。

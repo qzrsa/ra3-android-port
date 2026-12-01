@@ -90,6 +90,20 @@ void skin_into(const W3dSkinnedModel& model, const std::vector<float>& world,
 
 }  // namespace
 
+int W3dSkinnedModel::clip_index(const std::string& name) const {
+    for (size_t i = 0; i < clips.size(); ++i) {
+        if (clips[i].name == name) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int W3dSkinnedModel::idle_clip() const {
+    for (size_t i = 0; i < clips.size(); ++i) {
+        if (!clips[i].is_build()) return static_cast<int>(i);
+    }
+    return -1;
+}
+
 float bind_baseline(const W3dSkinnedModel& model) {
     if (model.bind.empty()) return 0.0f;
     // Measure the rest pose, not the raw bind vertices: the parts only land in
@@ -112,7 +126,8 @@ float bind_baseline(const W3dSkinnedModel& model) {
 
 bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
                          const std::vector<uint8_t>& hier_payload,
-                         const std::vector<uint8_t>& anim_payload,
+                         const std::vector<std::vector<uint8_t>>& clip_payloads,
+                         const std::vector<std::string>& clip_names,
                          W3dSkinnedModel& out) {
     out = W3dSkinnedModel{};
     out.mesh = parse_w3d_mesh(mesh_payload);
@@ -121,21 +136,40 @@ bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
         return false;
     }
     if (!hier_payload.empty()) out.hierarchy = parse_w3d_hierarchy(hier_payload);
-    if (!anim_payload.empty()) out.animation = parse_animation(anim_payload);
-
     out.bind = out.mesh.vertices;
-
     const size_t bones = out.hierarchy.bones.size();
-    out.tracks.assign(bones, {});
-    for (const auto& channel : out.animation.channels) {
-        if (channel.pivot >= bones) continue;         // channel names a bone we do not have
-        if (!out.tracks[channel.pivot].empty()) continue;
-        out.tracks[channel.pivot] = decode_channel(channel);
+
+    for (size_t c = 0; c < clip_payloads.size(); ++c) {
+        if (clip_payloads[c].empty()) continue;
+        const W3dAnimation anim = parse_animation(clip_payloads[c]);
+        if (!anim.frames) continue;
+        W3dClip clip;
+        clip.name = c < clip_names.size() ? clip_names[c] : std::string();
+        clip.frames = anim.frames;
+        clip.fps = anim.fps;
+        clip.loop = !clip.is_build();
+        clip.tracks.assign(bones, {});
+        for (const auto& channel : anim.channels) {
+            if (channel.pivot >= bones) continue;  // channel names a bone we do not have
+            if (!clip.tracks[channel.pivot].empty()) continue;
+            clip.tracks[channel.pivot] = decode_channel(channel);
+        }
+        out.clips.push_back(std::move(clip));
     }
 
     out.baseline = bind_baseline(out);
     out.ok = true;
     return true;
+}
+
+bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
+                         const std::vector<uint8_t>& hier_payload,
+                         const std::vector<uint8_t>& anim_payload,
+                         W3dSkinnedModel& out) {
+    std::vector<std::vector<uint8_t>> payloads;
+    if (!anim_payload.empty()) payloads.push_back(anim_payload);
+    return build_skinned_model(mesh_payload, hier_payload, payloads,
+                               std::vector<std::string>(), out);
 }
 
 bool skin_rest(const W3dSkinnedModel& model, std::vector<float>& out) {
@@ -146,19 +180,21 @@ bool skin_rest(const W3dSkinnedModel& model, std::vector<float>& out) {
     return true;
 }
 
-bool skin_frame(const W3dSkinnedModel& model, uint32_t frame, std::vector<float>& out) {
+bool skin_frame(const W3dSkinnedModel& model, size_t clip, uint32_t frame,
+                std::vector<float>& out) {
     if (!model.ok) return false;
-    if (!model.animated()) return skin_rest(model, out);
+    if (clip >= model.clips.size()) return skin_rest(model, out);
 
+    const W3dClip& track = model.clips[clip];
     const size_t bones = model.hierarchy.bones.size();
     std::vector<std::array<float, 4>> delta(bones, std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f});
-    for (size_t b = 0; b < bones; ++b) {
-        const std::vector<float>& track = model.tracks[b];
-        if (track.size() < 8) continue;
+    for (size_t b = 0; b < bones && b < track.tracks.size(); ++b) {
+        const std::vector<float>& quats = track.tracks[b];
+        if (quats.size() < 8) continue;
         size_t index = frame;
-        const size_t frames = track.size() / 4;
+        const size_t frames = quats.size() / 4;
         if (index >= frames) index = frames - 1;
-        const float* q = &track[index * 4];
+        const float* q = &quats[index * 4];
         delta[b] = {q[0], q[1], q[2], q[3]};
     }
     if (!animated_world(model.hierarchy, delta, model.world)) return skin_rest(model, out);

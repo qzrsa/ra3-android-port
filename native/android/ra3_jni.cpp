@@ -545,13 +545,18 @@ namespace {
 // Blobs are addressed by offset, not by pointer: the file stays resident in
 // PackData so the offsets remain valid for the whole session, and every entry
 // can be decoded later without re-reading the pack.
+struct PackClip {
+    std::string name;
+    uint32_t off = 0;
+    uint32_t size = 0;
+};
+
 struct PackEntry {
     std::string type;
-    std::string clip;   // animation name, empty when the entry has no clip
     uint32_t mesh_off = 0, mesh_size = 0;
     uint32_t tex_off = 0, tex_size = 0;
     uint32_t hier_off = 0, hier_size = 0;
-    uint32_t anim_off = 0, anim_size = 0;
+    std::vector<PackClip> clips;
 };
 
 struct PackData {
@@ -567,8 +572,9 @@ const PackData* load_pack(const std::string& path) {
     PackData* pack = new PackData();
     pack->data = read_file(path);
     const std::vector<uint8_t>& d = pack->data;
-    const bool with_clip = d.size() >= 12 && std::memcmp(d.data(), "RA3MPK04", 8) == 0;
-    const bool newer = with_clip || (d.size() >= 12 && std::memcmp(d.data(), "RA3MPK03", 8) == 0);
+    const bool v5 = d.size() >= 12 && std::memcmp(d.data(), "RA3MPK05", 8) == 0;
+    const bool v4 = v5 || (d.size() >= 12 && std::memcmp(d.data(), "RA3MPK04", 8) == 0);
+    const bool newer = v4 || (d.size() >= 12 && std::memcmp(d.data(), "RA3MPK03", 8) == 0);
     const bool older = d.size() >= 12 && std::memcmp(d.data(), "RA3MPK02", 8) == 0;
     if (!newer && !older) {
         delete pack;
@@ -589,26 +595,61 @@ const PackData* load_pack(const std::string& path) {
         if (pos + name_len + field_bytes > d.size()) { good = false; break; }
         pack->entries[i].type.assign(reinterpret_cast<const char*>(d.data() + pos), name_len);
         pos += name_len;
-        std::memcpy(&pack->entries[i].mesh_size, d.data() + pos, 4);
-        std::memcpy(&pack->entries[i].tex_size, d.data() + pos + 4, 4);
-        std::memcpy(&pack->entries[i].hier_size, d.data() + pos + 8, 4);
-        if (newer) std::memcpy(&pack->entries[i].anim_size, d.data() + pos + 12, 4);
-        pos += field_bytes;
-        if (with_clip) {
+        PackEntry& entry = pack->entries[i];
+        uint32_t anim_size = 0;
+        std::memcpy(&entry.mesh_size, d.data() + pos, 4);
+        std::memcpy(&entry.tex_size, d.data() + pos + 4, 4);
+        std::memcpy(&entry.hier_size, d.data() + pos + 8, 4);
+        if (v5) {
+            // v5 has no single anim slot: the clip table follows the sizes.
+            pos += 12;
+            if (pos + 2 > d.size()) { good = false; break; }
+            uint16_t clip_count = 0;
+            std::memcpy(&clip_count, d.data() + pos, 2);
+            pos += 2;
+            for (uint16_t c = 0; c < clip_count && good; ++c) {
+                if (pos + 6 > d.size()) { good = false; break; }
+                PackClip clip;
+                uint16_t name_len = 0;
+                std::memcpy(&clip.size, d.data() + pos, 4);
+                std::memcpy(&name_len, d.data() + pos + 4, 2);
+                pos += 6;
+                if (pos + name_len > d.size()) { good = false; break; }
+                clip.name.assign(reinterpret_cast<const char*>(d.data() + pos), name_len);
+                pos += name_len;
+                entry.clips.push_back(std::move(clip));
+            }
+        } else if (v4) {
+            std::memcpy(&anim_size, d.data() + pos + 12, 4);
+            pos += field_bytes;
             if (pos + 2 > d.size()) { good = false; break; }
             uint16_t clip_len = 0;
             std::memcpy(&clip_len, d.data() + pos, 2);
             pos += 2;
             if (pos + clip_len > d.size()) { good = false; break; }
-            pack->entries[i].clip.assign(reinterpret_cast<const char*>(d.data() + pos),
-                                         clip_len);
+            PackClip clip;
+            clip.name.assign(reinterpret_cast<const char*>(d.data() + pos), clip_len);
+            clip.size = anim_size;
             pos += clip_len;
+            entry.clips.push_back(std::move(clip));
+        } else {
+            if (newer) {
+                std::memcpy(&anim_size, d.data() + pos + 12, 4);
+                pos += field_bytes;
+            } else {
+                pos += field_bytes;
+            }
+            if (anim_size > 0) {
+                PackClip clip;  // RA3MPK03 keeps the blob but not the name
+                clip.size = anim_size;
+                entry.clips.push_back(std::move(clip));
+            }
         }
     }
     for (uint32_t i = 0; i < count && good; ++i) {
         PackEntry& e = pack->entries[i];
-        const size_t need = static_cast<size_t>(e.mesh_size) + e.tex_size + e.hier_size +
-                            e.anim_size;
+        size_t need = static_cast<size_t>(e.mesh_size) + e.tex_size + e.hier_size;
+        for (const PackClip& c : e.clips) need += c.size;
         if (pos + need > d.size()) { good = false; break; }
         e.mesh_off = static_cast<uint32_t>(pos);
         pos += e.mesh_size;
@@ -616,8 +657,10 @@ const PackData* load_pack(const std::string& path) {
         pos += e.tex_size;
         e.hier_off = static_cast<uint32_t>(pos);
         pos += e.hier_size;
-        e.anim_off = static_cast<uint32_t>(pos);
-        pos += e.anim_size;
+        for (PackClip& c : e.clips) {
+            c.off = static_cast<uint32_t>(pos);
+            pos += c.size;
+        }
     }
     if (!good) {
         delete pack;
@@ -656,24 +699,34 @@ CachedModel* cached_model(const std::string& path, int index) {
     }
     const PackEntry& entry = pack->entries[index];
     CachedModel* slot = new CachedModel();
+    std::vector<std::vector<uint8_t>> clip_payloads;
+    std::vector<std::string> clip_names;
+    for (const PackClip& c : entry.clips) {
+        clip_payloads.push_back(blob(*pack, c.off, c.size));
+        clip_names.push_back(c.name);
+    }
     if (!ra3::build_skinned_model(blob(*pack, entry.mesh_off, entry.mesh_size),
                                   blob(*pack, entry.hier_off, entry.hier_size),
-                                  blob(*pack, entry.anim_off, entry.anim_size),
-                                  slot->model)) {
+                                  clip_payloads, clip_names, slot->model)) {
         __android_log_print(ANDROID_LOG_WARN, "ra3port", "skin model %d failed: %s", index,
                             slot->model.error.c_str());
         delete slot;
         g_models[key] = nullptr;
         return nullptr;
     }
+    std::string clip_list;
+    for (const auto& c : slot->model.clips) {
+        if (!clip_list.empty()) clip_list += ',';
+        clip_list += c.name;
+        clip_list += '(';
+        clip_list += std::to_string(c.frames);
+        clip_list += ')';
+    }
     __android_log_print(ANDROID_LOG_INFO, "ra3port",
-                        "skin model %d %s verts=%d bones=%d frames=%d fps=%.0f",
+                        "skin model %d %s verts=%d bones=%d clips=[%s]",
                         index, entry.type.c_str(),
                         static_cast<int>(slot->model.vertex_count()),
-                        static_cast<int>(slot->model.bone_count()),
-                        static_cast<int>(slot->model.frames()), slot->model.fps());
-    __android_log_print(ANDROID_LOG_INFO, "ra3port", "skin model %d clip=%s", index,
-                        entry.clip.empty() ? "(none)" : entry.clip.c_str());
+                        static_cast<int>(slot->model.bone_count()), clip_list.c_str());
     g_models[key] = slot;
     return slot;
 }
@@ -701,7 +754,7 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackHasAnim(JNIEnv* env, jclass, 
     if (pack == nullptr || index < 0 || static_cast<size_t>(index) >= pack->entries.size()) {
         return JNI_FALSE;
     }
-    return pack->entries[index].anim_size > 0 ? JNI_TRUE : JNI_FALSE;
+    return pack->entries[index].clips.empty() ? JNI_FALSE : JNI_TRUE;
 }
 
 /**
@@ -715,7 +768,7 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackPrepare(JNIEnv* env, jclass, 
     if (pack == nullptr) return 0;
     int prepared = 0;
     for (size_t i = 0; i < pack->entries.size(); ++i) {
-        if (pack->entries[i].anim_size == 0) continue;
+        if (pack->entries[i].clips.empty()) continue;
         if (cached_model(p, static_cast<int>(i)) != nullptr) ++prepared;
     }
     return prepared;
@@ -804,43 +857,55 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackMesh(JNIEnv* env, jclass, jst
     return result;
 }
 
-extern "C" JNIEXPORT jintArray JNICALL
-Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackAnim(JNIEnv* env, jclass, jstring path,
-                                                        jint index) {
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackClips(JNIEnv* env, jclass, jstring path,
+                                                         jint index) {
     CachedModel* cached = cached_model(to_string(env, path), index);
-    if (cached == nullptr || !cached->model.animated()) return nullptr;
-    // Construction animations play once and hold the finished state; doors,
-    // gates and idle rigs repeat.
-    const PackData* pack = load_pack(to_string(env, path));
-    bool loop = true;
-    if (pack != nullptr && static_cast<size_t>(index) < pack->entries.size()) {
-        const std::string& clip = pack->entries[index].clip;
-        loop = clip.find("_BLD") == std::string::npos && clip.find("_BUILD") == std::string::npos;
+    if (cached == nullptr || cached->model.clips.empty()) return nullptr;
+    jclass string_class = env->FindClass("java/lang/String");
+    jobjectArray result = env->NewObjectArray(
+            static_cast<jsize>(cached->model.clips.size()), string_class, nullptr);
+    for (size_t i = 0; i < cached->model.clips.size(); ++i) {
+        env->SetObjectArrayElement(result, static_cast<jsize>(i),
+                                   from_string(env, cached->model.clips[i].name));
     }
-    jint info[4] = {static_cast<jint>(cached->model.frames()),
-                    static_cast<jint>(cached->model.fps() + 0.5f),
-                    static_cast<jint>(cached->model.bone_count()),
-                    loop ? 1 : 0};
-    jintArray result = env->NewIntArray(4);
-    env->SetIntArrayRegion(result, 0, 4, info);
+    return result;
+}
+
+/** {frames, fps, loop} for one clip, or null when the index is out of range. */
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackClipInfo(JNIEnv* env, jclass, jstring path,
+                                                            jint index, jint clip) {
+    CachedModel* cached = cached_model(to_string(env, path), index);
+    if (cached == nullptr || clip < 0 || static_cast<size_t>(clip) >= cached->model.clips.size()) {
+        return nullptr;
+    }
+    const ra3::W3dClip& c = cached->model.clips[clip];
+    jint info[3] = {static_cast<jint>(c.frames), static_cast<jint>(c.fps + 0.5f),
+                    c.loop ? 1 : 0};
+    jintArray result = env->NewIntArray(3);
+    env->SetIntArrayRegion(result, 0, 3, info);
     return result;
 }
 
 /**
  * Poses one frame straight into a direct buffer: 8 floats per vertex, Y-up.
  *
- * `frame` below zero asks for the bind pose. The buffer must be at least
- * `vertex_count * 8 * 4` bytes, i.e. the size nativeModelPackMesh() returned
- * for the same entry.
+ * `clip` below zero, or `frame` below zero, asks for the bind pose. The buffer
+ * must be at least `vertex_count * 8 * 4` bytes, i.e. the size
+ * nativeModelPackMesh() returned for the same entry.
  */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackSkin(JNIEnv* env, jclass, jstring path,
-                                                        jint index, jint frame, jobject dst) {
+                                                        jint index, jint clip, jint frame,
+                                                        jobject dst) {
     CachedModel* cached = cached_model(to_string(env, path), index);
     if (cached == nullptr) return -1;
-    const bool posed = frame >= 0 ? ra3::skin_frame(cached->model, static_cast<uint32_t>(frame),
-                                                    cached->scratch)
-                                  : ra3::skin_rest(cached->model, cached->scratch);
+    const bool posed =
+            clip >= 0 && frame >= 0
+                    ? ra3::skin_frame(cached->model, static_cast<size_t>(clip),
+                                      static_cast<uint32_t>(frame), cached->scratch)
+                    : ra3::skin_rest(cached->model, cached->scratch);
     if (!posed) return -1;
     void* raw = env->GetDirectBufferAddress(dst);
     const jlong capacity = env->GetDirectBufferCapacity(dst);

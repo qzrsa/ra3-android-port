@@ -134,6 +134,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     // Object types that resolve to a W3DMesh record are drawn from the packed
     // geometry instead of the heuristic box; everything else stays a box.
     private final ModelPass modelPass = new ModelPass();
+    // Rolling frame cost, logged every couple of seconds: skinning is the only
+    // per-frame work that scales with how many buildings are animated.
+    private long lastFrameNanos;
+    private long frameNanos;
+    private int frameCount;
     private volatile String packPath;
     private volatile String[] packNames = new String[0];
     private volatile float[][] packVerts;
@@ -1120,6 +1125,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onDrawFrame(GL10 gl) {
+        final long frameStart = System.nanoTime();
+        if (lastFrameNanos != 0) {
+            frameNanos += frameStart - lastFrameNanos;
+            ++frameCount;
+        }
+        lastFrameNanos = frameStart;
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
         if (program == 0) return;
         if (meshPending) buildMesh();
@@ -1179,6 +1190,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // The model pass owns its own program and attribute state.
             GLES20.glUseProgram(program);
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
+        }
+        if (frameCount >= 120) {
+            Log.i("ra3port", String.format(Locale.US,
+                    "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d",
+                    frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
+                    modelPass.animatedCount(), modelPass.skinMicros(),
+                    modelPass.animationFrames()));
+            frameNanos = 0;
+            frameCount = 0;
         }
 
         // --- water ---------------------------------------------------------

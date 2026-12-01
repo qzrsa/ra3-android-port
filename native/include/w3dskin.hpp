@@ -12,15 +12,37 @@
 namespace ra3 {
 
 /**
- * A mesh, its skeleton and one animation, prepared for per-frame playback.
+ * One animation clip: a name plus the decoded quaternions for every bone it
+ * drives.
  *
- * The three records are parsed once; every animated quaternion channel is
- * decoded once into `tracks[bone]` (frames * 4 floats). Posing a frame is then
- * pure arithmetic: compose the bone worlds, skin the bind vertices, convert to
- * the Y-up scene layout the renderer uses.
+ * `tracks[bone]` holds `frames * 4` floats, empty when the clip leaves that
+ * bone at its rest rotation. `loop` is the runtime's hint: construction
+ * animations play once and hold, doors and idles repeat.
+ */
+struct W3dClip {
+    std::string name;
+    uint32_t frames = 0;
+    float fps = 24.0f;
+    bool loop = true;
+    std::vector<std::vector<float>> tracks;  // per bone
+
+    /** True when the clip name says this is a build-up animation. */
+    bool is_build() const {
+        return name.find("_BLD") != std::string::npos ||
+               name.find("_BUILD") != std::string::npos;
+    }
+};
+
+/**
+ * A mesh, its skeleton and every clip that can drive it.
+ *
+ * The three records are parsed once; each clip's quaternion channels are
+ * decoded once into `tracks[bone]`. Posing a frame is then pure arithmetic:
+ * compose the bone worlds, skin the bind vertices, convert to the Y-up scene
+ * layout the renderer uses.
  *
  * `mesh.vertices` is never modified - `bind` holds the untouched bone-space
- * positions, so any frame can be produced in any order.
+ * positions, so any frame of any clip can be produced in any order.
  */
 struct W3dSkinnedModel {
     bool ok = false;
@@ -28,13 +50,10 @@ struct W3dSkinnedModel {
 
     W3dMesh mesh;
     W3dHierarchy hierarchy;
-    W3dAnimation animation;
+    std::vector<W3dClip> clips;
 
     /** Bone-space vertex positions, taken before any skinning. */
     std::vector<W3dVertex> bind;
-
-    /** Decoded quaternions per bone: frames * 4 floats, empty when not animated. */
-    std::vector<std::vector<float>> tracks;
 
     /** Vertical offset applied so the model rests on the scene floor. */
     float baseline = 0.0f;
@@ -42,31 +61,43 @@ struct W3dSkinnedModel {
     /** Scratch space reused by skin_frame, keeps pose calls allocation free. */
     mutable std::vector<float> world;
 
-    bool animated() const { return animation.frames > 1 && !tracks.empty(); }
-    uint32_t frames() const { return animation.frames ? animation.frames : 1; }
-    float fps() const { return animation.fps > 0.0f ? animation.fps : 24.0f; }
+    bool animated() const { return !clips.empty(); }
     size_t bone_count() const { return hierarchy.bones.size(); }
     size_t vertex_count() const { return bind.size(); }
+
+    /** Index of the first clip with that name, -1 when absent. */
+    int clip_index(const std::string& name) const;
+    /** First clip that is not a build-up animation, -1 when there is none. */
+    int idle_clip() const;
 };
 
 /**
- * Parses the three payloads and prepares the bind pose plus decoded tracks.
+ * Parses the payloads and prepares the bind pose plus decoded tracks.
  *
- * `hier_payload` and `anim_payload` may be empty: a rigid mesh still loads, it
- * simply never animates. A mesh without skin data keeps its vertices as-is.
+ * `hier_payload` may be empty: a rigid mesh still loads, it simply never
+ * animates. `clip_payloads` carries the raw `W3DAnimation` payloads; their
+ * names are supplied separately because the pack stores them in its table.
  */
+bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
+                         const std::vector<uint8_t>& hier_payload,
+                         const std::vector<std::vector<uint8_t>>& clip_payloads,
+                         const std::vector<std::string>& clip_names,
+                         W3dSkinnedModel& out);
+
+/** Convenience wrapper for the single-clip case (old model packs). */
 bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
                          const std::vector<uint8_t>& hier_payload,
                          const std::vector<uint8_t>& anim_payload,
                          W3dSkinnedModel& out);
 
-/** Applies `frame` (clamped to the track length) and writes 8 floats per vertex. */
-bool skin_frame(const W3dSkinnedModel& model, uint32_t frame, std::vector<float>& out);
+/** Applies `frame` of `clip` (clamped) and writes 8 floats per vertex. */
+bool skin_frame(const W3dSkinnedModel& model, size_t clip, uint32_t frame,
+                std::vector<float>& out);
 
 /** Writes the untouched bind pose in the same layout, for reference frames. */
 bool skin_rest(const W3dSkinnedModel& model, std::vector<float>& out);
 
-/** Lowest Z of the bind pose, measured after the rest pose is composed. */
+/** Lowest Y of the bind pose, measured after the rest pose is composed. */
 float bind_baseline(const W3dSkinnedModel& model);
 
 }  // namespace ra3

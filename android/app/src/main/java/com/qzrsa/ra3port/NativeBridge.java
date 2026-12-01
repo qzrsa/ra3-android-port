@@ -94,20 +94,29 @@ public final class NativeBridge {
     public static native int nativeModelPackPrepare(String packPath);
 
     /**
-     * Animation summary for one model pack entry: {frames, fps, bones}.
+     * Clip names carried by one model pack entry, in pack order.
      *
-     * Null when the entry carries no clip (RA3MPK02 packs never do). The frame
-     * count is what nativeModelPackSkin() expects as its upper bound.
+     * Null when the entry has no clip (RA3MPK02 packs never do). The index into
+     * this array is what nativeModelPackClipInfo() and nativeModelPackSkin()
+     * expect.
      */
-    public static native int[] nativeModelPackAnim(String packPath, int index);
+    public static native String[] nativeModelPackClips(String packPath, int index);
 
     /**
-     * Poses one frame of a model pack entry straight into a direct buffer.
+     * One clip's shape: {frames, fps, loop}.
+     *
+     * `loop` is 0 for construction animations, which play once and then hand
+     * over to whatever the entry lists next.
+     */
+    public static native int[] nativeModelPackClipInfo(String packPath, int index, int clip);
+
+    /**
+     * Poses one frame of one clip straight into a direct buffer.
      *
      * The buffer must hold exactly the vertex array nativeModelPackMesh()
-     * returned for the same entry (8 floats per vertex, Y-up). `frame` below
-     * zero restores the bind pose. Returns the vertex count, or -1 on failure.
+     * returned for the same entry (8 floats per vertex, Y-up). A negative clip
+     * or frame restores the bind pose. Returns the vertex count, or -1.
      */
-    public static native int nativeModelPackSkin(String packPath, int index, int frame,
+    public static native int nativeModelPackSkin(String packPath, int index, int clip, int frame,
                                                  java.nio.ByteBuffer dst);
 }

@@ -1036,3 +1036,60 @@ animated model 35 frames=45 fps=24 bones=28 once
 **下一步**：CPU 蒙皮每帧复制整份顶点，24 个动画建筑同时跑时开销可观。要么上
 GPU 骨骼矩阵蒙皮（28 骨正好卡 GLES2 的 128 vec4 上限），要么只重算屏幕内的实例。
 再往后才是多片段 + 状态机。
+
+## V16b —— 一条模型多条片段：电厂建完自己转待机（2026-12-01）
+
+**状态**：多片段 + 最简状态机上线，26 个动画建筑在地图场景里 60 fps 跑满。
+
+**包格式到 v5。** v4 每条目只有一个片段名，意味着一个模型只能挑一条动画；
+但 `static.bin` 里同一座建筑既有 `_BLD` 又有 `_IDLA`、`_OPN`、`_GAG`。v5 把这一栏
+扩成表：
+
+```
+per entry: u16 type_len, type[], u32 mesh, u32 tex, u32 hier, u16 clip_count,
+           per clip: u32 anim_size, u16 name_len, name[]
+```
+
+踩了一个位移坑：v5 的头是 12 字节（没有 v4 的 `anim` 槽），后面紧跟 `u16 clip_count`。
+`anim_pack.py` 和 `ra3_jni.cpp` 一开始都按旧的 16 字节推进，结果整张片段表读错位
+（画廊 `placed 0/4`）。改成按 v5/v4/v3 分支推进后立刻正常（`4/4`）。
+
+**`w3dskin` 改成数组。** `W3dSkinnedModel::clips` 取代单个 `W3dClip`，
+`skin_frame(model, clip, frame, out)` 多一个片段下标；`is_build()` 只做 `_BLD` 名字匹配，
+策略留给上层。`build_skinned_model()` 接收 `clip_payloads` + `clip_names` 两个平行数组。
+
+**JNI 表扩成四个。** `nativeModelPackClips(pack,i)` 数片段，
+`nativeModelPackClipInfo(pack,i,c)` 返回 `{frames, fps, loop}`，
+`nativeModelPackSkin(pack,i,c,frame,dst)` 多了片段参数。
+
+**渲染端状态机。** `ModelPass` 碰到 `_BLD` 就只播一次，末帧后自动切到 `idleClip()`
+（优先 `_IDLA`，退而求其次取第一个循环片段）并打一行日志。实测：
+
+```
+animated model 17 clips=2 start=JBPOWERPLANT_BLD frames=101
+model 17 JBPOWERPLANT_BLD done -> JBPOWERPLANT_IDLA
+animated model 35 clips=2 start=ABWARFACTORY_BLD frames=61
+model 35 ABWARFACTORY_BLD done -> ABWARFACTORY_GAG
+```
+
+日本电厂没有 `_IDLA` 之外的循环段，工厂则落到 `_GAG`——都是数据决定，代码不写死。
+
+**性能。** 地图场景 26 个模型同时蒙皮：
+
+```
+frame 16.7 ms (60 fps) animated=26 skin=153 us skinned=3150
+```
+
+`skin=153 us` 是单次 `nativeModelPackSkin`，`skinned` 是累计次数。满帧。
+
+**画面差异**（日本电厂，采样像素）：
+
+| 阶段对 | 变化 |
+|---|---|
+| build → idle | 559 |
+| idle → idle（相隔 1.4 s） | 47 |
+
+待机段幅度小但确实在动，说明切段之后没有停死。
+
+**下一步**：CPU 蒙皮仍是每帧整份顶点拷贝，要么上 GPU 骨骼矩阵，
+要么只重算屏幕内的实例；状态机还缺事件驱动（开门、攻击），需要挂点系统配合。

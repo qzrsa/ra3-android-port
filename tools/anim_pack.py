@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Upgrade a RA3MPK02 model pack to RA3MPK03 by attaching animation clips.
+"""Attach animation clips to a RA3 model pack.
 
-The pack builder in `native_probe modelpack` already assigns clips, but the
-packs shipped so far were built before the animation channel was decoded. This
-script retrofits an existing pack instead of rebuilding it:
+The pack builder in `native_probe modelpack` does the same job, but the packs
+shipped so far were built before the animation channel was decoded. This script
+retrofits an existing pack instead of rebuilding it:
 
   1. parse `data\\static.manifest` for every record's name, offset and size
   2. index the `W3DMesh` records by content so each pack entry can be traced
      back to the stem it was cut from
-  3. pick the clip with the engine's naming convention
-     (`abairfield_bld_skn` -> `ABAIRFIELD_BLD_BLD`,
-      `abairfield_door_skn` -> `ABAIRFIELD_DOOR_OPN`)
-  4. write RA3MPK03: the same entries plus one animation blob each
+  3. attach every clip the engine names after that stem, following its
+     conventions: a `_bld_skn` body is built by `<stem>_bld_bld`, its door by
+     `<stem>_opn`, its idle loop by `<stem>_idla`
+  4. write RA3MPK05: the same entries, each with a small clip table
 
 Usage:
   python tools/anim_pack.py --static-bin static.bin.raw \\
@@ -26,14 +26,18 @@ import struct
 import sys
 
 TAG_MESH = 0xC2B1A262
-TAG_HIER = 0x61D7EA40
 TAG_ANIM = 0x2448AE30
 
-# Candidate clips for a mesh stem, most specific first. Meshes are named for the
-# skeleton they use, clips for the action: a "_bld_skn" body is built by
-# "<stem>_bld_bld", a door by "<stem>_opn", an idle rig by "<stem>_idla".
-CLIP_SUFFIXES = ("_bld_bld", "_bld", "_opn", "_idla", "_gag", "_door", "_upgrade",
-                 "_atk", "", "_walk", "_idle")
+# Clips worth attaching, in the order the runtime should consider them: the
+# construction animation plays once, the idle loop takes over afterwards, and
+# doors are driven on demand. Every entry lists the suffix and a role label.
+CLIP_ROLES = (
+    ("_bld_bld", "build"),
+    ("_bld", "build"),
+    ("_idla", "idle"),
+    ("_opn", "door"),
+    ("_gag", "gag"),
+)
 
 
 def read_records(manifest_path: str):
@@ -81,36 +85,62 @@ def read_records(manifest_path: str):
     return out
 
 
+class PackEntry:
+    __slots__ = ("kind", "mesh", "tex", "hier", "clips")
+
+    def __init__(self, kind, mesh, tex, hier, clips):
+        self.kind = kind
+        self.mesh = mesh
+        self.tex = tex
+        self.hier = hier
+        self.clips = clips          # [(name, blob)]
+
+
 def read_pack(path: str):
-    """Parse a model pack into (magic, [(type, mesh, tex, hier, anim)])."""
+    """Parse a model pack. Handles every format the runtime still accepts."""
     data = open(path, "rb").read()
     magic = data[:8].decode("latin1")
-    if magic not in ("RA3MPK02", "RA3MPK03", "RA3MPK04"):
+    if magic not in ("RA3MPK02", "RA3MPK03", "RA3MPK04", "RA3MPK05"):
         raise SystemExit(f"{path}: unknown pack magic {magic!r}")
-    has_anim = magic in ("RA3MPK03", "RA3MPK04")
-    has_clip = magic == "RA3MPK04"
-    field_bytes = 16 if has_anim else 12
+    v3 = magic in ("RA3MPK03", "RA3MPK04", "RA3MPK05")
+    v4 = magic in ("RA3MPK04", "RA3MPK05")
+    v5 = magic == "RA3MPK05"
+    field_bytes = 16 if v3 else 12
     count = struct.unpack_from("<I", data, 8)[0]
     pos = 12
-    entries = []
+    heads = []
     for _ in range(count):
         name_len = struct.unpack_from("<H", data, pos)[0]
         pos += 2
         kind = data[pos:pos + name_len].decode("latin1")
         pos += name_len
         mesh_size, tex_size, hier_size = struct.unpack_from("<III", data, pos)
-        anim_size = struct.unpack_from("<I", data, pos + 12)[0] if has_anim else 0
-        pos += field_bytes
+        anim_size = 0
         clip = ""
-        if has_clip:
-            clip_len = struct.unpack_from("<H", data, pos)[0]
+        clip_specs = []
+        if v5:
+            pos += 12
+            clip_count = struct.unpack_from("<H", data, pos)[0]
             pos += 2
-            clip = data[pos:pos + clip_len].decode("latin1")
-            pos += clip_len
-        entries.append([kind, mesh_size, tex_size, hier_size, anim_size, clip])
-    blobs = []
-    for entry in entries:
-        mesh_size, tex_size, hier_size, anim_size = entry[1:5]
+            for _ in range(clip_count):
+                csize, clen = struct.unpack_from("<IH", data, pos)
+                pos += 6
+                clip_specs.append((data[pos:pos + clen].decode("latin1"), csize))
+                pos += clen
+        elif v3:
+            anim_size = struct.unpack_from("<I", data, pos + 12)[0]
+            pos += field_bytes
+            if v4:
+                clip_len = struct.unpack_from("<H", data, pos)[0]
+                pos += 2
+                clip = data[pos:pos + clip_len].decode("latin1")
+                pos += clip_len
+        else:
+            pos += field_bytes
+        heads.append((kind, mesh_size, tex_size, hier_size, anim_size, clip, clip_specs))
+
+    entries = []
+    for kind, mesh_size, tex_size, hier_size, anim_size, clip, clip_specs in heads:
         at = pos
         mesh = data[at:at + mesh_size]
         at += mesh_size
@@ -118,28 +148,38 @@ def read_pack(path: str):
         at += tex_size
         hier = data[at:at + hier_size]
         at += hier_size
-        anim = data[at:at + anim_size]
-        at += anim_size
+        clips = []
+        if v5:
+            for name, csize in clip_specs:
+                clips.append((name, data[at:at + csize]))
+                at += csize
+        elif anim_size:
+            clips.append((clip, data[at:at + anim_size]))
+            at += anim_size
         pos = at
-        blobs.append((mesh, tex, hier, anim))
-    return magic, entries, blobs
+        entries.append(PackEntry(kind, mesh, tex, hier, clips))
+    return magic, entries
 
 
-def note(msg: str) -> None:
-    print(msg, flush=True)
+def strip_skin(stem: str) -> str:
+    base = stem
+    for tail in ("_bld_skn", "_skn", "_bld"):
+        if base.endswith(tail) and len(base) > len(tail):
+            return base[: -len(tail)]
+    return base
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--static-bin", required=True, help="decompressed data\\static.bin")
     ap.add_argument("--manifest", required=True, help="decompressed data\\static.manifest")
-    ap.add_argument("--pack", required=True, help="RA3MPK02 pack to upgrade")
-    ap.add_argument("--out", required=True, help="RA3MPK03 pack to write")
+    ap.add_argument("--pack", required=True, help="model pack to upgrade")
+    ap.add_argument("--out", required=True, help="RA3MPK05 pack to write")
     args = ap.parse_args()
 
-    note("reading manifest ...")
+    print("reading manifest ...", flush=True)
     records = read_records(args.manifest)
-    note(f"  {len(records)} records")
+    print(f"  {len(records)} records", flush=True)
 
     bin_data = open(args.static_bin, "rb").read()
 
@@ -149,71 +189,73 @@ def main() -> int:
     anim_by_name = {}
     for type_hash, name, offset, size in records:
         if type_hash == TAG_MESH and name.startswith("W3DMesh:"):
-            body = name[8:]
-            stem = body.split(".", 1)[0].lower()
+            stem = name[8:].split(".", 1)[0].lower()
             digest = hashlib.blake2b(bin_data[offset:offset + 128], digest_size=16).digest()
             mesh_by_digest[(size, digest)] = stem
         elif type_hash == TAG_ANIM and name.startswith("W3DAnimation:"):
             anim_by_name[name[13:].lower()] = (offset, size, name[13:])
-    note(f"  {len(mesh_by_digest)} meshes indexed, {len(anim_by_name)} clips named")
+    print(f"  {len(mesh_by_digest)} meshes indexed, {len(anim_by_name)} clips named", flush=True)
 
-    note("reading pack ...")
-    magic, entries, blobs = read_pack(args.pack)
-    note(f"  {magic} with {len(entries)} entries")
+    print("reading pack ...", flush=True)
+    magic, entries = read_pack(args.pack)
+    print(f"  {magic} with {len(entries)} entries", flush=True)
 
-    out_entries = []
-    out_blobs = []
+    out = []
     attached = 0
     missing = []
-    for (kind, *_), (mesh, tex, hier, _old_anim) in zip(entries, blobs):
-        clip_name = ""
-        digest = hashlib.blake2b(mesh[:128], digest_size=16).digest()
-        stem = mesh_by_digest.get((len(mesh), digest))
-        anim = b""
+    for entry in entries:
+        digest = hashlib.blake2b(entry.mesh[:128], digest_size=16).digest()
+        stem = mesh_by_digest.get((len(entry.mesh), digest))
+        clips = []
         if stem is None:
-            missing.append(f"{kind} (mesh {len(mesh)}b not in static.bin)")
+            missing.append(f"{entry.kind} (mesh {len(entry.mesh)}b not in static.bin)")
         else:
-            base = stem
-            for tail in ("_bld_skn", "_skn", "_bld"):
-                if base.endswith(tail) and len(base) > len(tail):
-                    base = base[: -len(tail)]
-                    break
-            for suffix in CLIP_SUFFIXES:
+            base = strip_skin(stem)
+            seen = set()
+            for suffix, _role in CLIP_ROLES:
                 hit = anim_by_name.get(base + suffix)
-                if hit:
-                    offset, size, clip_name = hit
-                    anim = bin_data[offset:offset + size]
-                    attached += 1
-                    break
-            if not anim:
-                missing.append(f"{kind} <- {stem} (no clip)")
-        out_entries.append((kind, len(mesh), len(tex), len(hier), len(anim), clip_name))
-        out_blobs.append((mesh, tex, hier, anim))
+                if not hit:
+                    continue
+                offset, size, clip_name = hit
+                if clip_name in seen:
+                    continue
+                seen.add(clip_name)
+                clips.append((clip_name, bin_data[offset:offset + size]))
+            if clips:
+                attached += 1
+            else:
+                missing.append(f"{entry.kind} <- {stem} (no clip)")
+        out.append(PackEntry(entry.kind, entry.mesh, entry.tex, entry.hier, clips))
 
     with open(args.out, "wb") as fh:
-        # RA3MPK04 keeps the clip name next to the blobs: the runtime needs it to
-        # tell a one-shot construction animation from a looping door.
-        fh.write(b"RA3MPK04")
-        fh.write(struct.pack("<I", len(out_entries)))
-        for kind, mesh_size, tex_size, hier_size, anim_size, clip in out_entries:
-            encoded = kind.encode("latin1")
-            fh.write(struct.pack("<H", len(encoded)))
-            fh.write(encoded)
-            fh.write(struct.pack("<IIII", mesh_size, tex_size, hier_size, anim_size))
-            clip_bytes = clip.encode("latin1")
-            fh.write(struct.pack("<H", len(clip_bytes)))
-            fh.write(clip_bytes)
-        for mesh, tex, hier, anim in out_blobs:
-            fh.write(mesh)
-            fh.write(tex)
-            fh.write(hier)
-            fh.write(anim)
+        # RA3MPK05 carries a clip table per entry: the runtime needs both the
+        # blobs and their names to tell a one-shot build from a looping idle.
+        fh.write(b"RA3MPK05")
+        fh.write(struct.pack("<I", len(out)))
+        for entry in out:
+            kind = entry.kind.encode("latin1")
+            fh.write(struct.pack("<H", len(kind)))
+            fh.write(kind)
+            fh.write(struct.pack("<III", len(entry.mesh), len(entry.tex), len(entry.hier)))
+            fh.write(struct.pack("<H", len(entry.clips)))
+            for name, blob in entry.clips:
+                encoded = name.encode("latin1")
+                fh.write(struct.pack("<IH", len(blob), len(encoded)))
+                fh.write(encoded)
+        for entry in out:
+            fh.write(entry.mesh)
+            fh.write(entry.tex)
+            fh.write(entry.hier)
+            for _, blob in entry.clips:
+                fh.write(blob)
 
-    note(f"wrote {args.out}: {len(out_entries)} entries, {attached} with a clip")
-    for line in missing[:12]:
-        note(f"  no clip: {line}")
-    if len(missing) > 12:
-        note(f"  ... and {len(missing) - 12} more")
+    clips_total = sum(len(e.clips) for e in out)
+    print(f"wrote {args.out}: {len(out)} entries, {attached} animated, "
+          f"{clips_total} clips", flush=True)
+    for line in missing[:10]:
+        print(f"  no clip: {line}", flush=True)
+    if len(missing) > 10:
+        print(f"  ... and {len(missing) - 10} more", flush=True)
     return 0
 
 

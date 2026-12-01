@@ -1350,10 +1350,11 @@ int main(int argc, char** argv) {
 
             FILE* out = std::fopen(argv[7], "wb");
             if (!out) throw std::runtime_error("cannot write pack");
-            // RA3MPK04 adds one blob per entry (the clip that drives the mesh's
-            // skeleton) plus the clip's name, which tells the runtime whether to
-            // loop it or play it once. Readers still accept 02 and 03.
-            std::fwrite("RA3MPK04", 1, 8, out);
+            // RA3MPK05 gives every entry a clip table: the blob that drives the
+            // mesh's skeleton plus its name, which tells the runtime whether to
+            // loop it or play it once and hand over to the next clip. Readers
+            // still accept 02, 03 and 04.
+            std::fwrite("RA3MPK05", 1, 8, out);
             const uint32_t count = static_cast<uint32_t>(pack.size());
             std::fwrite(&count, 4, 1, out);
             for (const auto& e : pack) {
@@ -1367,12 +1368,16 @@ int main(int argc, char** argv) {
                 std::fwrite(&mesh_size, 4, 1, out);
                 std::fwrite(&tex_size, 4, 1, out);
                 std::fwrite(&hier_size, 4, 1, out);
-                std::fwrite(&anim_size, 4, 1, out);
                 const std::string clip =
                         e.has_anim ? e.anim_name.substr(13) : std::string();  // drop "W3DAnimation:"
-                const uint16_t clip_len = static_cast<uint16_t>(clip.size());
-                std::fwrite(&clip_len, 2, 1, out);
-                if (clip_len) std::fwrite(clip.data(), 1, clip_len, out);
+                const uint16_t clip_count = e.has_anim ? 1 : 0;
+                std::fwrite(&clip_count, 2, 1, out);
+                if (clip_count) {
+                    const uint16_t clip_len = static_cast<uint16_t>(clip.size());
+                    std::fwrite(&anim_size, 4, 1, out);
+                    std::fwrite(&clip_len, 2, 1, out);
+                    if (clip_len) std::fwrite(clip.data(), 1, clip_len, out);
+                }
             }
             uint64_t total = 0;
             size_t skinned = 0;
