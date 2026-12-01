@@ -284,7 +284,11 @@ bool animated_world_ex(const W3dHierarchy& hierarchy,
             const bool has_delta = i < delta.size() &&
                 (delta[i][0] != 0.0f || delta[i][1] != 0.0f || delta[i][2] != 0.0f ||
                  delta[i][3] != 1.0f);
-            if (has_delta && mode != TranslationMode::ParentSpace) {
+            // ParentSpace and OpenSage apply R(delta) as a separate matrix
+            // later in the chain; folding it into the rest quat here would
+            // apply the animation rotation twice.
+            if (has_delta && mode != TranslationMode::ParentSpace &&
+                mode != TranslationMode::OpenSage) {
                 float composed[4];
                 quat_multiply(quat, delta[i].data(), composed);
                 std::memcpy(quat, composed, sizeof(quat));
@@ -323,6 +327,29 @@ bool animated_world_ex(const W3dHierarchy& hierarchy,
                 parent[7] += offset[i][1];
                 parent[11] += offset[i][2];
                 std::memcpy(local, parent, sizeof(local));
+            }
+            if (mode == TranslationMode::OpenSage && (has_offset || has_delta)) {
+                // OpenSAGE: bone_instance = animated_offset * bind, where in
+                // row-vector convention animated_offset = R(delta)*T(offset)
+                // and bind = R(rest)*T(pivot). Transposed into our column-major
+                // GL convention the two swap sides:
+                //   T(pivot) * R(rest) * T(offset) * R(delta)
+                // `local` already holds T(pivot)*R(rest) (rest quat was kept).
+                float t[16], step[16];
+                identity(t);
+                if (has_offset) {
+                    t[3] = offset[i][0];
+                    t[7] = offset[i][1];
+                    t[11] = offset[i][2];
+                }
+                multiply(local, t, step);
+                if (has_delta) {
+                    float r[16];
+                    rotation_matrix(delta[i].data(), r);
+                    multiply(step, r, local);
+                } else {
+                    std::memcpy(local, step, sizeof(local));
+                }
             }
             if (has_parent) {
                 multiply(&out[static_cast<size_t>(parent) * 16], local,

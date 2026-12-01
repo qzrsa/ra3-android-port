@@ -91,7 +91,15 @@ enum class TranslationMode {
     Ignore,        ///< keep the bind pivot (current behaviour)
     AddToPivot,    ///< pivot + offset, rotation composed in bone space
     ReplacePivot,  ///< offset replaces the bind pivot
-    ParentSpace,   ///< T(offset) * R(delta) * T(pivot) * R(rest), as OpenSAGE does
+    ParentSpace,   ///< T(offset) * R(delta) * T(pivot) * R(rest) (V22 guess)
+    /**
+     * OpenSAGE verbatim: each bone instance is `AnimatedOffset * Bind`, with
+     * AnimatedOffset = R(delta) * T(offset) and Bind = R(rest) * T(pivot) in row
+     * vector convention. Transposed into our column-vector GL layout the local
+     * transform is `T(pivot) * R(rest) * T(offset) * R(delta)`: the offset sits
+     * *between* the two rotations, in the bone's own rest frame.
+     */
+    OpenSage,
 };
 
 /**

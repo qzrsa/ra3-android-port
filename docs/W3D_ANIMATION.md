@@ -385,11 +385,22 @@ unit pass: 7 of 7 instances can travel            （步兵也能动了）
 
 V22 把三条标量轨道按轴存进 `W3dClip.offsets`（每骨骼 `3×帧数` 个 float），并加了
 `--ez trans 0|1|2|3` 四个实验开关：`0` 保持绑定枢轴（原行为），`1` = `pivot+offset`，
-`2` = `offset` 替换枢轴，`3` = OpenSAGE 的
-`T(offset)·R(delta)·T(pivot)·R(rest)`。结果是**三种语义都让姿态变差**：以
-`SUANTIVEHICLEINFANTRY_RUNA` 为例，骨骼包围盒深度从 26.6（`trans=0`）掉到 18.7
-（`trans=1`），设备近景里双腿被收进炮身后面。所以默认仍然忽略这些轨道；运行时保留
-开关，等拿到 RA3 自己的合成顺序再打开。平移轨道的语义仍未定案。
+`2` = `offset` 替换枢轴，`3` = 父空间里的 `T(offset)·R(delta)·T(pivot)·R(rest)`。
+结果是**三种语义都让姿态变差**：以 `SUANTIVEHICLEINFANTRY_RUNA` 为例，骨骼包围盒
+深度从 26.6（`trans=0`）掉到 18.7（`trans=1`），设备近景里双腿被收进炮身后面。
+
+**V22b 补充：纠正 OpenSAGE 顺序、加 `trans=4`。** V22 把 mode 3 标成「OpenSAGE 的
+顺序」是错的。逐行核对 `ModelBoneInstance.Matrix = AnimatedOffset.Matrix ×
+Bind.Matrix`（`Transform.cs` 的 `Matrix = Scale·Rotation·Translation`）后，行向量写法
+是 `R(delta)·T(offset)·R(rest)·T(pivot)`，转置到我们列主序的 GL 布局应是
+`T(pivot)·R(rest)·T(offset)·R(delta)`——offset 夹在两个旋转之间，不是加在父空间。
+新增 `trans=4` 严格按此实现（且不再把 delta 重复合进 rest 四元数）。实测 frame 0
+包围盒 `(-8.11,-7.43,0.40)..(10.29,11.20,16.52)`，与 `trans=1` 的 Y 下界完全相同：
+因为 22 根骨骼里多数 rest 四元数接近单位阵，两个顺序在数值上退化成同一件事，整条腿链
+仍被 bone 1 的 `offset.Y≈+8.1` 抬高约 8 个单位。**第五种语义同样不成立**，默认继续
+忽略。数据集里平移通道的 pivot 编号与四元数通道共用同一套骨骼下标（22 根骨骼有 20 条
+四元数 + 每骨骼 3 条标量），不存在第二套编号空间。运行时保留 `trans=0..4` 开关，
+等拿到 RA3 自己的求值调用点再定案。
 
 ![tesla trooper](unit-infantry.png)
 
@@ -549,7 +560,7 @@ final float cy    = instanceData[o + 2] + 0.0012f;   // 略高于地面
   地形高度在渲染时是抬着的（`modelScale`），单位 y 一直用出生点的高度。
 - 选中反馈只有贴地环与目标十字，没有血条、没有框选（多点触控最多两指，两指被
   平移手势占用）。
-- 平移轨道（`VectorLen` 1..3）已按轴解码并接进骨骼链，但 V22 实测三种合成语义
+- 平移轨道（`VectorLen` 1..3）已按轴解码并接进骨骼链，但 V22/V22b 实测五种合成语义
   都破坏姿态，所以默认仍忽略（`--ez trans 0`），跑动时没有上下起伏。
 - `AlliedAntiNavyShipTech1`、`JapanAntiVehicleVehicleTech1` 在包里一条片段都没有
   （构建时就没挂上），它们是不能移动的静态模型。

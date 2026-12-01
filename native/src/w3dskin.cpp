@@ -239,6 +239,7 @@ void set_translation_mode(int mode) {
         case 1: g_translation_mode = TranslationMode::AddToPivot; break;
         case 2: g_translation_mode = TranslationMode::ReplacePivot; break;
         case 3: g_translation_mode = TranslationMode::ParentSpace; break;
+        case 4: g_translation_mode = TranslationMode::OpenSage; break;
         default: g_translation_mode = TranslationMode::Ignore; break;
     }
 }

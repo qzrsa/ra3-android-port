@@ -1442,3 +1442,28 @@ V 翻转 / U-V 互换 / 0.5 缩放 / ±0.25 平移最高只到 33.9 %（基线 1
 
 顺手补了 `--ei focusindex N`，可以聚焦同名单位的第 N 个摆位；V22 就是靠它找到
 未被其他单位遮挡的步兵实例来做对比的。
+
+### V22b —— 纠正 V22 的 OpenSAGE 顺序；第五种语义也不成立
+
+复核 V22 标成「OpenSAGE」的 mode 3，发现描述错了。对照 OpenSAGE 的
+`Transform.cs`：`Transform.Matrix = Scale·Rotation·Translation`（行向量），
+`ModelBoneInstance.Matrix = AnimatedOffset.Matrix × Bind.Matrix`。所以行向量下是
+`R(delta)·T(offset)·R(rest)·T(pivot)`，转置到我们列主序的 GL 布局应为
+`T(pivot)·R(rest)·T(offset)·R(delta)`：offset 夹在两个旋转之间，而不是加在父空间。
+mode 3 除了位置不对，还把 delta 合成进 rest 四元数之后又单独乘了一次，等于转了两遍。
+
+新增 `TranslationMode::OpenSage`（`--ez trans 4`）：保留 rest 四元数，把 delta 作为
+独立矩阵放在链尾，offset 用 `T(offset)` 插在 R(rest) 与 R(delta) 之间。frame 0 包围盒
+`(-8.11,-7.43,0.40)..(10.29,11.20,16.52)`，Y 下界与 trans=1 的 -7.43 完全一致：多数骨骼
+rest 四元数接近单位阵，两种顺序在数值上退化成同一件事，bone 1 的 `offset.Y≈+8.1`
+照样把整条腿链抬高 8 个单位。**结论不变：默认仍忽略平移轨道。**
+
+排除的两个可能性：① offset 不是垃圾值（骨盆 Y≈8 与模型总高 20 同量级，56 个 key
+连续变化）；② 平移通道与四元数通道共用同一套骨骼下标（22 根骨骼里 20 条四元数 +
+每骨骼 3 条标量），不存在第二套编号空间。真正原因仍要回到 RA3.exe 的求值调用点。
+
+本版只改了实验开关与文档，默认渲染路径（`trans=0`）零回归。
+
+设备近景（focusindex=2、frame 0、dist=0.02）对照 `t4_compare.png`：trans=4 把整条腿链
+抬到画面上沿，只剩脚尖在草地上方，比 trans=0 明显更差；skin 仍是 55us / 60fps。
+V22b 到此结案，不改默认行为。

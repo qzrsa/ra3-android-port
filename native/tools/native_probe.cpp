@@ -1057,6 +1057,7 @@ int main(int argc, char** argv) {
                     trans_mode = value == 1 ? ra3::TranslationMode::AddToPivot
                                : value == 2 ? ra3::TranslationMode::ReplacePivot
                                : value == 3 ? ra3::TranslationMode::ParentSpace
+                               : value == 4 ? ra3::TranslationMode::OpenSage
                                             : ra3::TranslationMode::Ignore;
                 } else {
                     frames.push_back(static_cast<size_t>(std::atoi(argv[i])));
