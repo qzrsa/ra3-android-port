@@ -24,6 +24,7 @@ OUT="$(cygpath -m "$ROOT")/android/app/src/main/jniLibs/arm64-v8a/libra3native.s
   "$(cygpath -m "$HERE")/src/map_file.cpp" \
   "$(cygpath -m "$HERE")/src/w3dmesh.cpp" \
   "$(cygpath -m "$HERE")/src/w3dhierarchy.cpp" \
+  "$(cygpath -m "$HERE")/src/w3danim.cpp" \
   "$(cygpath -m "$HERE")/src/skudef.cpp" \
   "$(cygpath -m "$HERE")/src/big_set.cpp" \
   "$(cygpath -m "$HERE")/src/dds.cpp" \
