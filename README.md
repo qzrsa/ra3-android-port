@@ -12,7 +12,7 @@
 | BIG4/BIGF 容器解析 | 本地 33 个归档全部通过偏移/大小合法性校验（`tools/big_tool.py manifest`） |
 | 条目提取 | 按资源名从归档流式提取到指定目录，路径穿越已过滤 |
 | 安卓工程 | Java + Android SDK 36 / AGP 8.2.2，无第三方依赖，可构建 debug APK |
-| 测试机 | `192.168.11.111:5555`（SCG23，arm64-v8a，Android 14），adb 连接正常 |
+| 测试机 | `192.168.11.111:5555`（SCG23，arm64-v8a，Android 14），adb 连接正常；APK 已安装并在机上完成解析/提取/脚本生成，详见 `docs/TEST_REPORT.md` |
 
 ## 目录
 
