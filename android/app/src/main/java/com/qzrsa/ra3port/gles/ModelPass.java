@@ -85,6 +85,11 @@ public final class ModelPass {
     private int[] clipCurrent;         // which clip the model is playing
     private long[] clipStartNanos;     // when that clip started
     private int[] clipFrame;           // last frame uploaded
+    private int[] moveClip;            // locomotion segment, -1 when there is none
+    private int[] idleLoop;            // segment to fall back to when standing still
+    private boolean[] playingMove;     // is the model on its locomotion segment
+    private float[] prevPos;           // per instance x,y,z of the previous frame
+    private boolean[] modelMoved;      // scratch: did any instance of it travel
     private int animatedModels;
     private int animFrameCounter;
     private long skinNanos;
@@ -93,6 +98,15 @@ public final class ModelPass {
     private final float[] modelMatrix = new float[16];
     private final float[] mvp = new float[16];
     private int drawnInstances;
+    private boolean animationEnabled = true;
+
+    /**
+     * Diagnostic switch: drop every clip so the pack's own vertices are drawn
+     * untouched. Comparing the two tells a broken skin from a broken mesh.
+     */
+    public void setAnimationEnabled(boolean on) {
+        animationEnabled = on;
+    }
 
     /** Uploads decoded vertex/index/texture data; must run on the GL thread. */
     public void setModels(String packPath, float[][] verts, short[][] tris, int[][] texSize,
@@ -112,6 +126,10 @@ public final class ModelPass {
         clipCurrent = new int[modelCount];
         clipStartNanos = new long[modelCount];
         clipFrame = new int[modelCount];
+        moveClip = new int[modelCount];
+        idleLoop = new int[modelCount];
+        playingMove = new boolean[modelCount];
+        modelMoved = new boolean[modelCount];
         animatedModels = 0;
         for (int i = 0; i < modelCount; ++i) {
             rawBuffers[i] = ByteBuffer.allocateDirect(verts[i].length * 4)
@@ -122,7 +140,9 @@ public final class ModelPass {
             // rest pose already in the buffer stays valid otherwise.
             clipCurrent[i] = -1;
             clipFrame[i] = -1;
-            final String[] names = packPath == null
+            moveClip[i] = -1;
+            idleLoop[i] = -1;
+            final String[] names = packPath == null || !animationEnabled
                     || !NativeBridge.nativeModelPackHasAnim(packPath, i)
                     ? null : NativeBridge.nativeModelPackClips(packPath, i);
             if (names != null && names.length > 0) {
@@ -141,10 +161,14 @@ public final class ModelPass {
                 }
                 if (playable) {
                     clipCurrent[i] = startClip(i);
+                    moveClip[i] = findClip(i, true);
+                    idleLoop[i] = findClip(i, false);
+                    playingMove[i] = isMove(names[clipCurrent[i]]);
                     ++animatedModels;
                     Log.i(TAG, "animated model " + i + " clips=" + names.length
                             + " start=" + names[clipCurrent[i]]
-                            + " frames=" + clipFrames[i][clipCurrent[i]]);
+                            + " frames=" + clipFrames[i][clipCurrent[i]]
+                            + " move=" + (moveClip[i] >= 0 ? names[moveClip[i]] : "-"));
                 }
             }
             indices[i] = ByteBuffer.allocateDirect(tris[i].length * 2)
@@ -193,6 +217,49 @@ public final class ModelPass {
     }
 
     /**
+     * True when the clip name says this is a locomotion segment.
+     *
+     * <p>RA3 spells these three ways: {@code _MOVA} on vehicles, {@code _RUNA}
+     * on infantry, {@code _WLKA} on anything that only walks. Having a move clip
+     * at all is what makes an entry a unit rather than a building, so the
+     * renderer uses it as the test when it decides what may travel.
+     */
+    private static boolean isMove(String name) {
+        return name != null
+                && (name.contains("_MOV") || name.contains("_RUN") || name.contains("_WLK"));
+    }
+
+    /** True when this entry can be driven around, i.e. it has a move segment. */
+    public boolean hasMoveClip(int model) {
+        return model >= 0 && model < modelCount && moveClip != null && moveClip[model] >= 0;
+    }
+
+    /**
+     * First usable segment of the requested kind.
+     *
+     * <p>Idle prefers anything containing {@code _ID} (so an infantryman settles
+     * into {@code _BIDA} rather than into his attack pose) and only then falls
+     * back to any non-build, non-move segment.
+     */
+    private int findClip(int model, boolean move) {
+        final String[] names = clipNames[model];
+        if (names == null) return -1;
+        if (move) {
+            for (int c = 0; c < names.length; ++c) {
+                if (clipFrames[model][c] > 1 && isMove(names[c])) return c;
+            }
+            return -1;
+        }
+        for (int c = 0; c < names.length; ++c) {
+            if (clipFrames[model][c] > 1 && !isBuild(names[c]) && names[c].contains("_ID")) return c;
+        }
+        for (int c = 0; c < names.length; ++c) {
+            if (clipFrames[model][c] > 1 && !isBuild(names[c]) && !isMove(names[c])) return c;
+        }
+        return -1;
+    }
+
+    /**
      * Which clip a model starts on: the construction animation when it has one,
      * so a base builds itself up once, then settles into whatever comes next.
      */
@@ -218,6 +285,33 @@ public final class ModelPass {
         return -1;
     }
 
+    /**
+     * Flags which models actually travelled since the last frame.
+     *
+     * <p>Cheaper and more honest than a per-instance "is moving" flag: the
+     * renderer is free to move instances however it likes, and the animation
+     * follows the geometry instead of the other way round. Only the instance
+     * positions are inspected, never the whole array.
+     */
+    private void updateMovingState(float[] inst, int count) {
+        if (prevPos == null || prevPos.length < count * 3) prevPos = new float[count * 3];
+        for (int m = 0; m < modelCount; ++m) modelMoved[m] = false;
+        for (int i = 0; i < count; ++i) {
+            final int o = i * 5;
+            final int p = i * 3;
+            final float dx = inst[o + 1] - prevPos[p];
+            final float dy = inst[o + 2] - prevPos[p + 1];
+            final float dz = inst[o + 3] - prevPos[p + 2];
+            prevPos[p] = inst[o + 1];
+            prevPos[p + 1] = inst[o + 2];
+            prevPos[p + 2] = inst[o + 3];
+            if (dx * dx + dy * dy + dz * dz > 1e-12f) {
+                final int model = (int) inst[o];
+                if (model >= 0 && model < modelCount) modelMoved[model] = true;
+            }
+        }
+    }
+
     private void updateAnimation() {
         if (animatedModels == 0 || packPath == null) return;
         final long now = System.nanoTime();
@@ -225,6 +319,24 @@ public final class ModelPass {
             final int clip = clipCurrent[i];
             if (clip < 0) continue;
             if (clipStartNanos[i] == 0) clipStartNanos[i] = now;
+
+            // Locomotion: units swap to their move segment while they travel and
+            // back to the idle loop when they stop. Buildings have no move clip,
+            // so they never enter this branch.
+            if (moveClip[i] >= 0 && !isBuild(clipNames[i][clip]) && modelMoved[i] != playingMove[i]) {
+                final int next = modelMoved[i] ? moveClip[i] : idleLoop[i];
+                if (next >= 0 && next != clip) {
+                    Log.i(TAG, "model " + i + " " + clipNames[i][clip] + " -> "
+                            + clipNames[i][next] + (modelMoved[i] ? " (moving)" : " (stopped)"));
+                    playingMove[i] = modelMoved[i];
+                    clipCurrent[i] = next;
+                    clipStartNanos[i] = now;
+                    clipFrame[i] = -1;
+                    continue;
+                }
+                playingMove[i] = modelMoved[i];
+            }
+
             final int frames = clipFrames[i][clip];
             final int raw = (int) ((now - clipStartNanos[i]) / 1.0e9f * clipFps[i][clip]);
             int frame;
@@ -320,6 +432,7 @@ public final class ModelPass {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
 
         drawnInstances = 0;
+        updateMovingState(inst, count);
         updateAnimation();
         for (int i = 0; i < count; ++i) {
             final int o = i * 5;

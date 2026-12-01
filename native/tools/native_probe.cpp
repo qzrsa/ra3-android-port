@@ -1178,9 +1178,16 @@ int main(int argc, char** argv) {
                         break;
                     }
                 }
+                // Same order as CLIP_ROLES in tools/anim_pack.py: buildings use
+                // the construction/idle/door words, units add locomotion and
+                // combat. Infantry spells the stance out (`_bida`, `_runa`) where
+                // vehicles do not (`_idla`, `_mova`), so both are listed.
                 for (const std::string& want : {base + "_bld_bld", base + "_bld", base + "_opn",
-                                                base + "_idla", base + "_gag", base + "_door",
-                                                base + "_upgrade", base + "_atk", base,
+                                                base + "_idla", base + "_idlb", base + "_bida",
+                                                base + "_aida", base + "_door", base + "_dooropen",
+                                                base + "_mova", base + "_movb", base + "_wlka",
+                                                base + "_runa", base + "_atka", base + "_atkb",
+                                                base + "_gag", base + "_upgrade", base,
                                                 base + "_walk", base + "_idle"}) {
                     auto ai = anim_by_name.find(want);
                     if (ai != anim_by_name.end()) return static_cast<int>(ai->second);

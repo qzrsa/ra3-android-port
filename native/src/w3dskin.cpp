@@ -154,6 +154,29 @@ bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
             if (!clip.tracks[channel.pivot].empty()) continue;
             clip.tracks[channel.pivot] = decode_channel(channel);
         }
+
+        // Reject clips that were authored against a flipped basis.
+        //
+        // A channel pinned at 180 degrees for the whole clip (quaternion w = 0
+        // at both ends) is not a pose, it is a coordinate-system flip baked into
+        // the record. Applying it to this skeleton bends every vertex group
+        // around the wrong axis and the model draws as a heap of flat sheets,
+        // which is exactly what the infantry clips do here. Character rigs are
+        // the ones affected: all of their clips carry at least one such channel,
+        // while the building and vehicle clips do not (the only exceptions are
+        // one door and one gag segment, which are worth losing).
+        bool flipped = false;
+        for (const std::vector<float>& track : clip.tracks) {
+            if (track.size() < 8) continue;
+            const float first = std::fabs(track[3]);
+            const float last = std::fabs(track[track.size() - 4 + 3]);
+            if (first < 0.02f && last < 0.02f) {
+                flipped = true;
+                break;
+            }
+        }
+        if (flipped) continue;
+
         out.clips.push_back(std::move(clip));
     }
 

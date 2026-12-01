@@ -28,16 +28,37 @@ import sys
 TAG_MESH = 0xC2B1A262
 TAG_ANIM = 0x2448AE30
 
-# Clips worth attaching, in the order the runtime should consider them: the
-# construction animation plays once, the idle loop takes over afterwards, and
-# doors are driven on demand. Every entry lists the suffix and a role label.
+# Clips worth attaching. Buildings only ever use the first two groups; units add
+# the locomotion and combat suffixes RA3 puts on infantry and vehicles.
+#
+# The suffixes are not free-form: the engine names every clip
+# `<stem>_<action><variant>` where `<action>` is two letters (ID idle, MO move,
+# RU run, WK walk, AT attack, OP open ...) and `<variant>` counts up from A.
+# Infantry carries a leading stance letter instead (`_BIDA`, `_AIDA`, `_SIDA`),
+# vehicles do not (`_IDLA`, `_MOVA`), so both spellings are listed and the first
+# hit wins.
 CLIP_ROLES = (
     ("_bld_bld", "build"),
     ("_bld", "build"),
     ("_idla", "idle"),
+    ("_idlb", "idle"),
+    ("_bida", "idle"),
+    ("_aida", "idle"),
     ("_opn", "door"),
+    ("_dooropen", "door"),
+    ("_mova", "move"),
+    ("_movb", "move"),
+    ("_wlka", "move"),
+    ("_runa", "move"),
+    ("_atka", "attack"),
+    ("_atkb", "attack"),
     ("_gag", "gag"),
 )
+
+# Which role the runtime prefers when it has to pick an idle loop: a unit that
+# only carries `_MOVA` still needs something to stand in, so the order in
+# CLIP_ROLES already puts idle before move.
+ROLE_PRIORITY = {"build": 0, "idle": 1, "door": 2, "move": 3, "attack": 4, "gag": 5}
 
 
 def read_records(manifest_path: str):

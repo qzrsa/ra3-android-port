@@ -80,6 +80,9 @@ public class TerrainViewerActivity extends Activity {
         GLSurfaceView view = new GLSurfaceView(this);
         view.setEGLContextClientVersion(2);
         renderer = new TerrainRenderer();
+        // Diagnostic: --ez noanim true draws the pack's bind pose, which tells a
+        // broken skin apart from a broken mesh.
+        renderer.setAnimationEnabled(!getIntent().getBooleanExtra("noanim", false));
         view.setRenderer(renderer);
         view.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));

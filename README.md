@@ -37,8 +37,9 @@
 | 包加载链 | `.SkuDef` 是级联清单，1.12 递归拉到 1.0 共 13 层 30 个包；后加载的包覆盖前面的（实测 353 个资源被补丁覆盖），`BigSet` 复刻这一语义，MOD 只需在链尾 `add-big`，见 `docs/SKUDEF_LOAD_ORDER.md` |
 | 骨骼层级 | `W3DHierarchy` 记录为 12 字节头 + 每骨骼 100 字节（id / 父 / pivot / 四元数 / 4×4），`ABAIRFIELD_BLD_SKL` 28 骨骼单根树；矩阵里的 1.25 是导出残留不是骨骼缩放，进链会把子骨骼 pivot 放大 1.56~1.95 倍，见 `docs/W3D_HIERARCHY.md` |
 | 蒙皮装配 | 顶点存骨骼局部空间、`w0` 恒为单骨骼权重 255（纯刚体），装配用 `world[骨骼表[i0]]`；蒙皮模型装配后包围盒与 `header_bbox` 逐位相同（`SBBARRACKS`/`SBTECHSTRUCTURE`/`ABAIRFIELD_BLD_SKN`），无 `i0/w0` 的刚性网格靠 z 下界 baseline 落地，见 `docs/model-bake-compare.png` |
-| 网格骨骼表 | 声明字符串后紧跟 u16 表，`i0` 是它的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼）；不走表会让十字停机坪转 90° 甩到 x=−106，走表后机场包围盒与 header 全等，见 `docs/airfield-bone-table.png` |
+| 网格骨骼表 | 声明字符串后是 4 字节对齐的 u16 表（并以 u16 0 结尾），`i0` 是它的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼）；不走表会让十字停机坪转 90° 甩到 x=−106。角色骨架的表比建筑晚一个字节，早期版本因此整块错位、步兵蒙成一团碎片，见 `docs/unit-infantry.png` 与 `docs/W3D_MESH_FORMAT.md` §7.2 |
 | 动画播放 | `0x77f97305` 压缩四元数通道解出来的姿态已经进渲染循环：`w3dskin` 缓存「网格+骨架+多片段」，JNI 把每帧姿态直接写进绘制用的 DirectByteBuffer，`ModelPass` 用统一墙钟推进并按片段切换。模型包 v5 每条目带一张片段表，建造动画播一次后自动转 `_IDLA` / `_GAG`，见 `docs/anim-airfield-build.png` |
+| 单位 | 带移动片段的条目就是单位：载具 `_IDLA`/`_MOVA`，步兵 `_BIDA`/`_RUNA`。`ModelPass` 每帧比对实例位移来决定播移动还是待机，`TerrainRenderer` 给它一条演示巡逻航线。角色骨架的片段恒带 180° 基翻转，构建时整条拒收，步兵保留正确绑定姿态，见 `docs/unit-patrol.png` |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |
 
 ## 目录

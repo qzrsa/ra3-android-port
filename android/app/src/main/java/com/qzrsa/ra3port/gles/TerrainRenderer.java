@@ -156,6 +156,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final boolean DEBUG_INSTANCES = false;
     private static final int GALLERY_COLUMNS = 3;
     private static final int GALLERY_SPACING_CELLS = 22;
+    /** Unit demo: patrol radius in world units (the map spans -1..1) and angular rate. */
+    private static final float UNIT_PATROL_RADIUS = 0.045f;
+    private static final float UNIT_PATROL_RATE = 0.5f;
     private volatile String[] previewTypes;
 
     private volatile String[] objectNames = new String[0];
@@ -1123,11 +1126,81 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glViewport(0, 0, width, height);
     }
 
+    // Units. An instance whose model carries a locomotion clip is allowed to
+    // travel; everything else stays where the map put it. This is not a game
+    // simulation, it exists so the move segments can be judged on the device:
+    // each unit walks a small circle around its spawn and ModelPass picks the
+    // clip from the movement it observes.
+    private boolean[] unitMove;
+    private float[] unitHome;          // per instance x,z
+    private float[] unitPhase;         // radians, spreads the starts out
+    private float unitClock;
+    private boolean unitsPatrol = true;
+
+    /** Diagnostic switch: draw the pack's own vertices and stop the unit demo. */
+    public void setAnimationEnabled(boolean on) {
+        modelPass.setAnimationEnabled(on);
+        unitsPatrol = on;
+    }
+
+    /**
+     * Marks which instances may travel, once the pack's clip tables are known.
+     *
+     * <p>"Is a unit" is not a flag in the map data we parse: it is derived from
+     * the asset itself. Anything carrying a locomotion segment can move, and
+     * buildings never do.
+     */
+    private void initUnits() {
+        if (instanceData == null || instanceCount == 0) return;
+        final int n = instanceCount;
+        unitMove = new boolean[n];
+        unitHome = new float[n * 2];
+        unitPhase = new float[n];
+        int units = 0;
+        for (int i = 0; i < n; ++i) {
+            final int o = i * 5;
+            if (!modelPass.hasMoveClip((int) instanceData[o])) continue;
+            unitMove[i] = true;
+            unitHome[i * 2] = instanceData[o + 1];
+            unitHome[i * 2 + 1] = instanceData[o + 3];
+            unitPhase[i] = i * 2.399f;         // golden angle: no two in step
+            ++units;
+        }
+        Log.i("ra3port", "unit pass: " + units + " of " + n + " instances can travel");
+    }
+
+    /**
+     * Walks every unit around a small circle.
+     *
+     * <p>{@link ModelPass} watches the instance positions and picks the idle or
+     * the move segment on its own, so a wrong radius or heading shows up
+     * immediately as feet sliding on the ground.
+     */
+    private void updateUnits(float dt) {
+        if (unitMove == null || !unitsPatrol || dt <= 0f) return;
+        unitClock += dt;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (!unitMove[i]) continue;
+            final int o = i * 5;
+            final double a = unitPhase[i] + unitClock * UNIT_PATROL_RATE;
+            final float ca = (float) Math.cos(a);
+            final float sa = (float) Math.sin(a);
+            instanceData[o + 1] = unitHome[i * 2] + ca * UNIT_PATROL_RADIUS;
+            instanceData[o + 3] = unitHome[i * 2 + 1] + sa * UNIT_PATROL_RADIUS;
+            // skinned vertices are Y-up with the model's front on -Z, and draw()
+            // rotates by -yaw, so the heading that points along the tangent
+            // (-sin a, cos a) is yaw = a - pi.
+            instanceData[o + 4] = (float) (a - Math.PI);
+        }
+    }
+
     @Override
     public void onDrawFrame(GL10 gl) {
         final long frameStart = System.nanoTime();
+        float dt = 0f;
         if (lastFrameNanos != 0) {
             frameNanos += frameStart - lastFrameNanos;
+            dt = (frameStart - lastFrameNanos) / 1.0e9f;
             ++frameCount;
         }
         lastFrameNanos = frameStart;
@@ -1181,10 +1254,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (packVerts != null) {
                 modelPass.setModels(packPath, packVerts, packIndices, packTexSize,
                         packTexPixels);
+                initUnits();
             }
         }
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
+            updateUnits(dt);
             modelPass.draw(mvp, instanceData, instanceCount, modelScale,
                     lightDir, ambient, diffuse);
             // The model pass owns its own program and attribute state.

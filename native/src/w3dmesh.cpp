@@ -151,29 +151,45 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
         mesh.declaration.assign(text, len);
 
         // --- per-mesh bone table -----------------------------------------
-        // The declaration string is followed directly by a u16 table that maps
-        // every i0 value onto a skeleton bone. It is not an identity: the
-        // allied airfield lists 24 entries (bone 0, then 5..27) so its cross
-        // shaped apron lands on bone 8 instead of the yawed corner tower it
-        // would otherwise hit. Applying i0 directly rotates that apron 90
-        // degrees about a corner and throws it out to x = -106.
-        const size_t table = decl_offset + len + 1;
-        if (table < n && (n - table) % 2 == 0 && (n - table) >= 2 && (n - table) <= 1024) {
+        // The declaration string is followed by a u16 table that maps every i0
+        // value onto a skeleton bone. It is not an identity: the allied airfield
+        // lists 24 entries (bone 0, then 5..27) so its cross shaped apron lands
+        // on bone 8 instead of the yawed corner tower it would otherwise hit.
+        // Applying i0 directly rotates that apron 90 degrees about a corner and
+        // throws it out to x = -106.
+        //
+        // The table starts on a 4-byte boundary. Buildings happen to need no
+        // padding (declaration + NUL is already aligned there), but every
+        // character rig does: the Soviet Tesla Trooper keeps its 22 entries one
+        // byte later than the naive offset. Reading it unaligned turns the table
+        // into 0, 256, 768, ... which fails the sanity test, so the mesh silently
+        // fell back to raw i0 and skinned into a heap of flat sheets. See
+        // docs/W3D_MESH_FORMAT.md section 7b.
+        auto read_table = [&](size_t table) -> std::vector<uint16_t> {
+            if (table >= n || (n - table) < 2 || (n - table) > 1024) return {};
             const uint32_t count = static_cast<uint32_t>((n - table) / 2);
             std::vector<uint16_t> remap(count);
-            // Sanity: bone indices are named by a u8 stream, so the table must
-            // start at 0 and stay under 256 while never going backwards. Records
-            // whose tail holds something else (the conyard's does) fail this and
-            // fall back to using i0 directly.
-            bool sane = count > 0 && count <= 512;
-            for (uint32_t i = 0; i < count && sane; ++i) {
+            for (uint32_t i = 0; i < count; ++i) {
                 remap[i] = static_cast<uint16_t>(d[table + i * 2] | (d[table + i * 2 + 1] << 8));
-                if (remap[i] > 255) sane = false;
-                if (i == 0 && remap[i] != 0) sane = false;
-                if (i > 0 && remap[i] < remap[i - 1]) sane = false;
             }
-            if (sane) mesh.bone_remap = std::move(remap);
-        }
+            // The table is NUL terminated: dropping the trailing zeros is what
+            // makes the last real entry visible. Without it the closing 0 reads
+            // as a step backwards and the whole table looks corrupt.
+            while (remap.size() > 1 && remap.back() == 0) remap.pop_back();
+            // Sanity: bone indices are named by a u8 stream, so the table must
+            // stay under 256 and never go backwards. Records whose tail holds
+            // something else fail this and fall back to using i0 directly.
+            for (size_t i = 0; i < remap.size(); ++i) {
+                if (remap[i] > 255) return {};
+                if (i > 0 && remap[i] < remap[i - 1]) return {};
+            }
+            return remap;
+        };
+        const size_t raw = decl_offset + len + 1;
+        const size_t aligned = (raw + 3) & ~static_cast<size_t>(3);
+        std::vector<uint16_t> remap = read_table(aligned);
+        if (remap.empty() && aligned != raw) remap = read_table(raw);
+        if (!remap.empty()) mesh.bone_remap = std::move(remap);
     }
 
     // --- vertex declaration ----------------------------------------------
