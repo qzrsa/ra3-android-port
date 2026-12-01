@@ -70,7 +70,7 @@ public final class ModelPass {
             + "        // the mix below pulls the remaining hard black towards the\n"
             + "        // sheet's own tone, because a monochrome sheet is a light map\n"
             + "        // for RA3's infantry shader, not a finished colour.\n"
-            + "        if (uMono > 0.5) base = mix(uVoid * uTint, base, 0.45);\n"
+            + "        if (uMono > 0.5) base = mix(uVoid * uTint, base, 0.55);\n"
             + "        if (tex.a < 0.5) base = uVoid * uTint;\n"
             + "    }\n"
             + "    gl_FragColor = vec4(base * vLight, 1.0);\n"
@@ -156,9 +156,9 @@ public final class ModelPass {
     /** Faction tint for a greyscale sheet, read off the type name. */
     private static float[] factionTint(String name) {
         final String n = name == null ? "" : name;
-        if (n.startsWith("Allied")) return new float[]{0.58f, 0.65f, 0.78f};
-        if (n.startsWith("Soviet")) return new float[]{0.66f, 0.64f, 0.55f};
-        if (n.startsWith("Japan")) return new float[]{0.84f, 0.80f, 0.70f};
+        if (n.startsWith("Allied")) return new float[]{0.40f, 0.58f, 0.88f};
+        if (n.startsWith("Soviet")) return new float[]{0.72f, 0.44f, 0.34f};
+        if (n.startsWith("Japan")) return new float[]{0.78f, 0.68f, 0.40f};
         return new float[]{1f, 1f, 1f};
     }
 
