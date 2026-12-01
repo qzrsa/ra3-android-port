@@ -68,6 +68,8 @@ public class TerrainViewerActivity extends Activity {
         }
         final String finalModelPack = modelPack;
         final String focusType = getIntent().getStringExtra(EXTRA_FOCUS);
+        final float focusDistance = getIntent().getFloatExtra("dist", 0f);
+        final float focusPitch = getIntent().getFloatExtra("pitch", -1f);
         final String gallerySpec = getIntent().getStringExtra(EXTRA_GALLERY);
         TextView title = new TextView(this);
         title.setText("RA3 原生地形 / GLES 场景（单指旋转·双指平移·捏合缩放·双击复位·单击选中）");
@@ -85,6 +87,9 @@ public class TerrainViewerActivity extends Activity {
         // --ez freeze true holds every unit still; the patrol demo would
         // otherwise move the target out from under a scripted tap.
         renderer.setUnitsPatrol(!getIntent().getBooleanExtra("freeze", false));
+        // --ez frame N pins every model to frame N of its clip, so two builds
+        // can be compared on an identical pose instead of a random phase.
+        renderer.setFixedFrame(getIntent().getIntExtra("frame", -1));
         view.setRenderer(renderer);
         // The text panel floats over the scene instead of sitting above it: the
         // viewport keeps one size for the whole session (so the picture does not
@@ -211,6 +216,8 @@ public class TerrainViewerActivity extends Activity {
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
                 if (focusType != null && !focusType.isEmpty()) renderer.requestFocus(focusType);
+                if (focusDistance > 0f) renderer.requestDistance(focusDistance);
+                if (focusPitch >= 0f) renderer.requestPitch(focusPitch);
                 if (gallerySpec != null && !gallerySpec.isEmpty()) {
                     renderer.showModelGallery(gallerySpec.split(","));
                 }

@@ -25,6 +25,8 @@ struct W3dClip {
     float fps = 24.0f;
     bool loop = true;
     std::vector<std::vector<float>> tracks;  // per bone
+    /** Translation channels seen but not applied yet (they carry <4 components). */
+    uint32_t translations = 0;
 
     /** True when the clip name says this is a build-up animation. */
     bool is_build() const {

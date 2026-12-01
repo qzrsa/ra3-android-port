@@ -150,6 +150,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile int instanceCount;
     private volatile float modelScale = 0.001f;
     private volatile String pendingFocus;
+    /** One-shot camera distance from {@code --ef dist}, for close-up captures. */
+    private volatile float pendingDistance;
+    /** One-shot camera pitch from {@code --ef pitch}, for close-up captures. */
+    private volatile float pendingPitch = Float.NaN;
 
     /** Debug gallery layout: columns and slot pitch, measured in map cells. */
     /** Dumps the first 40 resolved placements to logcat; handy when debugging type mapping. */
@@ -260,6 +264,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Queues a close-up on the first placement of {@code type} once the scene exists. */
     public void requestFocus(String type) {
         pendingFocus = type;
+    }
+
+    /** Frames the scene from this orbit distance once the mesh is ready. */
+    public void requestDistance(float metres) {
+        pendingDistance = metres;
+    }
+
+    /** Sets the orbit elevation for the next frame (radians, 0 = level). */
+    public void requestPitch(float radians) {
+        pendingPitch = radians;
     }
 
     /**
@@ -1154,6 +1168,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitsPatrol = animationOn && patrolOn;
     }
 
+    /** Freezes animation on one frame (debug), -1 plays normally. */
+    public void setFixedFrame(int frame) {
+        modelPass.setFixedFrame(frame);
+    }
+
     /**
      * Turns the wandering demo on or off. An explicit order still moves the unit:
      * this only decides what a unit does when nobody has told it anything.
@@ -1370,12 +1389,23 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             focusOnType(pendingFocus);
             pendingFocus = null;
         }
+        if (pendingDistance > 0f && instanceCount > 0) {
+            distance = pendingDistance;
+            pendingDistance = 0f;
+        }
+        if (!Float.isNaN(pendingPitch) && instanceCount > 0) {
+            pitch = pendingPitch;
+            pendingPitch = Float.NaN;
+        }
         if (mesh == null) return;
 
         GLES20.glUseProgram(program);
         final float aspect = (float) viewportWidth / viewportHeight;
         float[] view = buildView();
-        float[] mvp = multiply(perspective(0.9f, aspect, 0.05f, 30f), view);
+        // Near plane follows the orbit distance so a close-up on a soldier (who
+        // is ~0.015 world units tall) does not get clipped away entirely.
+        final float near = Math.min(0.05f, Math.max(0.004f, distance * 0.12f));
+        float[] mvp = multiply(perspective(0.9f, aspect, near, 30f), view);
         lastMvp = mvp;
         GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
 

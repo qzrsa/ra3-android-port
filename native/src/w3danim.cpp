@@ -48,7 +48,16 @@ const float* animation_filter_table() {
 std::vector<float> decode_channel(const W3dAnimChannel& channel) {
     const float* table = animation_filter_table();
     const float gain = channel.scale * DELTA_GAIN;
-    const size_t packets = channel.stream.size() / PACKET_BYTES;
+    // Two flavours of stream: eight-bit deltas are one byte each (17 bytes per
+    // component), four-bit deltas are nibbles (a filter byte plus eight packed
+    // bytes = 9). The stride scales with the component count, so a translation
+    // channel (VectorLen 1..3) is not four-component packets in disguise.
+    const uint32_t comps = channel.components == 0 ? 4u
+                          : (channel.components > 4u ? 4u : channel.components);
+    const bool wide = channel.bits != 4;
+    const size_t compBytes = wide ? static_cast<size_t>(COMPONENT_BYTES) : 9u;
+    const size_t packetBytes = compBytes * comps;
+    const size_t packets = packetBytes ? channel.stream.size() / packetBytes : 0;
     std::vector<float> out;
     out.reserve(packets * PACKET_FRAMES * 4);
 
@@ -56,24 +65,44 @@ std::vector<float> decode_channel(const W3dAnimChannel& channel) {
                     channel.initial[3]};
 
     for (size_t p = 0; p < packets; ++p) {
-        float rows[PACKET_FRAMES][4];
-        for (size_t c = 0; c < 4; ++c) {
-            const size_t base = p * PACKET_BYTES + c * COMPONENT_BYTES;
+        float rows[PACKET_FRAMES][4] = {};
+        for (size_t c = 0; c < comps; ++c) {
+            const size_t base = p * packetBytes + c * compBytes;
             const float filter = table[channel.stream[base]] * gain;
-            for (size_t k = 0; k < PACKET_FRAMES; ++k) {
-                const int8_t delta =
-                    static_cast<int8_t>(channel.stream[base + 1 + k]);
-                acc[c] += static_cast<float>(delta) * filter;
-                rows[k][c] = acc[c];
+            if (wide) {
+                for (size_t k = 0; k < PACKET_FRAMES; ++k) {
+                    const int8_t delta =
+                        static_cast<int8_t>(channel.stream[base + 1 + k]);
+                    acc[c] += static_cast<float>(delta) * filter;
+                    rows[k][c] = acc[c];
+                }
+            } else {
+                // 16 four-bit deltas, high nibble first; -8..7 signed.
+                for (size_t k = 0; k < PACKET_FRAMES; ++k) {
+                    const uint8_t packed = channel.stream[base + 1 + (k >> 1)];
+                    int delta = (k & 1) ? (packed & 0x0f) : (packed >> 4);
+                    if (delta >= 8) delta -= 16;
+                    acc[c] += static_cast<float>(delta) * filter;
+                    rows[k][c] = acc[c];
+                }
             }
         }
         for (size_t k = 0; k < PACKET_FRAMES; ++k) {
-            const float len = std::sqrt(rows[k][0] * rows[k][0] +
-                                        rows[k][1] * rows[k][1] +
-                                        rows[k][2] * rows[k][2] +
-                                        rows[k][3] * rows[k][3]);
-            const float inv = len > 0.0f ? 1.0f / len : 1.0f;
-            for (size_t c = 0; c < 4; ++c) out.push_back(rows[k][c] * inv);
+            if (comps == 4) {
+                // Rotation: renormalise, the integer deltas only keep it close.
+                const float len = std::sqrt(rows[k][0] * rows[k][0] +
+                                            rows[k][1] * rows[k][1] +
+                                            rows[k][2] * rows[k][2] +
+                                            rows[k][3] * rows[k][3]);
+                const float inv = len > 0.0f ? 1.0f / len : 1.0f;
+                for (size_t c = 0; c < 4; ++c) out.push_back(rows[k][c] * inv);
+            } else {
+                // Translation: keep the numbers, pad so one frame stays 4 floats.
+                out.push_back(rows[k][0]);
+                out.push_back(comps > 1 ? rows[k][1] : 0.0f);
+                out.push_back(comps > 2 ? rows[k][2] : 0.0f);
+                out.push_back(0.0f);
+            }
         }
     }
 
@@ -118,6 +147,7 @@ W3dAnimation parse_animation(const std::vector<uint8_t>& payload) {
         channel.bits = rd32(&payload[start + 32]);
         const size_t streamBytes = rd32(&payload[start + 36]);
         const size_t streamOff = rd32(&payload[start + 40]);
+        channel.components = rd32(&payload[start + 12]);
         if (baseOff + 16 > payload.size()) continue;
         if (streamOff + streamBytes > payload.size()) continue;
 

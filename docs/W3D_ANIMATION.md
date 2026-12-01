@@ -333,33 +333,77 @@ if (modelPass.hasMoveClip(model)) { /* 可以移动 */ }
 
 两次相隔 1 秒的截图：同盟国多用途步兵战车沿圈走了一段，朝向跟着切线转。
 
-### 7.5 角色骨架的片段被拒收（V17）
+### 7.5 角色片段整片丢掉的真因：4 位增量流（V19 更正）
 
-修好骨骼表对齐（见 `W3D_MESH_FORMAT.md` 7.2）之后，步兵的**静止姿态**正常了，但一
-播片段又塌成一团。把片段逐通道拆开量转角，问题一目了然：
+V17 曾判定「角色片段恒带 180° 基翻转，只能整条拒收」。**这个结论是错的**，症状
+对得上，病因认错了。真实原因是块头里的 `bits` 字段：增量要么是 8 位（每分量
+1 + 16 = 17 字节），要么是 **4 位**（1 个滤波字节 + 16 个半字节 = 9 字节）。
 
 ```
-SUANTIVEHICLEINFANTRY_BIDA   17 通道，其中 3 条首末帧都是 180°
-SUANTIVEHICLEINFANTRY_AIDA   25 通道，1 条恒 180°
-ABAIRFIELD_BLD_BLD           10 通道，最大 90°→0°（转开顶盖）
-AUANTIVEHICLEVEHICLETECH3_IDLA  5 通道，360°（= 单位四元数，等于没转）
+bits=8   packet = 4 分量 × 17 = 68 字节       （建筑、载具、步兵的 _RUNA）
+bits=4   packet = 4 分量 ×  9 = 36 字节       （步兵的 _BIDA / _AIDA 等）
 ```
 
-「整条片段里恒定 180°」不是姿势，是**烘进记录里的坐标系翻转**。拿它去驱动这套
-骨架，每个顶点组会绕错轴转，模型立刻散成平面。所以构建时加了一条判据：任一通道
-首末帧的 `|w| < 0.02`（即 180°）就把整条片段丢掉。
+解码器只认 68 字节一种步长。遇到 4 位流时 `packets = size / 68` 算出 0 条或错位，
+读出来的四元数一路积分到 (x,0,z,0) 这种状态——`|w| ≈ 0` 看起来正好是「180° 基
+翻转」，于是被 V17 的判据整条丢掉。实际上**数据没错，是步长没对上**。
 
-统计上这条判据很干净：全部 21 条角色片段（步战、步兵、特工、渗透者）都命中，
-建筑和载具一条都不命中，只有 `SUANTIVEHICLEVEHICLETECH3_DOOROPEN` 与
-`ABBARRACKS_GAG` 两条非角色片段被误伤——丢掉的代价小于画错。
+V19 按 `bits` 与 `VectorLen`（块头 +12，之前一直被忽略）算步长：
 
-结果：`model pass loaded 36 meshes, 31 animated`（此前 34），角色退回静止姿态
-（正确站姿），载具和建筑照常播放。
+```cpp
+const uint32_t comps = clamp(channel.components, 1, 4);
+const bool wide = channel.bits != 4;
+const size_t compBytes = wide ? 17 : 9;
+const size_t packetBytes = compBytes * comps;     // 68 / 36 / 17 / 9 ...
+```
+
+4 位的半字节是**有符号 -8..7、高半字节在前**。判据很硬：18 个 packet 累加完之后
+每个四元数的模长都还在 0.996..1.000 之间（见下表），错一位就会散掉。
+
+```
+SUANTIVEHICLEINFANTRY_BIDA（286 帧，17 条 4 位 + 3 条 8 位）
+  pivot=4 bits=4  norm 0.9958..1.0000  w0=+0.814 wN=+0.814
+  pivot=8 bits=4  norm 0.9999..1.0000  w0=+0.358 wN=+0.358
+  pivot=11 bits=8 norm 1.0000..1.0000  w0=+0.868 wN=+0.865
+```
+
+修好之后把 V17 那条拒收判据删掉，角色片段全部回来：
+
+```
+animated model 2 clips=4 start=SUANTIVEHICLEINFANTRY_BIDA frames=210 move=SUANTIVEHICLEINFANTRY_RUNA
+animated model 8 clips=5 start=JUANTIVEHICLEINFANTRY_BIDA frames=332 move=JUANTIVEHICLEINFANTRY_RUNA
+model pass loaded 36 meshes, 34 animated          （V17 是 31）
+unit pass: 7 of 7 instances can travel            （步兵也能动了）
+```
+
+**`VectorLen` 不是 4 的通道是平移轨道。** 块头 +12 实测有 1 / 4 两种值，1 的那
+些 `stream_bytes = 帧数/16 × 17`，正好是一个分量。它们驱动骨骼的位移（跑动时的
+上下颠簸），本版解出来但**还没接到骨骼链上**——`W3dClip.translations` 只做计数。
+所以现在的动作有旋转、没有位移，跑步时不上下起伏。
 
 ![tesla trooper](unit-infantry.png)
 
 苏军反载具步兵（磁暴步兵）在设备上的静止姿态：头部、护肩、双臂、双腿都可辨认。
 T 字站姿是绑定姿态本身，不是渲染错误。
+
+### 7.5b 仍未定的：角色姿态的合成语义
+
+建筑和载具在 `world = parent · T(pivot) · (R_bind · R_anim)` 下是对的（机场顶盖
+正好转 90°，见 7.4 的截图），角色用同一条式子却明显前倾。把三种候选都试了一遍，
+在同一动画帧、同一机位下截图对比：
+
+| 语义 | 表达式 | 结果 |
+| --- | --- | --- |
+| replace | `R_anim` | 与下面两种差别很小（259 px），同样前倾 |
+| bone space | `R_bind · R_anim` | 建筑已验证正确，角色仍前倾 |
+| parent space | `R_anim · R_bind` | 差别同样很小 |
+
+三者差别很小说明前倾**来自片段本身**而不是合成顺序：脊柱 4/5/6 三根骨的绑定
+旋转只有 2°~13°，三种语义在这种情况下几乎等价，而它们的动画值本身就有 20°~30°
+的前倾量。要么这位磁暴步兵的战斗待机姿势就是驼着背端着线圈炮，要么还差一层
+坐标基变换没找到。要判定得先解出 `W3DHierarchy` 与动画骨架的基变换关系，本版
+不做结论，只把 `--ez frame N`（把动画钉在某一帧）留在代码里，方便两版之间做
+像素级对比。
 
 ### 7.6 点击选中与移动命令（V18）
 
@@ -437,15 +481,14 @@ model 3 SUANTIVEHICLEVEHICLETECH3_MOVA -> SUANTIVEVEHICLETECH3_IDLA (stopped)   
   没有骨架就没有动画，退回静止姿态。
 - 单个条目的片段表是「记录名 → 网格」反查得来的，若两条记录共用同一份网格，
   片段的归属会取第一个命中的，可能出现门动画挂到主体上。
-- 角色骨架目前只能摆绑定姿态：片段被 7.5 的判据整条拒收，行走/攻击还看不到。
-  真正的解法是把翻转的那一层（很可能与 `p0/p1` 双位置流有关）解出来再做基变换，
-  而不是丢片段。
+- 角色姿态仍有前倾（7.5b）：片段能播、能切，但合成语义没定死，几何上看还不像
+  正常的站立/行走。改判据之前必须先解出动画骨架与 `W3DHierarchy` 的基变换关系。
 - 同一模型的所有实例共用一个顶点缓冲，因此同一类型的多个单位相位是锁死的；
   它们位置各异，但抬腿的瞬间一致。
 - 移动命令没有寻路、没有碰撞、没有地形高度跟随：单位走直线，会穿建筑、下水。
   地形高度在渲染时是抬着的（`modelScale`），单位 y 一直用出生点的高度。
 - 选中没有视觉反馈（没有选中框、没有血条），只能靠状态栏那行字判断选中的是哪个。
-- `AlliedAntiVehicleVehicleTech3` 的待机片段 `_IDLA` 被 7.5 的判据拒收，只剩
-  `_MOVA`，所以它「一出生就在行驶」——`playingMove` 初值为 true，永远不切回待机。
-  同理 `AlliedAntiNavyShipTech1`、`JapanAntiVehicleVehicleTech1` 一条片段都没留下，
-  变成不能移动的静态模型。
+- 平移轨道（`VectorLen` 1..3）解出来了但没接进骨骼链，跑动时没有上下起伏，
+  也拿不到真正的根位移。
+- `AlliedAntiNavyShipTech1`、`JapanAntiVehicleVehicleTech1` 在包里一条片段都没有
+  （构建时就没挂上），它们是不能移动的静态模型。

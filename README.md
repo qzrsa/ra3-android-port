@@ -41,6 +41,7 @@
 | 动画播放 | `0x77f97305` 压缩四元数通道解出来的姿态已经进渲染循环：`w3dskin` 缓存「网格+骨架+多片段」，JNI 把每帧姿态直接写进绘制用的 DirectByteBuffer，`ModelPass` 用统一墙钟推进并按片段切换。模型包 v5 每条目带一张片段表，建造动画播一次后自动转 `_IDLA` / `_GAG`，见 `docs/anim-airfield-build.png` |
 | 单位 | 带移动片段的条目就是单位：载具 `_IDLA`/`_MOVA`，步兵 `_BIDA`/`_RUNA`。`ModelPass` 每帧比对实例位移来决定播移动还是待机，`TerrainRenderer` 给它一条演示巡逻航线。角色骨架的片段恒带 180° 基翻转，构建时整条拒收，步兵保留正确绑定姿态，见 `docs/unit-patrol.png` |
 | 指挥单位 | 点单位选中、选中后点地面下达移动命令：拾取把几何位置经同一 MVP 投影回屏幕（命中圈 44 px），地面点由相机轨道状态解射线求交（不反解 MVP）。文字面板改成浮在视口之上，视口尺寸恒定，触摸与画面 1:1，见 `docs/unit-command.png` |
+| 4 位增量流 | 动画块的 `bits` 字段决定增量是 8 位（17 字节/分量）还是 4 位（9 字节/分量，有符号半字节、高半字节在前），步长再乘块头 `VectorLen`。早前把 4 位流按 68 字节读，解出 `w≈0` 的四元数，被误判成「坐标系翻转」整条拒收；按步长解之后角色片段全部回来：`model pass loaded 36 meshes, 34 animated`，步兵能跑（`_BIDA`→`_RUNA`），见 `docs/W3D_ANIMATION.md` §7.5 |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |
 
 ## 目录

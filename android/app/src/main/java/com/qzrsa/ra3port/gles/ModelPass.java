@@ -99,6 +99,8 @@ public final class ModelPass {
     private final float[] mvp = new float[16];
     private int drawnInstances;
     private boolean animationEnabled = true;
+    /** Debug: pin every model to this frame of its start clip, -1 = play. */
+    private int fixedFrame = -1;
 
     /**
      * Diagnostic switch: drop every clip so the pack's own vertices are drawn
@@ -318,6 +320,11 @@ public final class ModelPass {
         }
     }
 
+    /** Freezes playback on one frame so screenshots of a pose are comparable. */
+    public void setFixedFrame(int frame) {
+        fixedFrame = frame;
+    }
+
     private void updateAnimation() {
         if (animatedModels == 0 || packPath == null) return;
         final long now = System.nanoTime();
@@ -329,7 +336,8 @@ public final class ModelPass {
             // Locomotion: units swap to their move segment while they travel and
             // back to the idle loop when they stop. Buildings have no move clip,
             // so they never enter this branch.
-            if (moveClip[i] >= 0 && !isBuild(clipNames[i][clip]) && modelMoved[i] != playingMove[i]) {
+            if (fixedFrame < 0 && moveClip[i] >= 0 && !isBuild(clipNames[i][clip])
+                    && modelMoved[i] != playingMove[i]) {
                 final int next = modelMoved[i] ? moveClip[i] : idleLoop[i];
                 if (next >= 0 && next != clip) {
                     Log.i(TAG, "model " + i + " " + clipNames[i][clip] + " -> "
@@ -344,7 +352,8 @@ public final class ModelPass {
             }
 
             final int frames = clipFrames[i][clip];
-            final int raw = (int) ((now - clipStartNanos[i]) / 1.0e9f * clipFps[i][clip]);
+            final int raw = fixedFrame >= 0 ? fixedFrame
+                    : (int) ((now - clipStartNanos[i]) / 1.0e9f * clipFps[i][clip]);
             int frame;
             if (clipLoop[i][clip]) {
                 frame = raw % frames;

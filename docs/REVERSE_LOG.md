@@ -1206,3 +1206,62 @@ model 3 SUANTIVEHICLEVEHICLETECH3_MOVA -> SUANTIVEHICLEVEHICLETECH3_IDLA (stoppe
 
 **下一步**：角色骨架的翻转层（`|w|=0` 那层）解出来，把 7.5 的拒收判据换成正交化
 基变换，让步兵真的走起来。
+
+## V19 —— 4 位增量流：角色片段全部回来，步兵会跑了（2026-12-01）
+
+V17 有一处误判要更正。当时看到角色片段解出的四元数 `|w| ≈ 0`（= 180°），判定
+「角色片段烘了基翻转，只能整条拒收」。**数据没错，是步长没对上。**
+
+块头 +32 是 `bits`：8 位增量时每分量 1 + 16 = 17 字节，4 位增量时 1 + 8 = 9 字节
+（有符号半字节，高半字节在前）。解码器只认 8 位的 68 字节包，遇到 4 位流时
+`packets = size / 68` 直接算错，四元数一路积分到 (x,0,z,0)，看起来就像恒 180°。
+
+```
+bits=8  packet = 4 × 17 = 68        （建筑、载具、步兵 _RUNA）
+bits=4  packet = 4 ×  9 = 36        （步兵 _BIDA / _AIDA，286 帧里有 17 条）
+```
+
+块头 +12 的 `VectorLen` 之前一直被忽略，它同时乘进步长：值为 1 的通道是**平移
+轨道**（`stream_bytes = 帧数/16 × 17`，正好一个分量），驱动骨骼位移。
+
+修法是按 `bits` 与 `VectorLen` 算 `packetBytes`，4 位时按半字节取有符号增量。
+判据很硬：18 个 packet 累加完之后，每个四元数的模长仍在 0.996..1.000
+（`SUANTIVEHICLEINFANTRY_BIDA` 17 条 4 位通道，模长全部达标）。
+
+删掉 V17 的拒收判据后：
+
+```
+animated model 2 clips=4 start=SUANTIVEHICLEINFANTRY_BIDA frames=210 move=SUANTIVEHICLEINFANTRY_RUNA
+animated model 6 clips=3 start=AUANTIVEHICLEINFANTRY_BIDA frames=286
+animated model 8 clips=5 start=JUANTIVEHICLEINFANTRY_BIDA frames=332
+model pass loaded 36 meshes, 34 animated           （V17 是 31）
+unit pass: 7 of 7 instances can travel             （步兵也算单位了）
+```
+
+设备实测一次完整闭环：
+
+```
+tap 913,504 of 1826x1008 -> unit 5 (selected -1)
+order: selected instance 5 (SovietAntiVehicleInfantry)
+order: unit 5 -> -0.007,0.039 (0.036 away)
+model 2 SUANTIVEHICLEINFANTRY_BIDA -> SUANTIVEHICLEINFANTRY_RUNA (moving)
+model 2 SUANTIVEHICLEINFANTRY_RUNA -> SUANTIVEHICLEINFANTRY_BIDA (stopped)
+frame 16.7 ms (60 fps) animated=34 skin=129 us
+```
+
+**姿态还不对**：几何上士兵明显前倾。试了三种合成语义（`R_anim` / `R_bind·R_anim`
+/ `R_anim·R_bind`），在同一动画帧同一机位下截图对比，三者差别只有 259 px——
+说明前倾来自片段本身而不是合成顺序（脊柱三根骨的绑定旋转只有 2°~13°，三种写法
+几乎等价，而动画值本身就有 20°~30°）。要么这就是磁暴步兵端炮的战斗待机，要么
+还差一层基变换没解出来。本版不下结论，把 `--ez frame N`（钉住动画帧）留在代码里
+方便逐帧对比。
+
+**调试开关**（三个都是给截图比对用的）：
+
+```
+--ef dist 0.045     相机轨道距离（近平面会跟着缩小，否则近距离全被裁掉）
+--ef pitch 0.15     相机仰角
+--ez frame 0        把每个模型钉在片段的第 N 帧
+```
+
+**下一步**：把平移轨道接进骨骼链（跑步时的上下起伏），再定角色合成语义。

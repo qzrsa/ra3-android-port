@@ -9,12 +9,12 @@ binary `Data/ra3_1.12.game`.
       +0   u32  tag = 0x77f97305
       +4   u32  version = 3
       +8   u32  NumFrames       (rounded up to a multiple of 16)
-      +12  u32  VectorLen = 4
+      +12  u32  VectorLen        4 = quaternion, 1..3 = translation track
       +16  u32  Pivot (bone index)
       +20  f32  Scale
       +24  u32  = 4
       +28  u32  base_off        -> 4 initial floats, always block + 44
-      +32  u32  = 8             eight-bit deltas (4-bit flavour uses 4)
+      +32  u32  bits            8 = one byte per delta, 4 = packed nibbles
       +36  u32  stream_bytes    always 68 bytes per 16 frames
       +40  u32  stream_off      always block + 60
       +44  f32[4] initial value (the pose the deltas integrate away from)
@@ -40,8 +40,9 @@ so each component integrates independently as
 
     value(frame) += delta * filtertable[index] * Scale * 0.0625
 
-and the four components share a 68-byte packet stride, component c starting
-at packet*68 + c*17.
+and the components share a packet stride of VectorLen * (1 + 16) for eight-bit
+deltas or VectorLen * (1 + 8) for four-bit ones, component c starting at
+packet*stride + c*component_bytes.
 
 `filtertable` is generated lazily at 0x99bda0 into 0xcb8840: sixteen powers
 of ten (1e-8 .. 1e7) followed by 240 entries
@@ -114,11 +115,26 @@ def decode(channel):
 
     Returns (list of per-frame quaternions, list of per-packet filter indices).
     Values are normalised on the way out; the raw integration is already unit
-    to within 4e-4, so normalising only removes accumulated 8-bit noise.
+    to within 4e-4, so normalising only removes accumulated delta noise.
+
+    Two stream flavours exist, chosen by the block's `bits` field:
+
+        bits=8   one byte per delta   -> 1 + 16 = 17 bytes per component
+        bits=4   two deltas per byte  -> 1 +  8 =  9 bytes per component
+
+    and the packet stride is that times `VectorLen`. Most character clips use
+    the 4-bit flavour; reading them with the 8-bit stride produced quaternions
+    with w = 0 at both ends, which an earlier revision mistook for a baked-in
+    180 degree basis flip and threw the whole clip away. See
+    docs/W3D_ANIMATION.md 7.5.
     """
     stream = channel["stream"]
     gain = channel["scale"] * DELTA_GAIN
-    packets = min(len(stream) // PACKET_BYTES, (channel["frames"] + 15) // 16)
+    comps = max(1, min(4, channel.get("vector_len") or 4))
+    wide = channel.get("bits", 8) != 4
+    comp_bytes = COMP_BYTES if wide else 9
+    packet_bytes = comp_bytes * comps
+    packets = min(len(stream) // packet_bytes, (channel["frames"] + 15) // 16)
     acc = list(channel["initial"])
     values = []
     indices = []
@@ -126,13 +142,20 @@ def decode(channel):
     for packet in range(packets):
         rows = [[0.0] * 4 for _ in range(PACKET_FRAMES)]
         idx_row = []
-        for comp in range(4):
-            base = packet * PACKET_BYTES + comp * COMP_BYTES
+        for comp in range(comps):
+            base = packet * packet_bytes + comp * comp_bytes
             idx = stream[base]
             idx_row.append(idx)
             filt = TABLE[idx] * gain
             for k in range(PACKET_FRAMES):
-                acc[comp] += struct.unpack_from("<b", stream, base + 1 + k)[0] * filt
+                if wide:
+                    delta = struct.unpack_from("<b", stream, base + 1 + k)[0]
+                else:
+                    packed = stream[base + 1 + (k >> 1)]
+                    delta = (packed >> 4) if (k & 1) == 0 else (packed & 0x0F)
+                    if delta >= 8:
+                        delta -= 16
+                acc[comp] += delta * filt
                 rows[k][comp] = acc[comp]
         values.extend(rows)
         indices.append(idx_row)
