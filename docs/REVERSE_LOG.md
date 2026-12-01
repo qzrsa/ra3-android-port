@@ -296,3 +296,36 @@ PC 与手机 atlas CRC 完全一致；俯视预览已能辨认道路、建筑地
 
 - 地形层已接近「资源正确」：纹理选块、光照、相机、对象位置都与原始数据对齐。
 - 模型（`.w3x`）尚未解出；`ObjectsList` 目前只用于放置点标记，下一步是把对象名映射到模型资源。
+
+## V6：资产流格式与对象实体化
+
+**新解出的格式（详见 `docs/ASSET_STREAM_FORMAT.md`）**
+
+- `StaticStream.big` 的四件套：`static.bin`（320,187,612 解压）、`static.imp`（106,072 未压缩）、`static.manifest`（476,438 → 1,557,180）、`static.relo`（563,466 → 6,082,908）。`.manifest`/`.relo` 用 `10 FB` 常规 RefPack 头，`.bin` 用 `90 FB` 宽头；三者共用魔数 `0xA0367219`。
+- `.manifest` = 头部 48 字节 + **48 字节/12 u32 定长记录**（+0x00 类型哈希、+0x04 id 哈希、+0x08 bundle 哈希、+0x0C 数据哈希、+0x18 名称表累计结束偏移、+0x20 记录长度、+0x24 元素尺寸 8）+ 偏移 `0x0D6A39` 起的 NUL 分隔名称表。
+- 名称表 **17,052 条**：`.xml` 2,738、`.w3x` 2,274、`art:` 前缀 3,156。`+0x18` 的差值与上一条名字长度 + NUL 完全吻合（34/68/105/148 对应 `ArmorTemplate:A01_CoastalGunArmor` 等），但名称表起始有 1 字节游离数据导致整体偏移差 2 字节，记录↔名称自动对齐尚未收口。
+- `.imp` 是 13,258 项 ×8 字节的桶表（`0xFFFFFFFF` 为空桶 4,374 个），不是 `(offset,size)` 也不是 `(hash,value)`；与 manifest 记录数 18,303 不对应。
+- `.cdata` 命名 `<类型哈希>.<bundle 哈希>.<part 哈希>.<data 哈希>.cdata`，类型哈希可用 `WBStringHashes_12.big` 反查：`0x9312B9AC = OnDemandTexture`（114 块，16 字节头后直接是裸 DDS，4 MiB+176 / 1 MiB+176 定长分片）、`0xA70BC1D6 = PathMusicTrack`（2 块，1,052,160 / 241,651,072）、`0x2D97C0CA = Track`。**模型不在 cdata 里。**
+- `data\stringhashes.xml`（4,308,927 字节）直接给出 60,792 条 `Text → Hash` 对照，可用于哈希反查。前向函数仍未破解：标准 CRC32、无反射 CRC32（0x04C11DB7）、FNV-1a、djb2、sdbm 及 `×33/31/37/131/65599` 一族 × 初值 {0,5381,0x811C9DC5,0xFFFFFFFF} × 大小写，全部不匹配 `OnDemandTexture → 0x9312B9AC`。
+
+**对象实体化**
+
+- 新增 `native_probe types <mapbig> <entry>`：按类型名排序输出对象直方图。tutorial 地图 1,963 个对象 / **125 种类型**。
+- 词表证明绝大多数对象不是可见实体：`*Waypoints/Waypoint` 72、`Amb*` 音源 38、地面贴花（`TokyoHarborSidewalk01` 242 个、`HavanaSidewalk03`、`GenevaRoadMarkings01`、`HV_STREETSEGMENT*`、`Scorch`）约 709 个。V5 的"彩色碎屑"就是把这些都画成点了。
+- 过滤后 1,127 个对象绘制为带朝向的立体盒，占地/高度来自类型关键字表，配色按阵营（Allied 蓝灰 / Soviet 砖红 / Japan 米白 / Tutorial 土黄），景物在苔绿-枯草-石灰间取值。
+- 点击拾取：对象中心经 MVP 投影到屏幕，48px 内取最近，命中后画亮黄色框并在 UI 显示 `选中: <类型> @ <x>, <y>`。实测 `MR_TREE01 @ 1106, 2659`。
+- 着色器加入线性雾（`FogSettings`）与相机位置 uniform；水面按 `GlobalWaterSettings` 高度条件生成。
+
+**设备实测（192.168.11.111:5555）**
+
+```
+native terrain 360x360 chunks=25 textures=23 elev=3328..5376
+               rgba_crc32=00d7b875 atlas=1024x2048 atlas_crc32=57ebff51
+mesh 360x360 quads 32041 atlas 1024x2048 tex 1 objects 1127/1963 water on@200 fog off
+```
+
+**下一步**
+
+1. 收口 manifest 记录 ↔ 名称表对齐（只差名称表起始那 1–2 个字节），打通 `art:*.w3x` → 记录 → `.bin` 偏移，才能拿到真实模型。
+2. `.w3x` 容器本身仍未解析；`ra3_1.12.game` 里的加载器是唯一可靠入口。
+3. 对象占地目前是启发式，拿到模型后可换成真实 OBB。

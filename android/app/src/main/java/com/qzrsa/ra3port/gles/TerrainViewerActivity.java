@@ -13,8 +13,10 @@ import android.widget.TextView;
 import com.qzrsa.ra3port.NativeBridge;
 
 /**
- * Displays a native-decoded RA3 map height field as an interactive GLES mesh.
- * One finger orbits, two fingers pan, pinch zooms, double tap resets the camera.
+ * Displays a native-decoded RA3 map as an interactive GLES scene: terrain mesh
+ * with the real tile atlas, extruded object boxes, map lighting, fog and water.
+ * One finger orbits, two fingers pan, pinch zooms, double tap resets the camera
+ * and a single tap selects the object under the finger.
  */
 public class TerrainViewerActivity extends Activity {
     public static final String EXTRA_BIGPATH = "bigpath";
@@ -24,8 +26,14 @@ public class TerrainViewerActivity extends Activity {
 
     private TerrainRenderer renderer;
     private ScaleGestureDetector scaleDetector;
+    private TextView info;
+    private String baseInfo = "";
+    private String pickedInfo = "";
     private float lastX;
     private float lastY;
+    private float downX;
+    private float downY;
+    private long downMs;
     private long lastTapMs;
 
     @Override
@@ -48,10 +56,10 @@ public class TerrainViewerActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
-        title.setText("RA3 原生地形 / GLES 网格（单指旋转·双指平移·捏合缩放·双击复位）");
+        title.setText("RA3 原生地形 / GLES 场景（单指旋转·双指平移·捏合缩放·双击复位·单击选中）");
         title.setTextSize(14f);
         title.setPadding(12, 12, 12, 6);
-        TextView info = new TextView(this);
+        info = new TextView(this);
         info.setTextSize(12f);
         info.setPadding(12, 0, 12, 8);
         GLSurfaceView view = new GLSurfaceView(this);
@@ -81,13 +89,27 @@ public class TerrainViewerActivity extends Activity {
                 case MotionEvent.ACTION_DOWN:
                     lastX = event.getX();
                     lastY = event.getY();
-                    final long now = System.currentTimeMillis();
-                    if (now - lastTapMs < 320) renderer.resetCamera();
-                    lastTapMs = now;
+                    downX = lastX;
+                    downY = lastY;
+                    downMs = System.currentTimeMillis();
+                    if (downMs - lastTapMs < 320) renderer.resetCamera();
+                    lastTapMs = downMs;
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                     lastX = averageX(event);
                     lastY = averageY(event);
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (event.getPointerCount() == 1
+                            && System.currentTimeMillis() - downMs < 260) {
+                        final float dx = event.getX() - downX;
+                        final float dy = event.getY() - downY;
+                        if (dx * dx + dy * dy < 14f * 14f) {
+                            renderer.pickAt(event.getX(), event.getY());
+                            pickedInfo = renderer.getPickedInfo();
+                            applyInfo();
+                        }
+                    }
                     break;
                 case MotionEvent.ACTION_MOVE:
                     if (event.getPointerCount() >= 2 && !scaleDetector.isInProgress()) {
@@ -137,19 +159,34 @@ public class TerrainViewerActivity extends Activity {
                     runOnUiThread(() -> info.setText("原生地形解码失败：" + summary));
                     return;
                 }
+                final StringBuilder sample = new StringBuilder("object sample:");
+                int shown = 0;
+                for (int i = 0; i < objects.length && shown < 12; ++i) {
+                    final String head = objects[i].split("\\|", 2)[0];
+                    if (head.startsWith("*") || head.toLowerCase(java.util.Locale.US).startsWith("amb")) {
+                        continue;
+                    }
+                    sample.append(' ').append(objects[i]);
+                    ++shown;
+                }
+                Log.i(TAG, sample.toString());
                 if (environment != null) renderer.setEnvironment(environment);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
                 final String envText = environment == null
                         ? "\n环境: 无（使用默认光照）"
                         : String.format(java.util.Locale.US,
-                        "\n环境: ambient %.2f/%.2f/%.2f  sun %.2f/%.2f/%.2f  水高 %.0f",
+                        "\n环境: ambient %.2f/%.2f/%.2f  sun %.2f/%.2f/%.2f  水 %s  雾 %s",
                         environment[0], environment[1], environment[2],
-                        environment[6], environment[7], environment[8], environment[10]);
+                        environment[6], environment[7], environment[8],
+                        environment[9] > 0.5f
+                                ? String.format(java.util.Locale.US, "%.0f", environment[10]) : "无",
+                        environment.length > 12 && environment[11] > 0.5f
+                                ? String.format(java.util.Locale.US, "%.0f", environment[12]) : "无");
                 final String footer = "\natlas " + atlasSize[0] + "x" + atlasSize[1]
-                        + " objects=" + objects.length + "（红=单位/建筑，绿=环境）";
-                runOnUiThread(() -> info.setText(summary + envText + footer
-                        + "\n" + renderer.getStatus()));
+                        + " objects=" + objects.length + "（立体盒按类型着色）";
+                baseInfo = summary + envText + footer;
+                runOnUiThread(this::applyInfo);
                 Log.i(TAG, "GLES terrain " + size[0] + "x" + size[1]
                         + " heights=" + heights.length + " rgba=" + pixels.length
                         + " atlas=" + atlas.length + " uv=" + tileUv.length
@@ -160,6 +197,12 @@ public class TerrainViewerActivity extends Activity {
                 runOnUiThread(() -> info.setText("错误：" + t));
             }
         }, "ra3-terrain-decode").start();
+    }
+
+    private void applyInfo() {
+        final String picked = pickedInfo;
+        info.setText(baseInfo + (picked.isEmpty() ? "" : "\n选中: " + picked)
+                + "\n" + renderer.getStatus());
     }
 
     private static float averageX(MotionEvent event) {

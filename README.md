@@ -21,6 +21,9 @@
 | 地形渲染 | 原生解析 235×310 高度图 + 18 张地形纹理，按 `textureIndex*64+subCell` 取 32×32 子块组成 1024×2048 atlas（CRC `2c1b56c3`），PC/手机一致，GLES 2.0 逐格四边形 + Lambert 光照渲染，见 `docs/TERRAIN_RENDER.md` |
 | 地图环境 | `GlobalLighting` / `GlobalWaterSettings` / `FogSettings` / `NamedCameras` 已解析并驱动渲染，见 `docs/MAP_ENVIRONMENT.md` |
 | 资产流格式 | 大 `.bin` 流使用 `90 FB` + 32 位长度头，`static.bin` 解压 320,187,612 字节校验通过，见 `docs/REFPACK_TGA_FORMAT.md` |
+| 对象实体化 | `ObjectsList` 的 1,963 个对象按类型过滤（丢弃 72 个 waypoint、38 个环境音源、约 709 个地面贴花）后，1,127 个绘制为带朝向的立体盒，占地由类型关键字表给出，配色按阵营区分；单击可拾取并显示 `选中: <类型> @ <x>, <y>`，见 `docs/TERRAIN_RENDER.md` |
+| 雾与水面 | 片元线性雾取自 `FogSettings`，水面按 `GlobalWaterSettings` 高度条件生成，相机位置由视图矩阵仿射逆求得 |
+| 资产流结构 | `manifest` 为 48 字节定长记录 + 17,052 条名称表，`.imp` 为 13,258 项桶表，`.cdata` 命名 `<类型>.<bundle>.<part>.<data>`，`OnDemandTexture`/`PathMusicTrack` 已用 `stringhashes.xml` 反查确认，见 `docs/ASSET_STREAM_FORMAT.md` |
 
 ## 目录
 
@@ -28,6 +31,8 @@
 - `android/app/src/main/java/.../BigArchive.java`：同一格式的 Java 实现，供 APK 使用。
 - `android/app/src/main/java/.../MainActivity.java`：资产选择、解析、提取、兼容层检测、启动脚本生成。
 - `assets/asset-manifest.json`：本地资源盘点结果（归档、条目数、样例路径）。
+- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `map`。
+- `docs/ASSET_STREAM_FORMAT.md`：`StaticStream` 四件套（`.bin` / `.imp` / `.manifest` / `.relo`）与 `.cdata` 块的字段级说明。
 - `tools/analyze_pe.py` / `tools/extract_type_names.py`：二进制静态 triage 与类型名导出。
 - `analysis/`：PE 静态分析 JSON 与引擎类型名清单。
 - `docs/BIG4_FORMAT.md`：容器格式说明。

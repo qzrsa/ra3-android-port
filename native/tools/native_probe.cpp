@@ -236,6 +236,29 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "types") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto objects = parse_objects(big.read(*entry));
+            std::vector<std::string> names;
+            names.reserve(objects.size());
+            for (const auto& object : objects) names.push_back(object.name);
+            std::sort(names.begin(), names.end());
+            std::cout << "objects count=" << objects.size()
+                      << " distinct=" << 0 << "\n";
+            size_t distinct = 0;
+            for (size_t i = 0; i < names.size();) {
+                size_t j = i;
+                while (j < names.size() && names[j] == names[i]) ++j;
+                ++distinct;
+                std::cout << "  " << (j - i) << "\t" << names[i] << "\n";
+                i = j;
+            }
+            std::cout << "distinct=" << distinct << "\n";
+            return 0;
+        }
         if (cmd == "map") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);
