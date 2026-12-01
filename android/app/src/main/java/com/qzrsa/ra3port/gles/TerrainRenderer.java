@@ -1209,6 +1209,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         modelPass.setFixedFrame(frame);
     }
 
+    /** --ez stagger false keeps every instance of a model on the same frame. */
+    public void setStaggerAnimation(boolean on) {
+        modelPass.setStaggerAnimation(on);
+    }
+
+    /** --ez staggerlog true dumps each slot's position-derived phase once. */
+    public void setStaggerLog(boolean on) {
+        modelPass.setStaggerLog(on);
+    }
+
     /** 0 = two sided, 1 = keep CCW, 2 = keep CW. See ModelPass#setCullMode. */
     public void setCullMode(int mode) {
         modelPackCull = mode;

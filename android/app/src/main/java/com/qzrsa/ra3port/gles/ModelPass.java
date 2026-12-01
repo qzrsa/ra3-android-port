@@ -273,6 +273,20 @@ public final class ModelPass {
     private int fixedFrame = -1;
 
     /**
+     * Stagger identical units. Every drawing slot owns a skinned vertex buffer
+     * and samples the clip at a phase derived from its world position, so a row
+     * of soldiers no longer marches in lockstep. The old shared-buffer behaviour
+     * is one debug switch away (--ez stagger false).
+     */
+    private boolean staggerAnimation = true;
+    private ByteBuffer[] slotRaw;
+    private FloatBuffer[] slotFb;
+    private int[] slotModel;            // model last skinned into each slot
+    private int[] slotFrame;            // frame last skinned into each slot
+    private boolean staggerLog;         // one-shot dump of slot phases
+    private boolean staggerLogged;
+
+    /**
      * Diagnostic switch: drop every clip so the pack's own vertices are drawn
      * untouched. Comparing the two tells a broken skin from a broken mesh.
      */
@@ -309,6 +323,13 @@ public final class ModelPass {
         modelVoid = new float[modelCount * 3];
         java.util.Arrays.fill(modelVoid, 0.52f);
         animatedModels = 0;
+        // Slot buffers are sized from the instance list at draw time, which is
+        // not known here; drop the old generation so a new pack cannot reuse
+        // buffers whose model indices no longer mean anything.
+        slotRaw = null;
+        slotFb = null;
+        slotModel = null;
+        slotFrame = null;
         for (int i = 0; i < modelCount; ++i) {
             // Horizontal half-extent of the rest pose: the selection ring has to
             // fit around a tank as well as around a soldier.
@@ -531,6 +552,17 @@ public final class ModelPass {
         fixedFrame = frame;
     }
 
+    /** --ez stagger false keeps every instance of a model on the same frame. */
+    public void setStaggerAnimation(boolean on) {
+        staggerAnimation = on;
+    }
+
+    /** --ez staggerlog true dumps each slot's position-derived phase once. */
+    public void setStaggerLog(boolean on) {
+        staggerLog = on;
+        staggerLogged = false;
+    }
+
     private void updateAnimation() {
         if (animatedModels == 0 || packPath == null) return;
         final long now = System.nanoTime();
@@ -591,6 +623,37 @@ public final class ModelPass {
             clipFrame[i] = frame;
             ++animFrameCounter;
         }
+    }
+
+    /**
+     * Direct buffer owned by drawing slot {@code slot}, sized for a model with
+     * {@code floats} vertex floats. Reallocated only when the slot is new or the
+     * model it now draws is larger than the buffer it had. New slots start with
+     * model -1 so the caller always skins them once before drawing.
+     */
+    private FloatBuffer ensureSlot(int slot, int floats) {
+        if (slotRaw == null) {
+            slotRaw = new ByteBuffer[64];
+            slotFb = new FloatBuffer[64];
+            slotModel = new int[64];
+            slotFrame = new int[64];
+            java.util.Arrays.fill(slotModel, -1);
+        } else if (slot >= slotRaw.length) {
+            final int old = slotRaw.length;
+            final int n = Math.max(slot + 1, old * 2);
+            slotRaw = java.util.Arrays.copyOf(slotRaw, n);
+            slotFb = java.util.Arrays.copyOf(slotFb, n);
+            slotModel = java.util.Arrays.copyOf(slotModel, n);
+            slotFrame = java.util.Arrays.copyOf(slotFrame, n);
+            for (int k = old; k < n; ++k) slotModel[k] = -1;
+        }
+        if (slotFb[slot] == null || slotFb[slot].capacity() < floats) {
+            slotRaw[slot] = ByteBuffer.allocateDirect(floats * 4)
+                    .order(ByteOrder.nativeOrder());
+            slotFb[slot] = slotRaw[slot].asFloatBuffer();
+            slotModel[slot] = -1;
+        }
+        return slotFb[slot];
     }
 
     /** Frames skinned since the pass was loaded, for status readouts. */
@@ -665,15 +728,53 @@ public final class ModelPass {
         }
 
         drawnInstances = 0;
+        final boolean logSlots = staggerLog && !staggerLogged;
         updateMovingState(inst, count);
         updateAnimation();
         for (int i = 0; i < count; ++i) {
             final int o = i * 5;
             final int model = (int) inst[o];
             if (model < 0 || model >= modelCount) continue;
-            final FloatBuffer vb = buffers[model];
+            FloatBuffer vb = buffers[model];
             final ShortBuffer ib = indices[model];
             if (vb == null || ib == null || ib.capacity() == 0) continue;
+
+            // Identical units used to share one skinned buffer and marched in
+            // lockstep. Skin a phase-shifted pose into a slot-owned buffer so
+            // each unit sits at its own point in the clip. The phase comes from
+            // world position, so it survives a change of draw order and a
+            // freeze+frame capture stays reproducible for A/B comparison.
+            if (staggerAnimation && animatedModels > 0
+                    && clipCurrent[model] >= 0 && clipFrame[model] >= 0) {
+                final int frames = clipFrames[model][clipCurrent[model]];
+                if (frames > 1) {
+                    final int px = Math.round(inst[o + 1] * 1000f);
+                    final int pz = Math.round(inst[o + 3] * 1000f);
+                    final int phase = Math.floorMod(px * 73856093 ^ pz * 19349663, frames);
+                    final int base = fixedFrame >= 0 ? fixedFrame : clipFrame[model];
+                    final int frame = Math.floorMod(base + phase, frames);
+                    final FloatBuffer dst = ensureSlot(i, buffers[model].capacity());
+                    if (slotModel[i] != model || slotFrame[i] != frame) {
+                        final long t = System.nanoTime();
+                        if (NativeBridge.nativeModelPackSkin(
+                                packPath, model, clipCurrent[model], frame, slotRaw[i]) >= 0) {
+                            slotModel[i] = model;
+                            slotFrame[i] = frame;
+                            vb = dst;
+                            skinNanos += System.nanoTime() - t;
+                            ++skinCalls;
+                            ++animFrameCounter;
+                            if (logSlots) {
+                                Log.i(TAG, "stagger slot=" + i + " model=" + model
+                                        + " pos=" + inst[o + 1] + "," + inst[o + 3]
+                                        + " phase=" + phase + " frame=" + frame + "/" + frames);
+                            }
+                        }
+                    } else {
+                        vb = dst;
+                    }
+                }
+            }
 
             Matrix.setIdentityM(modelMatrix, 0);
             Matrix.translateM(modelMatrix, 0, inst[o + 1], inst[o + 2], inst[o + 3]);
@@ -716,6 +817,7 @@ public final class ModelPass {
         GLES20.glDisableVertexAttribArray(aNormal);
         GLES20.glDisableVertexAttribArray(aUv);
         if (cullMode > 0) GLES20.glDisable(GLES20.GL_CULL_FACE);
+        if (logSlots) staggerLogged = true;
     }
 
     private void releaseTextures() {

@@ -90,6 +90,10 @@ public class TerrainViewerActivity extends Activity {
         // --ez frame N pins every model to frame N of its clip, so two builds
         // can be compared on an identical pose instead of a random phase.
         renderer.setFixedFrame(getIntent().getIntExtra("frame", -1));
+        // --ez stagger false restores the old lockstep pose. On by default:
+        // each unit of the same type samples its clip at its own phase.
+        renderer.setStaggerAnimation(getIntent().getBooleanExtra("stagger", true));
+        renderer.setStaggerLog(getIntent().getBooleanExtra("staggerlog", false));
         // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.
         // Infantry meshes are double walled and the inner wall's UVs land on the
         // empty half of the sheet, which is what turns a soldier into a striped
