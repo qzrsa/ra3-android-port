@@ -39,7 +39,15 @@ void multiply(const float a[16], const float b[16], float out[16]) {
     std::memcpy(out, tmp, sizeof(tmp));
 }
 
-/** Local transform of one bone: translate(pivot) * rotate(quat) * scale(bone). */
+/**
+ * Local transform of one bone: translate(pivot) * rotate(quat).
+ *
+ * The stored 4x4 is read but not composed: it is a uniform 1.25 on 23 of the
+ * 28 airfield bones and 1.0 on the four corner arms, which is an exporter
+ * artefact rather than a real bone scale. Feeding it into the chain scales the
+ * child pivots by 1.25^depth (up to 2.4x) and the parts no longer meet.
+ * docs/W3D_HIERARCHY.md section 6 has the measurements.
+ */
 void local_matrix(const W3dBone& bone, float out[16]) {
     const float x = bone.quat[0], y = bone.quat[1], z = bone.quat[2], w = bone.quat[3];
     float rot[16];
@@ -54,18 +62,11 @@ void local_matrix(const W3dBone& bone, float out[16]) {
     rot[9] = 2 * (y * z + x * w);
     rot[10] = 1 - 2 * (x * x + y * y);
 
-    // The stored matrix is only scale/rotation and has no translation, so the
-    // three axis lengths are the scale factors.
-    const float* m = bone.matrix;
-    const float sx = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-    const float sy = std::sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
-    const float sz = std::sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
-
     identity(out);
     for (int r = 0; r < 3; ++r) {
-        out[r * 4 + 0] = rot[r * 4 + 0] * sx;
-        out[r * 4 + 1] = rot[r * 4 + 1] * sy;
-        out[r * 4 + 2] = rot[r * 4 + 2] * sz;
+        out[r * 4 + 0] = rot[r * 4 + 0];
+        out[r * 4 + 1] = rot[r * 4 + 1];
+        out[r * 4 + 2] = rot[r * 4 + 2];
     }
     out[3] = bone.pivot[0];
     out[7] = bone.pivot[1];
@@ -170,6 +171,64 @@ void inverse_bind_matrix(const W3dHierarchy& hierarchy, size_t bone, float out[1
     const float* world = hierarchy.world(bone);
     if (!world) return;
     if (!invert(world, out)) identity(out);
+}
+
+size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh) {
+    if (!hierarchy.ok || mesh.skins.size() != mesh.vertices.size()) return 0;
+    const size_t bone_count = hierarchy.bones.size();
+    size_t moved = 0;
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const W3dSkin& skin = mesh.skins[i];
+        if (!skin.any()) continue;
+        W3dVertex& v = mesh.vertices[i];
+        const float p[3] = {v.px, v.py, v.pz};
+        float op[3] = {0, 0, 0};
+        float on[3] = {0, 0, 0};
+        float total = 0.0f;
+        bool any_bone = false;
+        for (int k = 0; k < 4; ++k) {
+            if (skin.weight[k] <= 0.0f) continue;
+            if (skin.bone[k] >= bone_count) continue;  // a bad index must not read past the table
+            const float* m = hierarchy.world(skin.bone[k]);
+            if (!m) continue;
+            any_bone = true;
+            const float w = skin.weight[k];
+            for (int r = 0; r < 3; ++r) {
+                op[r] += (m[r * 4 + 0] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]) * w;
+                on[r] += (m[r * 4 + 0] * v.nx + m[r * 4 + 1] * v.ny + m[r * 4 + 2] * v.nz) * w;
+            }
+            total += w;
+        }
+        if (!any_bone || total <= 1e-6f) continue;
+        v.px = op[0] / total;
+        v.py = op[1] / total;
+        v.pz = op[2] / total;
+        v.nx = on[0] / total;
+        v.ny = on[1] / total;
+        v.nz = on[2] / total;
+        const float len = std::sqrt(v.nx * v.nx + v.ny * v.ny + v.nz * v.nz);
+        if (len > 1e-6f) {
+            v.nx /= len;
+            v.ny /= len;
+            v.nz /= len;
+        }
+        ++moved;
+    }
+    if (moved > 0) {
+        // Refresh the measured box so callers see model-space numbers.
+        for (int a = 0; a < 3; ++a) {
+            mesh.data_min[a] = 1e30f;
+            mesh.data_max[a] = -1e30f;
+        }
+        for (const auto& v : mesh.vertices) {
+            const float p[3] = {v.px, v.py, v.pz};
+            for (int a = 0; a < 3; ++a) {
+                if (p[a] < mesh.data_min[a]) mesh.data_min[a] = p[a];
+                if (p[a] > mesh.data_max[a]) mesh.data_max[a] = p[a];
+            }
+        }
+    }
+    return moved;
 }
 
 bool write_hierarchy_obj(const W3dHierarchy& hierarchy, const std::string& path) {

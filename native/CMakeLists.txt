@@ -8,7 +8,12 @@ add_library(ra3native STATIC
   src/big_archive.cpp
   src/refpack.cpp
   src/tga.cpp
+  src/dds.cpp
   src/map_file.cpp
+  src/skudef.cpp
+  src/big_set.cpp
+  src/w3dmesh.cpp
+  src/w3dhierarchy.cpp
 )
 target_include_directories(ra3native PUBLIC include)
 

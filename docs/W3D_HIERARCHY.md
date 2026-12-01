@@ -25,7 +25,11 @@ W3DContainer:ABAIRFIELD_BLD_SKN     88 字节   ← 把网格和子对象收在�
 W3DAnimation:ABAIRFIELD_BLD_BLD   5,152 字节  ← 动画
 ```
 
-`_SKL` 是骨架、`_SKN` 是蒙皮网格，两者靠名字配对。
+`_SKL` 是骨架、`_SKN` 是蒙皮网格，两者靠名字配对。注意命名不是一条公式：
+机构、防御塔这类是 `SBBARRACKS_SKN` + `SBBARRACKS_SKL`（去掉 `_SKN` 再加
+`_SKL`），机场则多一层 `ABAIRFIELD_BLD_SKN` + `ABAIRFIELD_BLD_SKL`。打包器按
+「原样 + `_skl`」「`_skn`→`_skl`」「去后缀 + `_skl`」三种写法依次试探，
+18 个类型里 17 个能配上（剩下那个是本来就没有骨架的静态网格）。
 
 ## 2. 布局：12 字节头 + 每骨骼 100 字节
 
@@ -79,41 +83,52 @@ rest world bbox (-50.62, -98.70, 0.00) .. (53.99, 99.11, 91.40)
 ## 4. 世界变换怎么算
 
 ```
-local[k]  = translate(pivot) * rotate(quat) * scale(matrix)
+local[k]  = translate(pivot) * rotate(quat)
 world[k]  = (k 是根) ? local[k] : world[parent] * local[k]
 ```
 
-`scale` 从矩阵三个行向量的长度取（`matrix` 没有平移，所以行长就是缩放）。
+**矩阵里的 1.25 不是骨骼缩放，不能进链。** 23 根骨骼的 4x4 是 `1.25 × I`，另外
+5 根是 `1.0 × I`；先按缩放做过一版，结果最深的子骨骼（3 层）把 pivot 偏移放大到
+1.56 倍、4 层到 1.95 倍，零件之间裂开几十个单位。去掉之后装配结果立刻对：
+`SBBARRACKS` 烘焙后的包围盒与 `W3DMesh` 头里的 `header_bbox` **逐位相同**
+`(-43.049,-43.770,-0.051)..(49.853,44.907,76.618)`，`SBTECHSTRUCTURE` 同样相同
+（只差 z 下界 1.18）。
 
-## 5. 还没解决的问题：顶点空间
+## 5. 顶点空间：已解开（V12）
 
-`W3DMesh` 头部给的两个包围盒差别很大：
+结论：**顶点在骨骼局部空间，`i0`/`w0` 就是骨骼下标与权重，装配只需 `world[k]`。**
 
-```
-header_bbox = (-59.684, -89.514, -0.033) .. (59.832, 89.514, 90.163)
-data_bbox   = (-39.981, -41.846, -25.565) .. (39.981,  41.846, 25.565)
-```
+三条独立证据：
 
-`header_bbox` 和上面算出的骨骼 bbox（z 0..91.4）高度吻合，`data_bbox` 只有
-±40 左右——**顶点原始位置不在绑定姿态里**，得经过骨骼变换才能到最终位置。
+1. **`w0` 全是 `(255,0,0,0)`**。9,624 个顶点没有一个混合权重，建筑是纯刚体，
+   每个零件只跟一根骨骼走。
+2. **按 `i0` 分组后，每组都是紧凑的局部几何**。9 组墙块的局部包围盒同为
+   `(-25.9,-5.6,-0.1)..(25.9,5.6,30.1)`，是同一个墙模块在不同骨骼下的副本；
+   若顶点在模型空间，这些组不可能都挤在原点附近。
+3. **落地判据**。烘焙后六个模型的 z 下界全部落到 0 附近，未烘焙时是 −20 ~ −38
+   （整栋楼陷进地里）：
 
-但直接套 `world[k]` 得到的 bbox 是 `(-100, -123, -37)..(103, 138, 121)`，
-明显**大于** `header_bbox`，说明还缺一层。
+   | 模型 | 未烘焙 z 下界 | 烘焙后 z 下界 |
+   |---|---|---|
+   | `SBBARRACKS` | −38.33 | **−0.05** |
+   | `SBPOWERPLANT` | −22.77 | **−0.01** |
+   | `JBBARRACKS` | −30.45 | **0.00** |
+   | `SBTECHSTRUCTURE` | −1.19 | **−0.01** |
+   | `ABPOWERPLANT` | −20.05 | **−0.38** |
 
-可能的原因，尚未验证：
+   `docs/model-bake-compare.png` 是同一栋兵营烘焙前后的对照：左边斜躺、零件互相
+   穿插，右边是两座并排的正经营房。
 
-1. 顶点存的是骨骼局部空间，要乘的是 `world[k] * inverse_bind[k]` 而不是 `world[k]`；
-   但 rest 姿态下两者相乘是单位阵，结果会等于 `data_bbox`，也对不上。
-2. 每个顶点的 `i0` 是**骨骼 remap 表的下标**（记录尾部那串 u16），不是骨骼下标本身。
-   `ABAIRFIELD_BLD_SKN.NEWSKIN` 尾部是 `0000 0005 0006 ... 001c 0000`
-   （26 个 u16，首尾是 0），中间 24 个是 `5..28`——顶点实际用到 24 个骨骼下标
-   `1..24`，与这张表对不上，说明映射还没解对。
-3. 缩放累乘：骨骼 5 的矩阵是 1.25，其子骨骼若也是 1.25，`world` 里的缩放会变成
-   1.5625，顶点被放大——这正好能解释 bbox 偏大。可能需要用「每骨骼自己的
-   scale」而非累乘值。
+**`header_bbox` 不能当基准**。它对 `SBBARRACKS` 和烘焙结果逐位相同，但
+`SBPOWERPLANT` 的 `header_bbox` 就是**顶点原始**包围盒（z 从 −22.8 起），
+`SBWARFACTORY`（无 `i0/w0` 的静态网格）的 `header_bbox` 又与顶点、与骨骼都对不上。
+它只是导出时留下的某个中间值，判对错要看「脚是否在 z=0」。
 
-在把这三个假设验证清楚之前，**不做蒙皮渲染**。静态渲染继续用顶点原始位置
-（建筑是刚体、`w0` 全绑单骨骼，视觉上没有问题，见 `docs/MODEL_RENDER.md`）。
+**唯一没对上的模型：盟军机场**。`ABAIRFIELD_BLD_SKN.NEWSKIN` 分别配
+`ABAIRFIELD`（10 骨骼）/`ABAIRFIELD_BLD_SKL`（28）/`ABAIRFIELD_COL`（29）都试过，
+装配后 x 会到 −106（多半是那块十字形停机坪被绑在带 ±90° 旋转的角楼骨骼 4 上），
+z 下界 −23.5。机场是这套资产里唯一拆成 `_COL`/`_BLD_SKN`/`_PLATFORM`/`_DOOR` 多个
+变体的建筑，留作单独课题；落地偏置由 JNI 的 baseline 兜住，视觉上不出错。
 
 ## 6. 复现
 
@@ -121,10 +136,16 @@ data_bbox   = (-39.981, -41.846, -25.565) .. (39.981,  41.846, 25.565)
 # 提取载荷
 native_probe payload <static.big> data/static.manifest data/static.bin \
     W3DHierarchy:ABAIRFIELD_BLD_SKL hier.raw
+native_probe payload <static.big> data/static.manifest data/static.bin \
+    W3DMesh:ABAIRFIELD_BLD_SKN.NEWSKIN mesh.raw
 
-# 解析并导出骨架线段 OBJ
+# 骨架线段 OBJ
 native_probe hier hier.raw skeleton.obj
+
+# 烘焙静止姿态，打印 rest/header 两个包围盒
+native_probe skinmesh mesh.raw hier.raw posed.obj
 ```
 
 `native/include/w3dhierarchy.hpp` 提供 `parse_w3d_hierarchy()`、
-`inverse_bind_matrix()`（按需取逆）与 `write_hierarchy_obj()`。
+`inverse_bind_matrix()`（按需取逆）、`bake_rest_pose()`（把蒙皮网格装配到模型
+空间）与 `write_hierarchy_obj()`。

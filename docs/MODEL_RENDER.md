@@ -138,3 +138,54 @@ adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
   `DiffuseTexture` 的 mip 0。
 - 这张 tutorial 图 `ObjectsList` 里几乎不摆建筑（建筑由脚本运行时建造），
   所以"类型 → 模型"只命中 5 个步兵摆位，建筑验证靠 `gallery`。
+
+## 6. 静止姿态烘焙（V12）
+
+**问题**：建筑原来是「一堆零件堆在原点」。`W3DMesh` 的顶点在**骨骼局部空间**，
+`i0`/`w0` 指明每颗顶点跟哪根骨骼走（实测全是单骨骼刚体，权重 255/0/0/0）。
+直接画顶点，等于把所有零件摆到同一个原点。
+
+**做法**：打包时把骨架一起带上，加载时先烘焙静止姿态，再走原来那条
+「Z-up → Y-up + 基线归零」流水线。
+
+```
+modelpack  →  tutorial.pak (RA3MPK02)
+   类型名 + mesh 载荷 + tex 载荷 + **hierarchy 载荷**
+NativeBridge.nativeModelPackMesh → parse_w3d_mesh + parse_w3d_hierarchy
+                                 → bake_rest_pose()   ← V12
+                                 → (x,z,-y) + baseline
+```
+
+骨架名从网格 stem 推：
+
+```
+sbbarracks_skn      -> sbbarracks_skl
+abairfield_bld_skn  -> abairfield_bld_skl
+```
+
+试法依次是「原样 + `_skl`」「`_skn`→`_skl`」「去掉 `_bld_skn`/`_skn`/`_bld` 再加
+`_skl`」；`tutorial_advanced_smith` 的 18 个类型里 17 个配上骨架，剩下那个
+（`SovietWarFactory`）本来就没有 `i0/w0`，是静态网格。
+
+**效果**（设备日志）
+
+```
+pack mesh 16 baked=4871 baseline=-0.051 verts=4871 bbox=92.9x88.7x76.7  SovietBarracks
+pack mesh 13 baked=5884 baseline=-1.188 verts=5884 bbox=112.6x111.2x119.9 SovietTechStructure
+pack mesh 14 baked=0    baseline=-41.150 verts=8487 bbox=72.8x78.3x75.3  SovietWarFactory
+```
+
+`baked` 等于顶点数就是整栋装配完成；`baseline` 从 −38.3 变成 −0.05，说明楼不再
+陷进地里。对照图 `docs/model-bake-compare.png`（左：未烘焙，斜躺且零件互插；
+右：烘焙后，两座并排营房），场景截图 `docs/model-baked.png`。
+
+**打包命令没变**，只是产物标识从 `RA3MPK01` 变 `RA3MPK02`，旧包会被判为非法：
+
+```bash
+native_probe modelpack Data/StaticStream.big data/static.manifest data/static.bin \
+  Data/MapsTutorial.big \
+  "data\maps\official\tutorial_advanced_smith\tutorial_advanced_smith.map" \
+  tutorial.pak
+```
+
+（`BigArchive::find` 不认正斜杠，条目名要用 `\`。）

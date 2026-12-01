@@ -35,6 +35,13 @@ std::string hex32(uint32_t value) {
     return oss.str();
 }
 
+/** "abairfield_bld_skn" + ("_bld_skn" -> "_bld_skl") -> "abairfield_bld_skl". */
+std::string replace_suffix(const std::string& in, const std::string& from, const std::string& to) {
+    if (in.size() < from.size()) return {};
+    if (in.compare(in.size() - from.size(), from.size(), from) != 0) return {};
+    return in.substr(0, in.size() - from.size()) + to;
+}
+
 std::vector<uint8_t> read_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot open " + path);
@@ -756,6 +763,34 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (cmd == "skinmesh") {
+            // skinmesh <mesh.raw> <hierarchy.raw> [out.obj]
+            if (argc < 4) return 2;
+            auto mesh = ra3::parse_w3d_mesh(read_file(argv[2]));
+            if (!mesh.ok) throw std::runtime_error("mesh parse failed: " + mesh.error);
+            const auto hierarchy = parse_w3d_hierarchy(read_file(argv[3]));
+            if (!hierarchy.ok) throw std::runtime_error("hierarchy parse failed: " + hierarchy.error);
+            std::cout << "bones=" << hierarchy.bones.size()
+                      << " skins=" << mesh.skins.size()
+                      << " raw_bbox=(" << mesh.data_min[0] << ',' << mesh.data_min[1] << ','
+                      << mesh.data_min[2] << ")..(" << mesh.data_max[0] << ',' << mesh.data_max[1]
+                      << ',' << mesh.data_max[2] << ")\n";
+            const size_t moved = ra3::bake_rest_pose(hierarchy, mesh);
+            std::cout << std::fixed << std::setprecision(3)
+                      << "baked=" << moved << " of " << mesh.vertices.size()
+                      << " rest_bbox=(" << mesh.data_min[0] << ',' << mesh.data_min[1] << ','
+                      << mesh.data_min[2] << ")..(" << mesh.data_max[0] << ',' << mesh.data_max[1]
+                      << ',' << mesh.data_max[2] << ")\n";
+            std::cout << "header_bbox=(" << mesh.bbox_min[0] << ',' << mesh.bbox_min[1] << ','
+                      << mesh.bbox_min[2] << ")..(" << mesh.bbox_max[0] << ',' << mesh.bbox_max[1]
+                      << ',' << mesh.bbox_max[2] << ")\n";
+            if (argc > 4) {
+                std::cout << (ra3::write_obj(mesh, argv[4], "") ? "wrote " : "failed ")
+                          << argv[4] << "\n";
+            }
+            return 0;
+        }
+
         if (cmd == "tex") {
             // tex <payload-file> [out.ppm]
             if (argc < 3) return 2;
@@ -806,7 +841,7 @@ int main(int argc, char** argv) {
             }
             // Stem -> record index. Object type names reach the art through the
             // AB/SB/JB (buildings) and AU/SU/JU (units) faction prefixes.
-            std::map<std::string, size_t> mesh_by_stem, tex_by_stem;
+            std::map<std::string, size_t> mesh_by_stem, tex_by_stem, hier_by_name;
             for (size_t i = 0; i < cat.records.size(); ++i) {
                 const auto& rec = cat.records[i];
                 if (rec.type_hash == 0xc2b1a262u) {
@@ -823,6 +858,10 @@ int main(int argc, char** argv) {
                     const std::string& n = rec.name;
                     if (n.size() < 9 || n.compare(0, 8, "Texture:") != 0) continue;
                     tex_by_stem[lower(n.substr(8))] = i;
+                } else if (rec.type_hash == 0x61d7ea40u) {
+                    const std::string& n = rec.name;
+                    if (n.size() < 14 || n.compare(0, 13, "W3DHierarchy:") != 0) continue;
+                    hier_by_name[lower(n.substr(13))] = i;
                 }
             }
 
@@ -831,13 +870,16 @@ int main(int argc, char** argv) {
             if (!m_entry) throw std::runtime_error("map entry not found");
             const auto objects = parse_objects(mbig.read(*m_entry));
             std::cout << "objects=" << objects.size() << " mesh_stems=" << mesh_by_stem.size()
-                      << " textures=" << tex_by_stem.size() << std::endl;
+                      << " textures=" << tex_by_stem.size()
+                      << " skeletons=" << hier_by_name.size() << std::endl;
 
             struct Packed {
                 std::string type;
                 size_t mesh_record = 0;
                 size_t tex_record = 0;
                 bool has_tex = false;
+                size_t hier_record = 0;
+                bool has_hier = false;
             };
             std::vector<Packed> pack;
             std::map<std::string, int> seen;
@@ -889,6 +931,30 @@ int main(int argc, char** argv) {
                 Packed entry;
                 entry.type = obj.name;
                 entry.mesh_record = static_cast<size_t>(hit);
+                // A skinned mesh's vertices live in their bone's local frame, so
+                // the rest pose has to travel with it or every part piles up on
+                // the origin. Skeleton names are built from the mesh stem:
+                //   sbwarfactory_bld_skn -> sbwarfactory_skl
+                //   abairfield_bld_skn   -> abairfield_bld_skl (airfield only)
+                const std::string bare_a = replace_suffix(hit_stem, "_bld_skn", "");
+                const std::string bare_b = replace_suffix(hit_stem, "_skn", "");
+                const std::string bare_c = replace_suffix(hit_stem, "_bld", "");
+                for (const std::string& want : {replace_suffix(hit_stem, "_bld_skn", "_bld_skl"),
+                                                replace_suffix(hit_stem, "_skn", "_skl"),
+                                                bare_a + "_skl",
+                                                bare_b + "_skl",
+                                                bare_c + "_skl",
+                                                hit_stem + "_skl",
+                                                bare_a,
+                                                bare_b,
+                                                bare_c}) {
+                    if (want.empty()) continue;
+                    auto hi = hier_by_name.find(want);
+                    if (hi == hier_by_name.end()) continue;
+                    entry.hier_record = hi->second;
+                    entry.has_hier = true;
+                    break;
+                }
                 auto it = tex_by_stem.find(tex_stem);
                 if (it == tex_by_stem.end()) it = tex_by_stem.find(tex_stem + "_d");
                 if (it != tex_by_stem.end()) {
@@ -902,19 +968,22 @@ int main(int argc, char** argv) {
 
             FILE* out = std::fopen(argv[7], "wb");
             if (!out) throw std::runtime_error("cannot write pack");
-            std::fwrite("RA3MPK01", 1, 8, out);
+            std::fwrite("RA3MPK02", 1, 8, out);
             const uint32_t count = static_cast<uint32_t>(pack.size());
             std::fwrite(&count, 4, 1, out);
             for (const auto& e : pack) {
                 const uint32_t mesh_size = cat.records[e.mesh_record].size;
                 const uint32_t tex_size = e.has_tex ? cat.records[e.tex_record].size : 0u;
+                const uint32_t hier_size = e.has_hier ? cat.records[e.hier_record].size : 0u;
                 const uint16_t name_len = static_cast<uint16_t>(e.type.size());
                 std::fwrite(&name_len, 2, 1, out);
                 std::fwrite(e.type.data(), 1, name_len, out);
                 std::fwrite(&mesh_size, 4, 1, out);
                 std::fwrite(&tex_size, 4, 1, out);
+                std::fwrite(&hier_size, 4, 1, out);
             }
             uint64_t total = 0;
+            size_t skinned = 0;
             for (const auto& e : pack) {
                 const auto& rec = cat.records[e.mesh_record];
                 std::fwrite(bin.data() + offsets[e.mesh_record], 1, rec.size, out);
@@ -924,9 +993,16 @@ int main(int argc, char** argv) {
                     std::fwrite(bin.data() + offsets[e.tex_record], 1, trec.size, out);
                     total += trec.size;
                 }
+                if (e.has_hier) {
+                    const auto& hrec = cat.records[e.hier_record];
+                    std::fwrite(bin.data() + offsets[e.hier_record], 1, hrec.size, out);
+                    total += hrec.size;
+                    ++skinned;
+                }
             }
             std::fclose(out);
             std::cout << "pack=" << argv[7] << " types=" << pack.size()
+                      << " with_skeleton=" << skinned
                       << " payload=" << total << " bytes" << std::endl;
             return 0;
         }

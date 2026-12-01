@@ -3,6 +3,7 @@
 #include "tga.hpp"
 #include "map_file.hpp"
 #include "w3dmesh.hpp"
+#include "w3dhierarchy.hpp"
 #include "dds.hpp"
 
 #include <cstring>
@@ -540,14 +541,16 @@ struct PackEntry {
     uint32_t mesh_size = 0;
     const uint8_t* tex = nullptr;
     uint32_t tex_size = 0;
+    const uint8_t* hier = nullptr;
+    uint32_t hier_size = 0;
 };
 
 // The pack is written by native_probe's modelpack command: a small table of
-// object types followed by every mesh and texture blob back to back.
+// object types followed by every mesh, texture and skeleton blob back to back.
 bool read_pack(const std::string& path, std::vector<PackEntry>& out) {
     const std::vector<uint8_t> data = read_file(path);
     if (data.size() < 12) return false;
-    if (std::memcmp(data.data(), "RA3MPK01", 8) != 0) return false;
+    if (std::memcmp(data.data(), "RA3MPK02", 8) != 0) return false;
     uint32_t count = 0;
     std::memcpy(&count, data.data() + 8, 4);
     size_t pos = 12;
@@ -558,19 +561,22 @@ bool read_pack(const std::string& path, std::vector<PackEntry>& out) {
         uint16_t name_len = 0;
         std::memcpy(&name_len, data.data() + pos, 2);
         pos += 2;
-        if (pos + name_len + 8 > data.size()) return false;
+        if (pos + name_len + 12 > data.size()) return false;
         out[i].type.assign(reinterpret_cast<const char*>(data.data() + pos), name_len);
         pos += name_len;
         std::memcpy(&out[i].mesh_size, data.data() + pos, 4);
         std::memcpy(&out[i].tex_size, data.data() + pos + 4, 4);
-        pos += 8;
+        std::memcpy(&out[i].hier_size, data.data() + pos + 8, 4);
+        pos += 12;
     }
     for (uint32_t i = 0; i < count; ++i) {
-        if (pos + out[i].mesh_size + out[i].tex_size > data.size()) return false;
+        if (pos + out[i].mesh_size + out[i].tex_size + out[i].hier_size > data.size()) return false;
         out[i].mesh = data.data() + pos;
         pos += out[i].mesh_size;
         out[i].tex = out[i].tex_size > 0 ? data.data() + pos : nullptr;
         pos += out[i].tex_size;
+        out[i].hier = out[i].hier_size > 0 ? data.data() + pos : nullptr;
+        pos += out[i].hier_size;
     }
     return true;
 }
@@ -602,8 +608,18 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackMesh(JNIEnv* env, jclass, jst
     }
     const PackEntry& entry = entries[index];
     const std::vector<uint8_t> payload(entry.mesh, entry.mesh + entry.mesh_size);
-    const ra3::W3dMesh mesh = ra3::parse_w3d_mesh(payload);
+    ra3::W3dMesh mesh = ra3::parse_w3d_mesh(payload);
     if (!mesh.ok) return result;
+
+    // Skinned parts arrive in their bone's local frame. Baking the rest pose
+    // here is what makes the airfield's wall modules meet instead of piling up
+    // on the origin; the animation pass will redo this per frame later.
+    size_t baked = 0;
+    if (entry.hier != nullptr && entry.hier_size > 0) {
+        const std::vector<uint8_t> hier_payload(entry.hier, entry.hier + entry.hier_size);
+        const ra3::W3dHierarchy hierarchy = ra3::parse_w3d_hierarchy(hier_payload);
+        if (hierarchy.ok) baked = ra3::bake_rest_pose(hierarchy, mesh);
+    }
 
     const jsize vertex_count = static_cast<jsize>(mesh.vertices.size());
     std::vector<float> packed(static_cast<size_t>(vertex_count) * 8);
@@ -625,8 +641,12 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackMesh(JNIEnv* env, jclass, jst
         o[6] = v.u;  o[7] = v.v;
     }
     __android_log_print(ANDROID_LOG_INFO, "ra3port",
-                        "pack mesh %d baseline=%.3f verts=%d", static_cast<int>(index),
-                        baseline, static_cast<int>(vertex_count));
+                        "pack mesh %d baked=%d baseline=%.3f verts=%d bbox=%.1fx%.1fx%.1f",
+                        static_cast<int>(index), static_cast<int>(baked), baseline,
+                        static_cast<int>(vertex_count),
+                        mesh.data_max[0] - mesh.data_min[0],
+                        mesh.data_max[1] - mesh.data_min[1],
+                        mesh.data_max[2] - mesh.data_min[2]);
     jfloatArray verts = env->NewFloatArray(static_cast<jsize>(packed.size()));
     env->SetFloatArrayRegion(verts, 0, static_cast<jsize>(packed.size()), packed.data());
     env->SetObjectArrayElement(result, 0, verts);

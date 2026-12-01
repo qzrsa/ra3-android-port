@@ -29,12 +29,13 @@
 | 模型解析 | `W3DMesh` 记录可解析成顶点/索引缓冲：96 字节头 + 三角形平面表 + 索引 + 材质块 + 顶点区段 + 自描述顶点声明 + 骨骼表，1,172,296 字节的载荷能被精确解释干净，见 `docs/W3D_MESH_FORMAT.md` |
 | 贴图解码 | 自写 DXT1/DXT3/DXT5 解码器，与 Pillow 输出逐像素一致；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
 | 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
-| 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格与配套贴图打包成 `RA3MPK01`；tutorial 图解析出 18 种类型 / 66,225 面 / 11.3 MB |
+| 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK02`；tutorial 图解析出 18 种类型 / 66,225 面 / 11.3 MB，17 个类型配上 `_SKL` 骨架 |
 | 场景内真实建筑 | 地形场景里按 `modelScale = 格宽/10` 与地形高度实例化真实网格，替换先前的启发式盒体；顶点在 JNI 侧做 Z-up→Y-up 与最低点基线归零，实测 6 栋建筑正确站立在地形上，见 `docs/model-scene.png` |
 | 地形高度编码 | u16 高度图是世界高度的 1/32 定点（`6,400 / 200 = 32`，两个锚点来自陆地平台与 `GlobalWaterSettings`）；1 格 = 8 世界单位，港池台坎 1,024 u16 = 4 格，先前的「幕墙」是值域归一化把它放大成 34 格所致，见 `docs/ASSET_STREAM_FORMAT.md` 第 13 节 |
 | 水面 | `GlobalWaterSettings` 的 200 换算成 u16 6,400 后落在陆地平台高度，水面平面略低于地面靠深度测试遮挡；原先把世界高度和 u16 直接比较导致水面永远不生成，见 `docs/terrain-water.png` |
 | 包加载链 | `.SkuDef` 是级联清单，1.12 递归拉到 1.0 共 13 层 30 个包；后加载的包覆盖前面的（实测 353 个资源被补丁覆盖），`BigSet` 复刻这一语义，MOD 只需在链尾 `add-big`，见 `docs/SKUDEF_LOAD_ORDER.md` |
-| 骨骼层级 | `W3DHierarchy` 记录为 12 字节头 + 每骨骼 100 字节（id / 父 / pivot / 四元数 / 4×4 缩放旋转矩阵），`ABAIRFIELD_BLD_SKL` 28 骨骼单根树，rest world bbox 与机场的四角塔加中央高塔吻合，见 `docs/W3D_HIERARCHY.md` |
+| 骨骼层级 | `W3DHierarchy` 记录为 12 字节头 + 每骨骼 100 字节（id / 父 / pivot / 四元数 / 4×4），`ABAIRFIELD_BLD_SKL` 28 骨骼单根树；矩阵里的 1.25 是导出残留不是骨骼缩放，进链会把子骨骼 pivot 放大 1.56~1.95 倍，见 `docs/W3D_HIERARCHY.md` |
+| 蒙皮装配 | 顶点存骨骼局部空间、`w0` 恒为单骨骼权重 255（纯刚体），`bake_rest_pose()` 用 `world[k]` 装配后 6 个模型 z 下界全部落到 0 附近（未烘焙时 −20~−38，整栋楼陷地）；`SBBARRACKS`/`SBTECHSTRUCTURE` 装配包围盒与 `header_bbox` 逐位相同，见 `docs/model-bake-compare.png` |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |
 
 ## 目录
@@ -43,15 +44,16 @@
 - `android/app/src/main/java/.../BigArchive.java`：同一格式的 Java 实现，供 APK 使用。
 - `android/app/src/main/java/.../MainActivity.java`：资产选择、解析、提取、兼容层检测、启动脚本生成。
 - `assets/asset-manifest.json`：本地资源盘点结果（归档、条目数、样例路径）。
-- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `mesh` / `tex` / `map`。
+- `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `mesh` / `tex` / `map` / `hier` / `skinmesh` / `modelpack`。
 - `docs/ASSET_STREAM_FORMAT.md`：`StaticStream` 四件套（`.bin` / `.imp` / `.manifest` / `.relo`）与 `.cdata` 块的字段级说明。
 - `docs/W3D_MESH_FORMAT.md`：`W3DMesh` 记录的字段级布局（分区、顶点声明、材质块、坐标约定）。
 - `docs/MODEL_RENDER.md`：设备端真实模型渲染管线与已知缺口。
 - `docs/SKUDEF_LOAD_ORDER.md`：`.SkuDef` 包加载链、覆盖顺序与 MOD 接入方式。
-- `docs/W3D_HIERARCHY.md`：`W3DHierarchy` 骨骼层级与绑定姿态，含未解决的顶点空间问题。
+- `docs/W3D_HIERARCHY.md`：`W3DHierarchy` 骨骼层级、绑定姿态与顶点空间的最终结论。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelRenderer.java` / `ModelViewerActivity.java`：模型查看器。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelPass.java`：地形场景里的实例化模型通道（自带 program 与 `uMvp`）。
 - `native/build_android.sh`：一条命令编译 `libra3native.so` 并放进 `jniLibs`。
+- `native/build_host.sh`：一条命令重编宿主机探针 `native_probe.exe`（含全部源文件）。
 - `tools/analyze_pe.py` / `tools/extract_type_names.py`：二进制静态 triage 与类型名导出。
 - `analysis/`：PE 静态分析 JSON 与引擎类型名清单。
 - `docs/BIG4_FORMAT.md`：容器格式说明。

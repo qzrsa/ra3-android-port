@@ -14,6 +14,16 @@ struct W3dVertex {
     float u = 0, v = 0;
 };
 
+// One vertex's skin binding, straight from the i0 / w0 streams. Weights are
+// already normalised to 0..1. Every vertex seen so far binds to a single bone
+// at weight 255 (rigid), but the four slots are kept so animated parts can be
+// handled later without re-reading the payload.
+struct W3dSkin {
+    uint8_t bone[4] = {0, 0, 0, 0};
+    float weight[4] = {0, 0, 0, 0};
+    bool any() const { return weight[0] > 0 || weight[1] > 0 || weight[2] > 0 || weight[3] > 0; }
+};
+
 struct W3dMesh {
     bool ok = false;
     std::string error;
@@ -33,6 +43,7 @@ struct W3dMesh {
     std::vector<std::string> params;  // "DiffuseTexture" ...
 
     std::vector<W3dVertex> vertices;
+    std::vector<W3dSkin> skins;  // empty when the mesh is not skinned
     std::vector<uint32_t> indices;
 
     // Bounding box measured from the actual vertex data, which can differ from

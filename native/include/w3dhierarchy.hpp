@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "w3dmesh.hpp"
+
 namespace ra3 {
 
 /**
@@ -33,8 +35,12 @@ struct W3dHierarchy {
     std::vector<W3dBone> bones;
     /**
      * Rest pose in model space, composed down the tree as
-     * `parent_world * translate(pivot) * rotate(quat) * scale(matrix)`.
-     * This is also the bind pose, so its inverse is the vertex-skinning matrix.
+     * `parent_world * translate(pivot) * rotate(quat)`.
+     *
+     * The bone's stored 4x4 carries a uniform 1.25 on most bones. Composing it
+     * as a real scale multiplies every child's pivot offset (1.25^depth, up to
+     * 2.4x on the deepest branch) and throws parts away from each other, so it
+     * is deliberately dropped - see docs/W3D_HIERARCHY.md section 6.
      */
     std::vector<float> rest_world;  // bones.size() * 16
 
@@ -51,5 +57,18 @@ void inverse_bind_matrix(const W3dHierarchy& hierarchy, size_t bone, float out[1
 
 /** Writes one OBJ file with a line segment per bone, for visual inspection. */
 bool write_hierarchy_obj(const W3dHierarchy& hierarchy, const std::string& path);
+
+/**
+ * Bakes the rest pose into a skinned mesh.
+ *
+ * Every vertex arrives in its bone's local frame (the parts are rigid: i0/w0
+ * always name a single bone at weight 1), so moving the model into model space
+ * is a weighted sum of bone transforms. The mesh is rewritten in place and the
+ * skin bindings are left untouched, ready for a later animation pass.
+ *
+ * Returns the number of vertices moved, 0 when the mesh carries no skin data or
+ * the hierarchy is unusable.
+ */
+size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh);
 
 }  // namespace ra3

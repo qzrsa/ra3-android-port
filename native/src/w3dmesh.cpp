@@ -152,7 +152,7 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
     }
 
     // --- vertex declaration ----------------------------------------------
-    DeclSlot pos, nrm, uv;
+    DeclSlot pos, nrm, uv, bidx, bwgt;
     {
         std::string name;
         size_t begin = 0;
@@ -165,6 +165,8 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
                 if (name == "p0") pos = slot;
                 else if (name == "n0") nrm = slot;
                 else if (name == "t0") uv = slot;
+                else if (name == "i0") bidx = slot;
+                else if (name == "w0") bwgt = slot;
             }
             begin = end + 1;
         }
@@ -175,10 +177,14 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
     }
     if (pos.offset + pos.count * 4 > mesh.stride ||
         (nrm.present && nrm.offset + nrm.count * 4 > mesh.stride) ||
-        (uv.present && uv.offset + uv.count * 4 > mesh.stride)) {
+        (uv.present && uv.offset + uv.count * 4 > mesh.stride) ||
+        (bidx.present && bidx.offset + bidx.count > mesh.stride) ||
+        (bwgt.present && bwgt.offset + bwgt.count > mesh.stride)) {
         mesh.error = "declaration exceeds stride";
         return mesh;
     }
+    const bool skinned = bidx.present && bwgt.present && bidx.count == 4 && bwgt.count == 4;
+    if (skinned) mesh.skins.resize(mesh.vertex_count);
 
     mesh.vertices.resize(mesh.vertex_count);
     for (uint32_t i = 0; i < mesh.vertex_count; ++i) {
@@ -203,6 +209,24 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
             out.v = read_component(v, uv, 1);
         }
         mesh.vertices[i] = out;
+
+        if (skinned) {
+            W3dSkin skin;
+            float total = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                skin.bone[k] = v[bidx.offset + k];
+                // w0 is a normalised u8 stream: 255 -> 1.0.
+                skin.weight[k] = bwgt.normalized ? static_cast<float>(v[bwgt.offset + k]) / 255.0f
+                                                : static_cast<float>(v[bwgt.offset + k]);
+                total += skin.weight[k];
+            }
+            // Some payloads store weights that do not add up to exactly one;
+            // normalise so the baker never shrinks or grows a part.
+            if (total > 1e-4f && (total < 0.999f || total > 1.001f)) {
+                for (int k = 0; k < 4; ++k) skin.weight[k] /= total;
+            }
+            mesh.skins[i] = skin;
+        }
     }
 
     // Index validation: a wrong layout shows up immediately as out-of-range ids.
