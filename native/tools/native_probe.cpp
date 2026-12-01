@@ -9,7 +9,9 @@
 #include "dds.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <cstdio>
 #include <fstream>
@@ -829,6 +831,105 @@ int main(int argc, char** argv) {
                     }
                     std::cout << "\n";
                 }
+            }
+            return 0;
+        }
+
+        if (cmd == "animdec") {
+            // animdec <payload.raw> [bone]
+            //
+            // Adaptive Delta channel decode (tag 0x77f97305), arithmetic lifted
+            // from the engine itself. The factory at 0x9b51f0 dispatches on the
+            // bits field to vtable 0xc6bce0 (4-bit) or 0xc6bcf4 (8-bit); the
+            // 8-bit evaluator 0x9a5810 contains the dequantiser loop at
+            // 0x9a0420:
+            //
+            //     movzx eax, byte ptr [ebx]            ; packet[0] = filter index
+            //     movss xmm0, [eax*4 + 0xcb8840]       ; filtertable[index]
+            //     mulss xmm0, [esi + 0x14]             ; * Scale
+            //     mulss xmm0, xmm1                     ; * 0.0625 ([0xc0a134])
+            //     movsx ebp, byte ptr [ebx + eax + 1]  ; signed 8-bit delta
+            //     mulss xmm2, xmm0 / addss ...         ; accumulate
+            //     add ebx, 0x11                        ; next component: +17 bytes
+            //
+            // so value += delta * filtertable[idx] * Scale * 0.0625. The 0.0625
+            // is the constant that was missing from earlier attempts; without it
+            // every track leaves the unit sphere inside one packet.
+            if (argc < 3) return 2;
+            const auto d = read_file(argv[2]);
+            auto u32 = [&](size_t o) -> uint32_t {
+                if (o + 4 > d.size()) throw std::runtime_error("truncated animation");
+                return static_cast<uint32_t>(d[o]) | (static_cast<uint32_t>(d[o + 1]) << 8) |
+                       (static_cast<uint32_t>(d[o + 2]) << 16) |
+                       (static_cast<uint32_t>(d[o + 3]) << 24);
+            };
+            auto f32 = [&](size_t o) -> float {
+                const uint32_t bits = u32(o);
+                float v = 0;
+                std::memcpy(&v, &bits, 4);
+                return v;
+            };
+            // 256 entries: 0..15 are powers of ten, 16..255 fall off as
+            // 1 - sin(90 * i / 240). Generated lazily by 0x99bda0 into the
+            // global table at 0xcb8840, which is exactly what the dequantiser
+            // at 0x9a0426 reads.
+            std::vector<float> table(256);
+            {
+                const float decade[16] = {1e-8f, 1e-7f, 1e-6f, 1e-5f, 1e-4f, 1e-3f,
+                                          1e-2f, 1e-1f, 1e0f,  1e1f,  1e2f,  1e3f,
+                                          1e4f,  1e5f,  1e6f,  1e7f};
+                for (int i = 0; i < 16; ++i) table[i] = decade[i];
+                const double kPi = 3.14159265358979323846;
+                for (int i = 0; i < 240; ++i) {
+                    const double ratio = static_cast<double>(i) / 240.0;
+                    table[16 + i] = static_cast<float>(1.0 - std::sin(0.5 * kPi * ratio));
+                }
+            }
+            const uint32_t frames = u32(8);
+            const uint32_t animated = u32(16);
+            const int want = argc > 3 ? std::atoi(argv[3]) : -1;
+            for (uint32_t i = 0; i < animated; ++i) {
+                const uint32_t start = u32(24 + i * 4);
+                if (u32(start) != 0x77f97305u) continue;
+                const uint32_t bone = u32(start + 16);
+                const float scale = f32(start + 20);
+                const uint32_t baseOff = u32(start + 28);
+                const uint32_t streamBytes = u32(start + 36);
+                const uint32_t streamOff = u32(start + 40);
+                if (want >= 0 && static_cast<int>(bone) != want) continue;
+                if (streamOff + streamBytes > d.size() || baseOff + 16 > d.size()) {
+                    std::cout << "  bone " << bone << " out of range\n";
+                    continue;
+                }
+                float acc[4];
+                for (int c = 0; c < 4; ++c) acc[c] = f32(baseOff + c * 4);
+                const uint32_t packets = streamBytes / 68;
+                std::cout << "bone=" << bone << " frames=" << frames << " scale=" << scale
+                          << " packets=" << packets << " base=(" << acc[0] << ',' << acc[1] << ','
+                          << acc[2] << ',' << acc[3] << ")\n";
+                for (uint32_t p = 0; p < packets; ++p) {
+                    std::cout << "  packet " << p << " idx=";
+                    for (int c = 0; c < 4; ++c) {
+                        std::cout << static_cast<int>(d[streamOff + p * 68 + c * 17]) << ' ';
+                    }
+                    std::cout << "\n";
+                    for (uint32_t k = 0; k < 16; ++k) {
+                        for (int c = 0; c < 4; ++c) {
+                            const size_t off = streamOff + p * 68 + c * 17 + 1 + k;
+                            const int8_t delta = static_cast<int8_t>(d[off]);
+                            const int idx = d[streamOff + p * 68 + c * 17];
+                            acc[c] += static_cast<float>(delta) * table[idx] * scale * 0.0625f;
+                        }
+                        const uint32_t f = p * 16 + k;
+                        if (f >= frames) break;
+                        const float n = std::sqrt(acc[0] * acc[0] + acc[1] * acc[1] +
+                                                  acc[2] * acc[2] + acc[3] * acc[3]);
+                        std::cout << "    f" << std::setw(2) << f << "  " << std::fixed
+                                  << std::setprecision(4) << acc[0] << ' ' << acc[1] << ' '
+                                  << acc[2] << ' ' << acc[3] << "  |q|=" << n << "\n";
+                    }
+                }
+                std::cout << std::defaultfloat;
             }
             return 0;
         }
