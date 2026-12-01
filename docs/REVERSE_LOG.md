@@ -630,3 +630,49 @@ mesh 235x310 quads 18018 atlas 1024x2048 tex 1 boxes 1228/2156 models 5 water on
 `HEIGHT_UNIT = 32` 与 `CELL_WORLD = 8` 目前只有 tutorial 一张图作证。系数
 自身三重自洽（水面、台坎、整体起伏同时对上），但需要第二张带水面的地图交叉
 验证后才能当定论。
+
+---
+
+## V10 附：SkuDef 加载链（MOD 接入地基）
+
+用户提到后续要接日冕 MOD，先确认 MOD 到底怎么作用在游戏上。
+
+**`.SkuDef` 就是包加载清单**，而且是级联的：
+
+```
+set-exe Data\RA3_1.12.game
+add-big Data\scfontpack.big
+add-big Data\Maps12.big
+add-big Data\Core12.big
+add-config RA3_chinese_t_1.11.SkuDef
+```
+
+递归到底得到 **13 层、30 个包**（`native_probe sku` 可复现）。
+
+**后加载的覆盖前面的**，这条由零售数据自己证明：
+
+```
+archives 30  unique 16996  shadowed 353
+  data/aptui/fes_m_skirmishgamesetup.version <- [16] [20] [22]
+  data/aptui/igm_pausemenu.version            <- [20] [26]
+```
+
+353 个资源同时存在于多个补丁包里，生效的是索引最大的那个。**官方补丁走的是
+「往链尾 add-big」，MOD 走的是同一条路** —— 所以加载层不需要任何 mod 专用
+分支，把 MOD 包追加到栈尾即可。
+
+**新增**
+
+- `native/include/skudef.hpp` / `src/skudef.cpp`：递归解析 `add-config`，
+  输出 base-first 层表与按加载顺序的包表。
+- `native/include/big_set.hpp` / `src/big_set.cpp`：`BigSet`，`find()` 从尾部
+  往前扫，条目名大小写不敏感且 `/`、`\` 等价（归档里是 `data\static.bin`）。
+- 探针命令 `sku` / `skufind` / `skuoverlap`。
+
+**为什么现在只做加载层**：日冕会引入新的 `W3DMesh` 变体、新贴图格式、新阵营
+前缀（现在的 `AB/AU/SB/SU/JB/JU` 换算表要扩）。格式解析还在动的时候灌 MOD，
+会把「解析器 bug」和「MOD 数据不同」混在一起。加载层是纯格式无关的，现在做
+零风险；内容适配等基础稳定。
+
+**没做**：Android 侧 JNI 仍是单包入口，`set-search-path` 的散文件覆盖语义
+也没实现（MOD 若走 loose 文件而非 big 包才需要）。

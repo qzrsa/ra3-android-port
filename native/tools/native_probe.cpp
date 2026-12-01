@@ -2,6 +2,8 @@
 #include "refpack.hpp"
 #include "tga.hpp"
 #include "map_file.hpp"
+#include "skudef.hpp"
+#include "big_set.hpp"
 #include "w3dmesh.hpp"
 #include "dds.hpp"
 
@@ -328,6 +330,73 @@ int main(int argc, char** argv) {
                 out.write(reinterpret_cast<const char*>(terrain.rgba.data()),
                           static_cast<std::streamsize>(terrain.rgba.size()));
                 std::cout << "wrote " << argv[5] << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "sku") {
+            if (argc < 3) return 2;
+            const auto chain = load_sku_chain(argv[2]);
+            if (!chain.ok) throw std::runtime_error("skudef: " + chain.error);
+            std::cout << "exe " << chain.exe << "\n";
+            std::cout << "layers " << chain.layers.size() << " (base first)\n";
+            for (const auto& layer : chain.layers) {
+                std::cout << "  " << layer.path << " bigs=" << layer.bigs.size() << "\n";
+            }
+            std::cout << "bigs " << chain.bigs.size() << " (load order, later wins)\n";
+            for (size_t i = 0; i < chain.bigs.size(); ++i) {
+                std::cout << "  [" << i << "] " << chain.bigs[i] << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "skufind") {
+            if (argc < 4) return 2;
+            BigSet set;
+            std::string chain_error;
+            const bool complete = set.add_sku_chain(argv[2], &chain_error);
+            std::cout << "archives " << set.archive_count()
+                      << " entries " << set.entry_count();
+            if (!complete) std::cout << " (incomplete: " << chain_error << ")";
+            std::cout << "\n";
+            for (int i = 3; i < argc; ++i) {
+                const auto hit = set.find(argv[i]);
+                if (!hit.ok()) {
+                    std::cout << argv[i] << " -> not found\n";
+                    continue;
+                }
+                std::cout << argv[i] << " -> [" << hit.archive_index << "] "
+                          << set.path_at(hit.archive_index)
+                          << " size=" << hit.entry->size << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "skuoverlap") {
+            if (argc < 3) return 2;
+            const auto chain = load_sku_chain(argv[2]);
+            if (!chain.ok) throw std::runtime_error("skudef: " + chain.error);
+            BigSet set;
+            std::string chain_error;
+            set.add_sku_chain(argv[2], &chain_error);
+            // Which normalized names live in more than one archive, i.e. which
+            // retail files the later patch archives actually shadow.
+            std::map<std::string, std::vector<size_t>> seen;
+            for (size_t a = 0; a < set.archive_count(); ++a) {
+                for (const auto& entry : set.archive(a).entries()) {
+                    seen[normalize_entry_name(entry.name)].push_back(a);
+                }
+            }
+            size_t overlaps = 0;
+            for (const auto& kv : seen) {
+                if (kv.second.size() > 1) ++overlaps;
+            }
+            std::cout << "archives " << set.archive_count() << " unique " << seen.size()
+                      << " shadowed " << overlaps << "\n";
+            size_t shown = 0;
+            for (const auto& kv : seen) {
+                if (kv.second.size() < 2) continue;
+                if (shown++ >= 12) break;
+                std::cout << "  " << kv.first << " <-";
+                for (const size_t a : kv.second) std::cout << " [" << a << "]";
+                std::cout << "\n";
             }
             return 0;
         }
