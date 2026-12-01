@@ -1149,3 +1149,60 @@ frame 16.7 ms (60 fps) animated=31 skin=126 us skinned=3946
 
 **下一步**：角色骨架的翻转层要解出来（怀疑与 `p0/p1` 双位置流有关），才能看到
 走路；以及 GPU 蒙皮——现在同类型实例共用一份顶点缓冲，抬腿是同步的。
+
+## V18 —— 指挥单位：点选、下达移动、到点停下（2026-12-01）
+
+V17 只能看着单位自己绕圈。这一轮把输入接上：**点单位是选中，选中后点地面是
+移动命令**，两步都落在同一套 MVP 上。
+
+```bash
+adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/MapsTutorial.big \
+  --es mapname 'data/maps/official/tutorial_controls_smith/tutorial_controls_smith.map' \
+  --es terrainbig /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big \
+  --es modelpack /sdcard/Android/data/com.qzrsa.ra3port/files/tutorial.pak \
+  --es gallery AlliedAntiVehicleVehicleTech3,SovietAntiVehicleVehicleTech3 \
+  --ez freeze true
+```
+
+**先说布局这笔账。** 原来是 `LinearLayout` 竖排（标题 / 状态 / GL 视图），状态文字
+每多一行，视口就变一次高度——同一次会话里实测 `780 → 740 → 1008`。后果有两层：
+画面会跳；`pickUnitAt` 里所有 `viewportHeight` 反算立刻失效。改成 `FrameLayout`
+把 GL 视图铺满、文字面板带半透明黑底浮在上面之后视口恒定 1826×1008，触摸坐标
+与画面像素 1:1（窗口相对物理屏幕 `+94/+72`，刘海侧边加状态栏）。
+
+**拾取的坑在半径。** 旧代码 `limit = max(56, viewportHeight*0.08)`，视口一高就放大
+到 62 px 以上——点空地经常被吸到旁边单位上，所以「点地面下命令」一次都没成功过。
+改成固定 44 px（约一指宽）之后，`tap 400,800 -> unit -1` 立刻正常。
+
+**地面点不反解 MVP。** 用相机轨道状态重算射线：`forward`、`right = forward × up`、
+`up' = right × forward`，NDC 按 `tan(0.45)` 与宽高比展开，再与相机目标平面求交。
+三条叉积比 4×4 求逆便宜，也不会因为矩阵符号约定写反而静默返回垃圾。
+
+**命令状态机只有两态。** 有目标就直线行驶（0.08 世界单位/秒），到点把目标置 NaN
+并回落到巡逻；朝向 `atan2(dx, -dz)`（模型正面朝 −Z，`draw()` 按 `-yaw` 旋转）。
+`ModelPass` 依旧只看位移决定播 `MOVA` 还是 `IDLA`，两边互不知道。
+
+**设备实测闭环**：
+
+```
+tap 1235,359 of 1826x1008 -> unit 6 (selected -1)
+order: selected instance 6 (SovietAntiVehicleVehicleTech3)
+tap 400,800 of 1826x1008 -> unit -1 (selected 6)
+order: unit 6 -> -0.078,0.013 (0.150 away)
+model 3 SUANTIVEHICLEVEHICLETECH3_IDLA -> SUANTIVEHICLEVEHICLETECH3_MOVA (moving)
+model 3 SUANTIVEHICLEVEHICLETECH3_MOVA -> SUANTIVEHICLEVEHICLETECH3_IDLA (stopped)
+```
+
+0.150 ÷ 0.08 = 1.875 s，日志间隔 1.885 s。截图见 `docs/unit-command.png`
+（选中 → 1 秒后行驶中，车从画面中部开到左上，车身朝向跟着转向）。
+
+**调试开关**：`--ez freeze true` 冻结巡逻。测试必需——巡逻半径 0.045 在屏幕上约
+127 px，单位 ~57 px/s，脚本「先读投影再 `input tap`」的 300 ms 延迟就能让目标跑出
+44 px 命中圈，第一轮就是这么白点两次的。
+
+**顺带**：`findClip` 的待机判据补了 `IDA`/`IDB` 后缀。步兵的站立片段叫 `_BIDA`
+/`_AIDA`，不含 `_ID`，之前会掉到「第一个非建造非移动片段」，也就是开火炮的最后一帧。
+
+**下一步**：角色骨架的翻转层（`|w|=0` 那层）解出来，把 7.5 的拒收判据换成正交化
+基变换，让步兵真的走起来。

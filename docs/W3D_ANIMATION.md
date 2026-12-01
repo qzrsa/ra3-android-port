@@ -361,7 +361,72 @@ AUANTIVEHICLEVEHICLETECH3_IDLA  5 通道，360°（= 单位四元数，等于没
 苏军反载具步兵（磁暴步兵）在设备上的静止姿态：头部、护肩、双臂、双腿都可辨认。
 T 字站姿是绑定姿态本身，不是渲染错误。
 
-### 7.6 已知限制
+### 7.6 点击选中与移动命令（V18）
+
+巡逻只看得出「片段接对了」，看不出「指令接对了」。这一版把输入接上：**点单位是
+选中，选中后点地面是移动命令**。
+
+先说一处必须先修的显示问题。原先的布局是 `LinearLayout`：标题、状态文字、GL 视图
+上下排开。状态文字一多出一行，视口高度就变一次（实测同一次会话里从 780 变成 740
+再变成 1008），画面会「跳」，而且 `ViewportHeight` 变化让所有屏幕反算全部失效。
+现在换成 `FrameLayout`，GL 视图 `MATCH_PARENT` 铺满，文字面板带半透明黑底浮在上面：
+
+```java
+root.addView(view, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+panel.setBackgroundColor(0xB0000000);      // 文字面板只覆盖，不占位
+root.addView(panel, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+```
+
+视口从此固定为 1826×1008，触摸坐标与画面像素一一对应（窗口相对物理屏幕偏移
+`x+94 / y+72`，即刘海侧边与状态栏）。
+
+**拾取**走的是和顶点完全相同的 MVP，把单位的几何空间位置投影回屏幕：
+
+```java
+final float cw = mvp[3]*x + mvp[7]*y + mvp[11]*z + mvp[15];
+final float cx = mvp[0]*x + mvp[4]*y + mvp[8]*z + mvp[12];
+final float cy = mvp[1]*x + mvp[5]*y + mvp[9]*z + mvp[13];
+final float sx = (cx/cw*0.5f + 0.5f) * viewportWidth;
+final float sy = (1f - (cy/cw*0.5f + 0.5f)) * viewportHeight;
+```
+
+命中半径定死 44 px（约一指宽）。上一版用的是 `max(56, height*0.08)`，视口一高就
+放大到 62 px 以上，点空地经常被吸到旁边的单位上——「点地面下命令」因此从来没成功过。
+
+**地面点**不反解 MVP，而是用相机自己的轨道状态重算一条射线，再与目标平面求交：
+`eye`、`forward`、`right = forward × up`、`up' = right × forward`，N DC 坐标按
+`tan(fov/2) = tan(0.45)` 与宽高比展开，最后 `t = (targetY - eyeY) / dirY` 取交点。
+三条叉积比 4×4 求逆便宜，也不会因为投影矩阵的符号约定写反而默默返回垃圾。
+
+命令本身极简：有 `unitTargetX/Z` 就朝目标直线行驶（`UNIT_SPEED = 0.08`/秒），
+到点把目标置 `NaN` 并回落到巡逻；朝向 `atan2(dx, -dz)`（模型正面朝 −Z，`draw()`
+按 `-yaw` 旋转）。`ModelPass` 依旧自己看位移决定播 `MOVA` 还是 `IDLA`，两侧不知道
+对方的存在。
+
+![select and move](unit-command.png)
+
+上图是选中（状态栏 `选中: #5 AlliedAntiVehicleVehicleTech3`），下图是 1 秒后
+（`前进 #5 → -7,-7`）：车从画面中部开到左上，车身朝向跟着转向。
+
+设备日志把闭环串起来了，一次完整的「选中 → 行驶 → 停止」：
+
+```
+tap 1235,359 of 1826x1008 -> unit 6 (selected -1)
+order: selected instance 6 (SovietAntiVehicleVehicleTech3)
+tap 400,800 of 1826x1008 -> unit -1 (selected 6)
+order: unit 6 -> -0.078,0.013 (0.150 away)
+model 3 SUANTIVEHICLEVEHICLETECH3_IDLA -> SUANTIVEHICLEVEHICLETECH3_MOVA (moving)
+model 3 SUANTIVEHICLEVEHICLETECH3_MOVA -> SUANTIVEVEHICLETECH3_IDLA (stopped)   [1.9 s 后]
+```
+
+0.150 世界单位 ÷ 0.08 = 1.875 秒，与日志间隔 1.885 秒对得上，说明速度、距离、
+到点判定三者一致。
+
+调试开关：`--ez freeze true` 冻结巡逻。测试时更关键——巡逻半径 0.045 在屏幕上约
+127 px，单位以 ~57 px/s 移动，脚本里「先读投影再 `input tap`」的 300 ms 延迟足以
+让目标跑出 44 px 的命中圈。
+
+### 7.7 已知限制
 
 - 状态机还是最简形态：只认「build 播完切 idle」。攻击、开门、升级这些
   需要事件驱动的片段，目前只能作为起始片段被选中，没有触发源。
@@ -377,3 +442,10 @@ T 字站姿是绑定姿态本身，不是渲染错误。
   而不是丢片段。
 - 同一模型的所有实例共用一个顶点缓冲，因此同一类型的多个单位相位是锁死的；
   它们位置各异，但抬腿的瞬间一致。
+- 移动命令没有寻路、没有碰撞、没有地形高度跟随：单位走直线，会穿建筑、下水。
+  地形高度在渲染时是抬着的（`modelScale`），单位 y 一直用出生点的高度。
+- 选中没有视觉反馈（没有选中框、没有血条），只能靠状态栏那行字判断选中的是哪个。
+- `AlliedAntiVehicleVehicleTech3` 的待机片段 `_IDLA` 被 7.5 的判据拒收，只剩
+  `_MOVA`，所以它「一出生就在行驶」——`playingMove` 初值为 true，永远不切回待机。
+  同理 `AlliedAntiNavyShipTech1`、`JapanAntiVehicleVehicleTech1` 一条片段都没留下，
+  变成不能移动的静态模型。

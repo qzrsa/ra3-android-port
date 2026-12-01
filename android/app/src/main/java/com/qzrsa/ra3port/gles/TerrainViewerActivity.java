@@ -7,6 +7,7 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -68,8 +69,6 @@ public class TerrainViewerActivity extends Activity {
         final String finalModelPack = modelPack;
         final String focusType = getIntent().getStringExtra(EXTRA_FOCUS);
         final String gallerySpec = getIntent().getStringExtra(EXTRA_GALLERY);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
         title.setText("RA3 原生地形 / GLES 场景（单指旋转·双指平移·捏合缩放·双击复位·单击选中）");
         title.setTextSize(14f);
@@ -83,12 +82,23 @@ public class TerrainViewerActivity extends Activity {
         // Diagnostic: --ez noanim true draws the pack's bind pose, which tells a
         // broken skin apart from a broken mesh.
         renderer.setAnimationEnabled(!getIntent().getBooleanExtra("noanim", false));
+        // --ez freeze true holds every unit still; the patrol demo would
+        // otherwise move the target out from under a scripted tap.
+        renderer.setUnitsPatrol(!getIntent().getBooleanExtra("freeze", false));
         view.setRenderer(renderer);
-        view.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(title);
-        root.addView(info);
-        root.addView(view);
+        // The text panel floats over the scene instead of sitting above it: the
+        // viewport keeps one size for the whole session (so the picture does not
+        // jump when a status line wraps) and a touch is 1:1 with the surface.
+        FrameLayout root = new FrameLayout(this);
+        root.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(0xB0000000);
+        panel.addView(title);
+        panel.addView(info);
+        root.addView(panel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
 
         scaleDetector = new ScaleGestureDetector(this,
@@ -123,8 +133,16 @@ public class TerrainViewerActivity extends Activity {
                         final float dx = event.getX() - downX;
                         final float dy = event.getY() - downY;
                         if (dx * dx + dy * dy < 14f * 14f) {
-                            renderer.pickAt(event.getX(), event.getY());
-                            pickedInfo = renderer.getPickedInfo();
+                            // A tap that lands on a unit (or while one is
+                            // selected) is an order, not a pick.
+                            final String order = renderer.commandAt(
+                                    event.getX(), event.getY());
+                            if (order != null) {
+                                pickedInfo = order;
+                            } else {
+                                renderer.pickAt(event.getX(), event.getY());
+                                pickedInfo = renderer.getPickedInfo();
+                            }
                             applyInfo();
                         }
                     }

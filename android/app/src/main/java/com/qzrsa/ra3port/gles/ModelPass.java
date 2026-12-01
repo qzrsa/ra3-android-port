@@ -253,6 +253,12 @@ public final class ModelPass {
         for (int c = 0; c < names.length; ++c) {
             if (clipFrames[model][c] > 1 && !isBuild(names[c]) && names[c].contains("_ID")) return c;
         }
+        // Infantry idle poses are not named "_ID": a soldier's standing segment
+        // ends in "IDA"/"IDB" (battle idle / alert idle), so match that too.
+        for (int c = 0; c < names.length; ++c) {
+            if (clipFrames[model][c] > 1 && !isBuild(names[c]) && !isMove(names[c])
+                    && (names[c].endsWith("IDA") || names[c].endsWith("IDB"))) return c;
+        }
         for (int c = 0; c < names.length; ++c) {
             if (clipFrames[model][c] > 1 && !isBuild(names[c]) && !isMove(names[c])) return c;
         }

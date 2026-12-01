@@ -159,6 +159,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Unit demo: patrol radius in world units (the map spans -1..1) and angular rate. */
     private static final float UNIT_PATROL_RADIUS = 0.045f;
     private static final float UNIT_PATROL_RATE = 0.5f;
+    /** Ordered units drive at this speed, world units per second. */
+    private static final float UNIT_SPEED = 0.08f;
+    /** How close a tap has to land to a unit's centre to select it, in pixels. */
+    private static final float TAP_RADIUS_PX = 44f;
+
     private volatile String[] previewTypes;
 
     private volatile String[] objectNames = new String[0];
@@ -1134,13 +1139,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private boolean[] unitMove;
     private float[] unitHome;          // per instance x,z
     private float[] unitPhase;         // radians, spreads the starts out
+    private float[] unitTargetX;       // NaN when the unit has no order
+    private float[] unitTargetZ;
     private float unitClock;
     private boolean unitsPatrol = true;
+    private boolean animationOn = true;
+    private boolean patrolOn = true;
+    private volatile int selectedUnit = -1;
 
     /** Diagnostic switch: draw the pack's own vertices and stop the unit demo. */
     public void setAnimationEnabled(boolean on) {
         modelPass.setAnimationEnabled(on);
-        unitsPatrol = on;
+        animationOn = on;
+        unitsPatrol = animationOn && patrolOn;
+    }
+
+    /**
+     * Turns the wandering demo on or off. An explicit order still moves the unit:
+     * this only decides what a unit does when nobody has told it anything.
+     */
+    public void setUnitsPatrol(boolean on) {
+        patrolOn = on;
+        unitsPatrol = animationOn && patrolOn;
     }
 
     /**
@@ -1156,9 +1176,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitMove = new boolean[n];
         unitHome = new float[n * 2];
         unitPhase = new float[n];
+        unitTargetX = new float[n];
+        unitTargetZ = new float[n];
         int units = 0;
         for (int i = 0; i < n; ++i) {
             final int o = i * 5;
+            unitTargetX[i] = Float.NaN;
+            unitTargetZ[i] = Float.NaN;
             if (!modelPass.hasMoveClip((int) instanceData[o])) continue;
             unitMove[i] = true;
             unitHome[i * 2] = instanceData[o + 1];
@@ -1177,11 +1201,34 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * immediately as feet sliding on the ground.
      */
     private void updateUnits(float dt) {
-        if (unitMove == null || !unitsPatrol || dt <= 0f) return;
-        unitClock += dt;
+        if (unitMove == null || dt <= 0f) return;
+        if (unitsPatrol) unitClock += dt;
         for (int i = 0; i < instanceCount; ++i) {
             if (!unitMove[i]) continue;
             final int o = i * 5;
+            if (!Float.isNaN(unitTargetX[i])) {
+                // Ordered: drive straight at the target and stop when there.
+                final float dx = unitTargetX[i] - instanceData[o + 1];
+                final float dz = unitTargetZ[i] - instanceData[o + 3];
+                final float d = (float) Math.sqrt(dx * dx + dz * dz);
+                final float step = UNIT_SPEED * dt;
+                if (d <= step || d < 1e-4f) {
+                    instanceData[o + 1] = unitTargetX[i];
+                    instanceData[o + 3] = unitTargetZ[i];
+                    unitTargetX[i] = Float.NaN;
+                    unitTargetZ[i] = Float.NaN;
+                } else {
+                    instanceData[o + 1] += dx / d * step;
+                    instanceData[o + 3] += dz / d * step;
+                    // Forward is -Z before any rotation and draw() rotates by
+                    // -yaw, so the heading that looks along (dx, dz) is
+                    // atan2(dx, -dz).
+                    instanceData[o + 4] = (float) Math.atan2(dx, -dz);
+                }
+                continue;
+            }
+            // No order: wander, unless the demo is frozen.
+            if (!unitsPatrol) continue;
             final double a = unitPhase[i] + unitClock * UNIT_PATROL_RATE;
             final float ca = (float) Math.cos(a);
             final float sa = (float) Math.sin(a);
@@ -1192,6 +1239,118 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // (-sin a, cos a) is yaw = a - pi.
             instanceData[o + 4] = (float) (a - Math.PI);
         }
+    }
+
+    /**
+     * Projects every unit instance to the screen and returns the closest one.
+     *
+     * <p>Only instances that own a locomotion clip are candidates, so tapping a
+     * building still goes through {@link #pickAt}.
+     */
+    private int pickUnitAt(float screenX, float screenY) {
+        final float[] mvp = lastMvp;
+        if (mvp == null || unitMove == null) return -1;
+        // A unit is roughly a fingertip wide on this screen; anything further
+        // away is a ground tap, i.e. an order rather than a selection.
+        final float limit = TAP_RADIUS_PX;
+        int best = -1;
+        float bestDist = limit;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (!unitMove[i]) continue;
+            final int o = i * 5;
+            final float x = instanceData[o + 1];
+            final float y = instanceData[o + 2];
+            final float z = instanceData[o + 3];
+            final float cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+            if (cw <= 1e-5f) continue;
+            final float cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
+            final float cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
+            final float sx = (cx / cw * 0.5f + 0.5f) * viewportWidth;
+            final float sy = (1f - (cy / cw * 0.5f + 0.5f)) * viewportHeight;
+            final float dist = (float) Math.hypot(sx - screenX, sy - screenY);
+            if (dist < limit * 4f) {
+                Log.i("ra3port", String.format(Locale.US,
+                        "unit %d at screen %.0f,%.0f dist %.0f", i, sx, sy, dist));
+            }
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Ground point under a screen position, on the plane the camera target sits
+     * on. Derived from the orbit state instead of inverting the MVP: the eye and
+     * the basis are already known, so the ray is three cross products.
+     */
+    private float[] groundPoint(float screenX, float screenY) {
+        final float cp = (float) Math.cos(pitch);
+        final float sp = (float) Math.sin(pitch);
+        final float ex = targetX + distance * cp * (float) Math.sin(yaw);
+        final float ey = targetY + distance * sp;
+        final float ez = targetZ + distance * cp * (float) Math.cos(yaw);
+        float fx = targetX - ex, fy = targetY - ey, fz = targetZ - ez;
+        final float fl = (float) Math.sqrt(fx * fx + fy * fy + fz * fz);
+        if (fl < 1e-6f) return null;
+        fx /= fl; fy /= fl; fz /= fl;
+        // right = forward x up(0,1,0); up' = right x forward
+        float rx = -fz, ry = 0f, rz = fx;
+        final float rl = (float) Math.sqrt(rx * rx + rz * rz);
+        if (rl < 1e-6f) return null;
+        rx /= rl; rz /= rl;
+        final float ux = ry * fz - rz * fy;
+        final float uy = rz * fx - rx * fz;
+        final float uz = rx * fy - ry * fx;
+        final float aspect = viewportHeight > 0
+                ? (float) viewportWidth / viewportHeight : 1f;
+        final float tanHalf = (float) Math.tan(0.45f);
+        final float ndcX = 2f * screenX / viewportWidth - 1f;
+        final float ndcY = 1f - 2f * screenY / viewportHeight;
+        final float dx = fx + rx * ndcX * tanHalf * aspect + ux * ndcY * tanHalf;
+        final float dy = fy + ry * ndcX * tanHalf * aspect + uy * ndcY * tanHalf;
+        final float dz = fz + rz * ndcX * tanHalf * aspect + uz * ndcY * tanHalf;
+        if (Math.abs(dy) < 1e-6f) return null;
+        final float t = (targetY - ey) / dy;
+        if (t <= 0f) return null;
+        return new float[]{ex + dx * t, ez + dz * t};
+    }
+
+    /**
+     * One tap, two meanings: on a unit it selects, anywhere else it orders the
+     * selected unit to drive there. Returns a line for the status bar, or null
+     * when the tap was not about units at all.
+     */
+    public String commandAt(float screenX, float screenY) {
+        final int unit = pickUnitAt(screenX, screenY);
+        Log.i("ra3port", String.format(Locale.US, "tap %.0f,%.0f of %dx%d -> unit %d (selected %d)",
+                screenX, screenY, viewportWidth, viewportHeight, unit, selectedUnit));
+        if (unit >= 0) {
+            selectedUnit = unit;
+            unitTargetX[unit] = Float.NaN;      // stops where it is
+            unitTargetZ[unit] = Float.NaN;
+            final int model = (int) instanceData[unit * 5];
+            final String name = packNames != null && model >= 0 && model < packNames.length
+                    ? packNames[model] : "?";
+            Log.i("ra3port", "order: selected instance " + unit + " (" + name + ")");
+            return String.format(Locale.US, "选中 #%d %s", unit, name);
+        }
+        final int sel = selectedUnit;
+        if (sel < 0) return null;
+        final float[] ground = groundPoint(screenX, screenY);
+        if (ground == null) return null;
+        // The scene spans -1..1; a tap on the horizon must not send a unit off
+        // the edge of the map.
+        unitTargetX[sel] = Math.max(-0.98f, Math.min(0.98f, ground[0]));
+        unitTargetZ[sel] = Math.max(-0.98f, Math.min(0.98f, ground[1]));
+        final float dx = unitTargetX[sel] - instanceData[sel * 5 + 1];
+        final float dz = unitTargetZ[sel] - instanceData[sel * 5 + 3];
+        Log.i("ra3port", String.format(Locale.US,
+                "order: unit %d -> %.3f,%.3f (%.3f away)", sel, unitTargetX[sel],
+                unitTargetZ[sel], Math.hypot(dx, dz)));
+        return String.format(Locale.US, "前进 #%d → %.0f,%.0f", sel, unitTargetX[sel] * 100,
+                unitTargetZ[sel] * 100);
     }
 
     @Override

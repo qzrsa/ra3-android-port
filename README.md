@@ -40,6 +40,7 @@
 | 网格骨骼表 | 声明字符串后是 4 字节对齐的 u16 表（并以 u16 0 结尾），`i0` 是它的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼）；不走表会让十字停机坪转 90° 甩到 x=−106。角色骨架的表比建筑晚一个字节，早期版本因此整块错位、步兵蒙成一团碎片，见 `docs/unit-infantry.png` 与 `docs/W3D_MESH_FORMAT.md` §7.2 |
 | 动画播放 | `0x77f97305` 压缩四元数通道解出来的姿态已经进渲染循环：`w3dskin` 缓存「网格+骨架+多片段」，JNI 把每帧姿态直接写进绘制用的 DirectByteBuffer，`ModelPass` 用统一墙钟推进并按片段切换。模型包 v5 每条目带一张片段表，建造动画播一次后自动转 `_IDLA` / `_GAG`，见 `docs/anim-airfield-build.png` |
 | 单位 | 带移动片段的条目就是单位：载具 `_IDLA`/`_MOVA`，步兵 `_BIDA`/`_RUNA`。`ModelPass` 每帧比对实例位移来决定播移动还是待机，`TerrainRenderer` 给它一条演示巡逻航线。角色骨架的片段恒带 180° 基翻转，构建时整条拒收，步兵保留正确绑定姿态，见 `docs/unit-patrol.png` |
+| 指挥单位 | 点单位选中、选中后点地面下达移动命令：拾取把几何位置经同一 MVP 投影回屏幕（命中圈 44 px），地面点由相机轨道状态解射线求交（不反解 MVP）。文字面板改成浮在视口之上，视口尺寸恒定，触摸与画面 1:1，见 `docs/unit-command.png` |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |
 
 ## 目录
@@ -108,8 +109,26 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
   --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/English.big
 ```
 
-## 真正跑起原版游戏还需要的条件
+### 交互式地形场景（含单位指挥）
 
+把 `MapsTutorial.big`、`Terrain.big` 与模型包放进应用目录后，可直接开地形场景：
+
+```bash
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/MapsTutorial.big \
+  --es mapname 'data/maps/official/tutorial_controls_smith/tutorial_controls_smith.map' \
+  --es terrainbig /sdcard/Android/data/com.qzrsa.ra3port/files/Terrain.big \
+  --es modelpack /sdcard/Android/data/com.qzrsa.ra3port/files/tutorial.pak \
+  --es gallery AlliedAntiVehicleVehicleTech3,SovietAntiVehicleVehicleTech3 \
+  --ez freeze true
+```
+
+- 单指拖动旋转、双指平移、捏合缩放、双击复位。
+- 单击单位＝选中（状态栏显示类型名），选中后单击地面＝移动到该点。
+- `--es gallery a,b,c` 按类型名把模型摆到地图中央，`--ez freeze true` 冻结自动巡逻，
+  `--ez noanim true` 直接画包里的绑定姿态（用来区分「蒙皮错」和「网格错」）。
+
+## 真正跑起原版游戏还需要的条件
 1. 安装 Winlator/Mobox 或 Termux + Box64 + Wine（含 D3D9 支持）；APK 只检测并生成脚本，不捆绑这些运行库。
 2. 把完整 Windows 游戏目录（约 10 GB）放到手机 `~/ra3`（或兼容层容器内对应路径）。
 3. 用兼容层的输入映射配置触摸操作；原版 UI/字体很小，需要外接键鼠或自定义映射。
