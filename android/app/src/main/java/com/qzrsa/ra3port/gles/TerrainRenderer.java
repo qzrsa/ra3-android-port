@@ -833,6 +833,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     (rows + 0.5f) * GALLERY_SPACING_CELLS * unitsPerCell * 0.75f);
         }
 
+        // Default framing aims at the middle of the map at its own elevation.
+        // The orbit target used to stay at (0,0,0) - the map corner at sea level
+        // - which on a tall map (Leningrad: 0..8960) left the camera buried in
+        // the ground, so the first thing on screen was the terrain seen from
+        // below as a mirrored copy of itself.
+        if (pendingFocus == null && pendingDistance <= 0f && previewTypes == null) {
+            final int cx = w / 2;
+            final int cy = ht / 2;
+            centerOn(mapX(cx + 0.5f, w, ht), mapY(h[cy * w + cx] & 0xffff),
+                    mapZ(cy + 0.5f, w, ht));
+            // Every map is normalised to -1..1, so one distance frames them all.
+            distance = 1.9f;
+        }
+
         instanceData = java.util.Arrays.copyOf(instData, instCount * 5);
         instanceCount = instCount;
         modelScale = cell / WORLD_SCALE;
