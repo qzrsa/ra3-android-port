@@ -346,7 +346,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // roughly a third of the brightness it was painted with - which is what
         // reads as "the colours are wrong". Models get their own floor instead of
         // the terrain's, and keep the sun direction so shading still matches.
-        final float lift = 0.34f;
+        final float lift = 0.44f;
         this.modelAmbient = new float[]{env[0] * 0.5f + lift, env[1] * 0.5f + lift,
                 env[2] * 0.5f + lift * 1.08f};
         this.modelDiffuse = new float[]{0.92f, 0.92f, 0.90f};

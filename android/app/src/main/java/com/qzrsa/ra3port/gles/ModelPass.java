@@ -41,7 +41,7 @@ public final class ModelPass {
             + "varying vec2 vUv;\n"
             + "void main() {\n"
             + "    vUv = vec2(aUv.x, 1.0 - aUv.y);\n"
-            + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.30);\n"
+            + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.38);\n"
             + "    vLight = uAmbient + uDiffuse * ndl;\n"
             + "    gl_Position = uMvp * vec4(aPos, 1.0);\n"
             + "}\n";
@@ -55,6 +55,7 @@ public final class ModelPass {
             + "uniform float uAlphaTest;\n"
             + "uniform vec3 uTint;\n"
             + "uniform vec3 uVoid;\n"
+            + "uniform float uMono;\n"
             + "void main() {\n"
             + "    vec3 base = vec3(0.62, 0.65, 0.70);\n"
             + "    if (uTextured > 0.5) {\n"
@@ -64,8 +65,12 @@ public final class ModelPass {
             + "        // Character sheets leave most of the UV space unused, and the\n"
             + "        // unused texels are transparent black. Sampling them paints the\n"
             + "        // face black, which is what makes a soldier look like a striped\n"
-            + "        // shirt. Four fifths of this mesh lands there; the sheet's own\n"
-            + "        // average tone is a far better guess than zero.\n"
+            + "        // shirt. Four fifths of this mesh lands there. Dilating the\n"
+            + "        // painted islands into the gutter recovers a local colour, and\n"
+            + "        // the mix below pulls the remaining hard black towards the\n"
+            + "        // sheet's own tone, because a monochrome sheet is a light map\n"
+            + "        // for RA3's infantry shader, not a finished colour.\n"
+            + "        if (uMono > 0.5) base = mix(uVoid * uTint, base, 0.45);\n"
             + "        if (tex.a < 0.5) base = uVoid * uTint;\n"
             + "    }\n"
             + "    gl_FragColor = vec4(base * vLight, 1.0);\n"
@@ -84,8 +89,11 @@ public final class ModelPass {
     private int uAlphaTest = -1;
     private int uTint = -1;
     private int uVoid = -1;
+    private int uMono = -1;
     /** Per-model stand-in colour for unpainted UV space. */
     private float[] modelVoid;
+    /** 1 when the sheet is monochrome, i.e. a light map rather than a colour. */
+    private float[] modelMono;
     private final float[] voidScratch = new float[3];
 
     /**
@@ -158,8 +166,7 @@ public final class ModelPass {
      * Mean colour of the sheet's opaque texels, used as the stand-in for UV
      * space the sheet never painted.
      */
-    private static float[] meanColor(byte[] rgba, float[] out) {
-        long r = 0, g = 0, b = 0;
+    private static float[] meanColor(byte[] rgba, float[] out) {        long r = 0, g = 0, b = 0;
         int n = 0;
         for (int i = 0; i + 3 < rgba.length; i += 4 * 7) {
             if ((rgba[i + 3] & 0xff) < 128) continue;
@@ -176,6 +183,59 @@ public final class ModelPass {
         out[1] = g / (n * 255f);
         out[2] = b / (n * 255f);
         return out;
+    }
+
+    /**
+     * Grows the painted islands outwards into the transparent gutter.
+     *
+     * <p>Filling the void with one flat colour is what the first pass did, and
+     * it is why the flak trooper's cannon reads as a grey slab: every void texel
+     * got the same value regardless of which part of the sheet it neighbours.
+     * Dilation instead copies the average of the nearby painted texels, so a
+     * face that straddles the seam continues the colour of the part next to it.
+     * Twenty-four passes reach 24 texels, which covers every gutter on a 128 px
+     * character sheet; a sheet with no transparent texels returns after one.
+     */
+    private static void fillTransparent(byte[] rgba, int w, int h) {
+        byte[] cur = rgba;
+        byte[] next = new byte[rgba.length];
+        for (int pass = 0; pass < 24; ++pass) {
+            boolean changed = false;
+            System.arraycopy(cur, 0, next, 0, cur.length);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    final int o = (y * w + x) * 4;
+                    if ((cur[o + 3] & 0xff) >= 8) continue;
+                    int r = 0, g = 0, b = 0, n = 0;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        final int yy = y + dy;
+                        if (yy < 0 || yy >= h) continue;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            final int xx = x + dx;
+                            if (xx < 0 || xx >= w) continue;
+                            final int q = (yy * w + xx) * 4;
+                            if ((cur[q + 3] & 0xff) < 8) continue;
+                            r += cur[q] & 0xff;
+                            g += cur[q + 1] & 0xff;
+                            b += cur[q + 2] & 0xff;
+                            ++n;
+                        }
+                    }
+                    if (n == 0) continue;
+                    next[o] = (byte) (r / n);
+                    next[o + 1] = (byte) (g / n);
+                    next[o + 2] = (byte) (b / n);
+                    // Mark as painted so the next pass can spread past this texel.
+                    next[o + 3] = (byte) 255;
+                    changed = true;
+                }
+            }
+            final byte[] swap = cur;
+            cur = next;
+            next = swap;
+            if (!changed) break;
+        }
+        if (cur != rgba) System.arraycopy(cur, 0, rgba, 0, rgba.length);
     }
 
     private int modelCount;
@@ -245,6 +305,7 @@ public final class ModelPass {
         modelRadius = new float[modelCount];
         modelTint = new float[modelCount * 3];
         java.util.Arrays.fill(modelTint, 1f);
+        modelMono = new float[modelCount];
         modelVoid = new float[modelCount * 3];
         java.util.Arrays.fill(modelVoid, 0.52f);
         animatedModels = 0;
@@ -305,6 +366,22 @@ public final class ModelPass {
                 final int[] ids = new int[1];
                 GLES20.glGenTextures(1, ids, 0);
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0]);
+                // Both readings come off the sheet as authored, before the
+                // gutter gets filled in: saturation decides whether this is a
+                // monochrome sheet, the mean colour is the fallback for texels
+                // the dilation cannot reach.
+                if (saturation(texPixels[i]) < 8f) {
+                    final float[] t = factionTint(i < modelNames.length ? modelNames[i] : "");
+                    modelTint[i * 3] = t[0];
+                    modelTint[i * 3 + 1] = t[1];
+                    modelTint[i * 3 + 2] = t[2];
+                    modelMono[i] = 1f;
+                }
+                meanColor(texPixels[i], voidScratch);
+                modelVoid[i * 3] = voidScratch[0];
+                modelVoid[i * 3 + 1] = voidScratch[1];
+                modelVoid[i * 3 + 2] = voidScratch[2];
+                fillTransparent(texPixels[i], texSize[i][0], texSize[i][1]);
                 final ByteBuffer pixels = ByteBuffer.allocateDirect(texPixels[i].length)
                         .order(ByteOrder.nativeOrder());
                 pixels.put(texPixels[i]).position(0);
@@ -322,16 +399,6 @@ public final class ModelPass {
                         GLES20.GL_REPEAT);
                 textureIds[i] = ids[0];
                 textureSizes[i] = texSize[i][0];
-                if (saturation(texPixels[i]) < 8f) {
-                    final float[] t = factionTint(i < modelNames.length ? modelNames[i] : "");
-                    modelTint[i * 3] = t[0];
-                    modelTint[i * 3 + 1] = t[1];
-                    modelTint[i * 3 + 2] = t[2];
-                }
-                meanColor(texPixels[i], voidScratch);
-                modelVoid[i * 3] = voidScratch[0];
-                modelVoid[i * 3 + 1] = voidScratch[1];
-                modelVoid[i * 3 + 2] = voidScratch[2];
             }
         }
         Log.i(TAG, "model pass loaded " + modelCount + " meshes, "
@@ -570,6 +637,7 @@ public final class ModelPass {
         uAlphaTest = GLES20.glGetUniformLocation(program, "uAlphaTest");
         uTint = GLES20.glGetUniformLocation(program, "uTint");
         uVoid = GLES20.glGetUniformLocation(program, "uVoid");
+        uMono = GLES20.glGetUniformLocation(program, "uMono");
     }
 
     /**
@@ -624,6 +692,7 @@ public final class ModelPass {
                 if (modelVoid != null) {
                     GLES20.glUniform3f(uVoid, modelVoid[model * 3], modelVoid[model * 3 + 1],
                             modelVoid[model * 3 + 2]);
+                    GLES20.glUniform1f(uMono, modelMono[model]);
                 }
             } else {
                 GLES20.glUniform1f(uTextured, 0f);
