@@ -80,7 +80,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final int BOX_VERTS = 8;
     private static final int BOX_INDICES = 36;
     private static final float WORLD_SCALE = 10.0f;
-    private static final float HEIGHT_SCALE = 0.30f;
+    /**
+     * RA3 world units per terrain cell. ObjectsList world coordinates span about
+     * 8.5 units per cell on the tutorial map and the W3DMesh geometry agrees, so
+     * one cell is 8 world units across.
+     */
+    private static final float CELL_WORLD = 8.0f;
+    /** The u16 heightmap stores world height as a 1/32 fixed point value. */
+    private static final float HEIGHT_UNIT = 32.0f;
+    /**
+     * True relief is only 4-5 cells across a 300 cell map, which reads as a flat
+     * plate from the orbit camera, so the vertical scale is exaggerated slightly.
+     */
+    private static final float HEIGHT_EXAGGERATION = 2.0f;
     // RA3 v27 blend tiles resolve to 32x32 atlas sub-tiles (8x8 per texture).
     private static final float TILE_PX = 32f;
     // Terrain height is strongly exaggerated, so boxes get the same gain or they
@@ -105,6 +117,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile float[] lightDir = {0.5f, 0.4f, -0.75f};
     private volatile boolean waterEnabled;
     private volatile float waterHeight;
+    /** Water surface in heightmap units, -1 when the map has no visible water. */
+    private volatile int waterLevel = -1;
+    /** Render height per heightmap unit; derived from the map size in buildMesh. */
+    private volatile float heightScale = 1e-4f;
     private volatile boolean fogEnabled;
     private volatile float fogFar;
     private volatile float[] fogColor = {0.62f, 0.68f, 0.75f};
@@ -440,8 +456,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return (y - ht / 2f) / Math.max(w, ht) * 2f;
     }
 
-    private static float mapY(float elevation, float min, float span) {
-        return (elevation - min) / span * HEIGHT_SCALE - 0.25f;
+    /**
+     * Heightmap unit to render height.
+     *
+     * One cell spans {@code 2 / max(w, ht)} render units and {@link #CELL_WORLD}
+     * world units, and the heightmap is a 1/{@link #HEIGHT_UNIT} fixed point, so
+     * the per-unit scale follows the map size rather than the elevation range.
+     * Normalizing by the range (the old {@code HEIGHT_SCALE = 0.30} constant)
+     * blew the tutorial map's real 4-cell harbour ledge up into a 34-cell cliff.
+     */
+    private float mapY(float elevation) {
+        return elevation * heightScale - 0.25f;
     }
 
     private void buildMesh() {
@@ -463,6 +488,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float span = max > min ? (max - min) : 1f;
         groundMin = min;
         groundSpan = span;
+        // One cell is 2/max(w, ht) render units and CELL_WORLD world units, and
+        // the heightmap is a 1/HEIGHT_UNIT fixed point, so this is the render
+        // height of a single heightmap unit on this particular map.
+        final float cellRender = 2f / Math.max(1, Math.max(w, ht));
+        heightScale = cellRender / (CELL_WORLD * HEIGHT_UNIT) * HEIGHT_EXAGGERATION;
         final float du = atlasWidth > 0 ? TILE_PX / atlasWidth : 0f;
         final float dv = atlasHeight > 0 ? TILE_PX / atlasHeight : 0f;
         // Two map cells per quad keeps the vertex buffer near 5 MB on this device.
@@ -530,7 +560,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 "mesh %dx%d quads %d atlas %dx%d tex %d boxes %d/%d models %d water %s fog %s",
                 w, ht, quadCount, atlasWidth, atlasHeight, textureId, objectCount,
                 objects == null ? 0 : objects.length, instanceCount,
-                waterEnabled ? String.format(Locale.US, "on@%.0f", waterHeight) : "off",
+                waterEnabled ? String.format(Locale.US, "on@h%d", waterLevel) : "off",
                 fogEnabled ? String.format(Locale.US, "far%.0f", fogFar) : "off");
         Log.i("ra3port", status);
         meshPending = false;
@@ -589,7 +619,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final int gy = Math.max(0, Math.min(ht - 1, (int) (oy / WORLD_SCALE)));
             final float px = mapX(gx + 0.5f, w, ht);
             final float pz = mapZ(gy + 0.5f, w, ht);
-            final float base = mapY(h[gy * w + gx] & 0xffff, min, span) - 0.002f;
+            final float base = mapY(h[gy * w + gx] & 0xffff) - 0.002f;
 
             final int model = modelIndexFor(type);
             if (model >= 0) {
@@ -708,7 +738,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 if (io + 4 >= instData.length) break;
                 instData[io] = model;
                 instData[io + 1] = mapX(gx + 0.5f, w, ht);
-                instData[io + 2] = mapY(h[gy * w + gx] & 0xffff, min, span);
+                instData[io + 2] = mapY(h[gy * w + gx] & 0xffff);
                 instData[io + 3] = mapZ(gy + 0.5f, w, ht);
                 instData[io + 4] = 0f;
                 ++instCount;
@@ -727,7 +757,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final int midY = Math.max(0, Math.min(ht - 1,
                     centreY + (int) ((rows - 1) * 0.5f * GALLERY_SPACING_CELLS)));
             centerOn(mapX(centreX + 0.5f, w, ht),
-                    mapY(h[midY * w + centreX] & 0xffff, min, span),
+                    mapY(h[midY * w + centreX] & 0xffff),
                     mapZ(midY + 0.5f, w, ht));
             distance = Math.max(0.12f,
                     (rows + 0.5f) * GALLERY_SPACING_CELLS * unitsPerCell * 0.75f);
@@ -891,9 +921,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Translucent water plane, only when the map really has water above the sea floor. */
     private void buildWater(int min, float span, int w, int ht) {
         waterQuad = null;
-        if (!waterEnabled) return;
-        if (waterHeight <= min || waterHeight > min + span) return;
-        final float y = mapY(waterHeight, min, span);
+        if (!waterEnabled || waterHeight <= 0f) return;
+        // GlobalWaterSettings stores a world height (200 on the tutorial map)
+        // while the heightmap is a 1/32 fixed point, so the two need converting
+        // before they can be compared - the old code compared them raw and the
+        // plane was always rejected.
+        final int level = Math.round(waterHeight * HEIGHT_UNIT);
+        if (level < min || level > min + span) {
+            Log.w("ra3port", "water level " + level + " outside heightmap "
+                    + min + ".." + (int) (min + span));
+            return;
+        }
+        waterLevel = level;
+        // A hair below the surface so land at the same height occludes it
+        // instead of z-fighting with a 0.62 alpha overlay.
+        final float y = mapY(level) - 0.001f;
         final float x0 = mapX(0, w, ht), x1 = mapX(w - 1, w, ht);
         final float z0 = mapZ(0, w, ht), z1 = mapZ(ht - 1, w, ht);
         final float[] quad = {
@@ -959,10 +1001,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /** Append one vertex: position, white tint, atlas UV and height-field normal. */
-    private static void emit(FloatBuffer out, short[] h, int w, int ht,
+    private void emit(FloatBuffer out, short[] h, int w, int ht,
                              int min, float span, int gx, int gy, float u, float v) {
         out.put(mapX(gx, w, ht));
-        out.put(mapY(h[gy * w + gx] & 0xffff, min, span));
+        out.put(mapY(h[gy * w + gx] & 0xffff));
         out.put(mapZ(gy, w, ht));
         out.put(1f);
         out.put(1f);
@@ -976,10 +1018,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final int yp = Math.min(ht - 1, gy + 1);
         final float dx = mapX(xp, w, ht) - mapX(xm, w, ht);
         final float dz = mapZ(yp, w, ht) - mapZ(ym, w, ht);
-        final float dhx = mapY(h[gy * w + xp] & 0xffff, min, span)
-                - mapY(h[gy * w + xm] & 0xffff, min, span);
-        final float dhz = mapY(h[yp * w + gx] & 0xffff, min, span)
-                - mapY(h[ym * w + gx] & 0xffff, min, span);
+        final float dhx = mapY(h[gy * w + xp] & 0xffff)
+                - mapY(h[gy * w + xm] & 0xffff);
+        final float dhz = mapY(h[yp * w + gx] & 0xffff)
+                - mapY(h[ym * w + gx] & 0xffff);
         final float nx = -dhx / Math.max(dx, 1e-6f);
         final float nz = -dhz / Math.max(dz, 1e-6f);
         final float ny = 1f;

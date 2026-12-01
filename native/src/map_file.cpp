@@ -547,4 +547,19 @@ MapEnvironment parse_environment(const std::vector<uint8_t>& packed) {
     return env;
 }
 
+std::vector<MapChunk> map_chunks(const std::vector<uint8_t>& packed) {
+    const auto inner = map_inner_stream(packed);
+    const auto chunks = split_chunks(inner);
+    std::vector<MapChunk> out;
+    out.reserve(chunks.size());
+    for (const auto& kv : chunks) {
+        MapChunk chunk;
+        chunk.name = kv.first;
+        chunk.version = kv.second.version;
+        chunk.data = kv.second.data;
+        out.push_back(std::move(chunk));
+    }
+    return out;
+}
+
 }  // namespace ra3

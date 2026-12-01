@@ -98,4 +98,14 @@ struct MapEnvironment {
 /** Parse GlobalLighting / GlobalWaterSettings / FogSettings / NamedCameras. */
 MapEnvironment parse_environment(const std::vector<uint8_t>& packed);
 
+/** One named chunk of the CkMp chunk stream, kept verbatim for inspection. */
+struct MapChunk {
+    std::string name;
+    uint16_t version = 0;
+    std::vector<uint8_t> data;
+};
+
+/** Every chunk of a packed .map in stream order. */
+std::vector<MapChunk> map_chunks(const std::vector<uint8_t>& packed);
+
 }  // namespace ra3

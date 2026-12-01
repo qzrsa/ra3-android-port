@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -327,6 +328,26 @@ int main(int argc, char** argv) {
                 out.write(reinterpret_cast<const char*>(terrain.rgba.data()),
                           static_cast<std::streamsize>(terrain.rgba.size()));
                 std::cout << "wrote " << argv[5] << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "chunks") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto chunks = map_chunks(big.read(*entry));
+            std::cout << "chunks " << chunks.size() << "\n";
+            for (const auto& chunk : chunks) {
+                std::cout << chunk.name << " v" << chunk.version
+                          << " size=" << chunk.data.size() << " ";
+                const size_t shown = std::min<size_t>(chunk.data.size(), 48);
+                char hex[4];
+                for (size_t i = 0; i < shown; ++i) {
+                    std::snprintf(hex, sizeof(hex), "%02x", chunk.data[i]);
+                    std::cout << hex;
+                }
+                std::cout << "\n";
             }
             return 0;
         }
