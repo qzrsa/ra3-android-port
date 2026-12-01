@@ -1483,3 +1483,19 @@ Soviet `0.72/0.44/0.34`、Japan `0.78/0.68/0.40`；片元里灰阶分支的 mix 
 方案，最终选了更沉稳的 `0.72/0.44/0.34`。彩色贴图模型兵营/坦克不受影响——
 它们的 `uMono=0`、`uTint=1`；全场景逐像素差分只有 2789/2073600 个像素变化。
 性能不变：60 fps / skin 55 us。
+
+## 场景对象覆盖率诊断（V23 附带，未改代码）
+
+场景里大量占位盒一度被怀疑是 `modelIndexFor()` 的精确匹配失效。解析
+`dev_tutorial.pak`（RA3MPK05，条目名是 **u16 长度**前缀，不是 u8）确认 36 个条目名
+与地图 ObjectsList 用的是同一套完整类名：`AlliedAntiVehicleInfantry`、
+`SovietCrane`、`JapanWallSegmentPiece` ...，不存在 `AUANTI...` 缩写与全称失配的问题。
+把教程地图 2156 个对象与 36 个 pack 名做交集，只有 **5 个** `SovietAntiVehicleInfantry`
+命中；多人图 `map_mp_2_black1b`（103 种对象）里连一个建筑/单位都没有，全是
+grass/coral/rock/cliffwall 等地形装饰。
+
+结论：场景空旷是**地图内容**问题，不是渲染或匹配 bug。`ObjectsList` 只装场景装饰，
+玩家起始单位/建筑在 PlayerList 之类的别的 chunk 里。环境装饰网格在
+`StaticStream.big` 的 1554 条 `W3DMesh:` 记录里按通用词（TREE/ROCK/PALM/CORAL）
+基本搜不到，`GlobalStream.big`/`Apt.big` 也没有，推测随地图或 Terrain 打包。
+下一步若要丰富场景，应先把装饰网格的来源定位清楚，而不是改精确匹配逻辑。
