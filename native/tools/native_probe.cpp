@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
@@ -759,6 +760,75 @@ int main(int argc, char** argv) {
             if (argc > 3) {
                 const bool wrote = ra3::write_obj(mesh, argv[3], "");
                 std::cout << "obj=" << argv[3] << " written=" << (wrote ? 1 : 0) << "\n";
+            }
+            return 0;
+        }
+
+        if (cmd == "anim") {
+            // anim <payload.raw> — dump the W3DAnimation header and block table.
+            if (argc < 3) return 2;
+            const auto d = read_file(argv[2]);
+            auto u32 = [&](size_t o) -> uint32_t {
+                if (o + 4 > d.size()) throw std::runtime_error("truncated animation");
+                return static_cast<uint32_t>(d[o]) | (static_cast<uint32_t>(d[o + 1]) << 8) |
+                       (static_cast<uint32_t>(d[o + 2]) << 16) |
+                       (static_cast<uint32_t>(d[o + 3]) << 24);
+            };
+            if (d.size() < 32) throw std::runtime_error("animation too short");
+            const uint32_t version = u32(0);
+            const uint32_t unknown4 = u32(4);
+            const uint32_t frames = u32(8);
+            const uint32_t unknown12 = u32(12);
+            const uint32_t animated = u32(16);
+            const uint32_t fps = u32(20);
+            std::cout << "version=" << version << " u4=" << unknown4 << " frames=" << frames
+                      << " u12=" << unknown12 << " animated_bones=" << animated
+                      << " u20=" << fps << " size=" << d.size() << "\n";
+            if (24 + static_cast<size_t>(animated) * 4 > d.size()) {
+                throw std::runtime_error("block table out of range");
+            }
+            std::vector<uint32_t> blocks(animated);
+            for (uint32_t i = 0; i < animated; ++i) blocks[i] = u32(24 + i * 4);
+            for (uint32_t i = 0; i < animated; ++i) {
+                const uint32_t start = blocks[i];
+                const uint32_t end =
+                    i + 1 < animated ? blocks[i + 1] : static_cast<uint32_t>(d.size());
+                if (start >= end || end > d.size()) {
+                    std::cout << "  [" << i << "] bad range " << start << ".." << end << "\n";
+                    continue;
+                }
+                std::cout << "  [" << i << "] @" << start << " .." << end << " (" << (end - start)
+                          << "b) tag=0x" << std::hex << u32(start) << std::dec << "\n";
+                if (u32(start) == 0x60d8cf69u) {
+                    // Verified layout: two (keyCount, dataOffset) pairs, and the
+                    // two blobs fill the block exactly - 4-byte keys first, then
+                    // 2-byte keys. Keys are raw floats (radians for rotations).
+                    const uint32_t f32Count = u32(start + 28);
+                    const uint32_t f32Off = u32(start + 32);
+                    const uint32_t u16Count = u32(start + 20);
+                    const uint32_t u16Off = u32(start + 24);
+                    std::cout << "      scalar channel: " << f32Count << " float keys @" << f32Off
+                              << " + " << u16Count << " u16 keys @" << u16Off;
+                    if (f32Off + f32Count * 4 == end && u16Off + u16Count * 2 == end) {
+                        std::cout << "  (fills block exactly)";
+                    }
+                    std::cout << "\n      keys:";
+                    for (uint32_t k = 0; k < 10 && f32Off + (k + 1) * 4 <= end; ++k) {
+                        const uint32_t bits = u32(f32Off + k * 4);
+                        float value = 0;
+                        std::memcpy(&value, &bits, 4);
+                        std::cout << ' ' << std::fixed << std::setprecision(3) << value;
+                    }
+                    std::cout << std::defaultfloat << "\n";
+                } else {
+                    // The other tag seen so far; its field order is still open, so
+                    // dump the header words verbatim.
+                    std::cout << "      words:";
+                    for (size_t k = 1; k <= 10 && start + (k + 1) * 4 <= end; ++k) {
+                        std::cout << ' ' << u32(start + k * 4);
+                    }
+                    std::cout << "\n";
+                }
             }
             return 0;
         }
