@@ -1,6 +1,7 @@
 #include "big_archive.hpp"
 #include "refpack.hpp"
 #include "tga.hpp"
+#include "map_file.hpp"
 
 #include <jni.h>
 
@@ -130,6 +131,35 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTexturePixels(JNIEnv* env, jclass,
         return result;
     } catch (const std::exception&) {
         return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeMapInfo(JNIEnv* env, jclass,
+                                                  jstring path, jstring name) {
+    try {
+        ra3::BigArchive big(to_string(env, path));
+        const ra3::BigEntry* entry = big.find(to_string(env, name));
+        if (!entry) return from_string(env, "native map ERROR: entry not found");
+        const auto info = ra3::parse_map(big.read(*entry));
+        if (!info.ok) {
+            return from_string(env, std::string("native map ERROR: ") + info.error);
+        }
+        std::string outer = info.outer_magic;
+        while (!outer.empty() && outer.back() == '\0') outer.pop_back();
+        std::ostringstream oss;
+        oss << "native map " << outer << "/" << info.inner_magic
+            << " packed=" << info.packed_size
+            << " outer=" << info.outer_size
+            << " inner=" << info.inner_size
+            << " size=" << info.header_a << "x" << info.header_b
+            << " chunks=" << info.field_names.size();
+        if (!info.field_names.empty()) {
+            oss << " first=" << info.field_names.front();
+        }
+        return from_string(env, oss.str());
+    } catch (const std::exception& exc) {
+        return from_string(env, std::string("native map ERROR: ") + exc.what());
     }
 }
 

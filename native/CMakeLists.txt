@@ -8,6 +8,7 @@ add_library(ra3native STATIC
   src/big_archive.cpp
   src/refpack.cpp
   src/tga.cpp
+  src/map_file.cpp
 )
 target_include_directories(ra3native PUBLIC include)
 

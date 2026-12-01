@@ -21,4 +21,6 @@ public final class NativeBridge {
     public static native int[] nativeTextureSize(String path, String name);
 
     public static native byte[] nativeTexturePixels(String path, String name);
+
+    public static native String nativeMapInfo(String path, String name);
 }

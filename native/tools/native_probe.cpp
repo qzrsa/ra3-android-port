@@ -1,6 +1,7 @@
 #include "big_archive.hpp"
 #include "refpack.hpp"
 #include "tga.hpp"
+#include "map_file.hpp"
 
 #include <cstdint>
 #include <fstream>
@@ -33,7 +34,8 @@ int main(int argc, char** argv) {
         if (argc < 3) {
             std::cerr << "commands: info <big> | extract <big> <name> <out> | "
                          "crc <file> | selftest <big> <name> <expected_crc_hex> | "
-                         "tga <file> | unpack <file> | decode <file> | bigtex <big> <name>\n";
+                         "tga <file> | unpack <file> | decode <file> | bigtex <big> <name> | "
+                         "map <big> <name>\n";
             return 2;
         }
         const std::string cmd = argv[1];
@@ -115,6 +117,26 @@ int main(int argc, char** argv) {
                       << " decoded=" << probe.decoded_size
                       << " rgba_crc32=" << hex32(probe.rgba_crc32)
                       << " rgba_bytes=" << probe.width * probe.height * 4 << "\n";
+            return 0;
+        }
+        if (cmd == "map") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto info = parse_map(big.read(*entry));
+            if (!info.ok) throw std::runtime_error("map parse failed: " + info.error);
+            std::cout << "map packed=" << info.packed_size
+                      << " outer=" << info.outer_size
+                      << " inner=" << info.inner_size
+                      << " outer_magic=" << info.outer_magic
+                      << " inner_magic=" << info.inner_magic
+                      << " header_a=" << info.header_a
+                      << " header_b=" << info.header_b
+                      << " fields=" << info.field_names.size() << "\n";
+            for (size_t i = 0; i < info.field_names.size() && i < 10; ++i) {
+                std::cout << "  " << info.field_names[i] << "\n";
+            }
             return 0;
         }
         std::cerr << "unknown command: " << cmd << "\n";

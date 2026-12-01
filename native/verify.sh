@@ -13,6 +13,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
   "$ROOT/native/src/big_archive.cpp" \
   "$ROOT/native/src/refpack.cpp" \
   "$ROOT/native/src/tga.cpp" \
+  "$ROOT/native/src/map_file.cpp" \
   -o "$ROOT/native/native_probe.exe"
 
 EXPECTED=$(python - "$BIG" "$ENTRY" "$ROOT/tools" <<'PY'

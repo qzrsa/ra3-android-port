@@ -60,6 +60,7 @@ public class MainActivity extends Activity {
         addButton(root, "6. 原生层自检（Java↔C++ CRC）", v -> runNativeCheck());
         addButton(root, "7. 原生纹理解码（RefPack→TGA→RGBA）", v -> runTextureCheck());
         addButton(root, "8. OpenGL ES 渲染首个纹理", v -> openTextureViewer());
+        addButton(root, "9. 原生地图解析（双层RefPack）", v -> runMapCheck());
 
         log(String.format(Locale.US, "设备: %s / Android %d / ABI %s",
                 Build.MODEL, Build.VERSION.SDK_INT,
@@ -75,6 +76,9 @@ public class MainActivity extends Activity {
         if (getIntent().getBooleanExtra("nativecheck", false) && archive != null) {
             runNativeCheck();
             runTextureCheck();
+        }
+        if (getIntent().getBooleanExtra("mapcheck", false) && archive != null) {
+            runMapCheck();
         }
     }
 
@@ -259,6 +263,43 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 runOnUiThread(() -> log("纹理解码失败: " + t));
                 Log.w("ra3port", "native texture check failed", t);
+            }
+        });
+    }
+
+    private void runMapCheck() {
+        final BigArchive selected = archive;
+        if (selected == null || currentPath == null) {
+            log("请先加载归档");
+            return;
+        }
+        String name = getIntent().getStringExtra("mapname");
+        if (name == null || name.isEmpty()) {
+            for (BigArchive.Entry e : selected.entries) {
+                if (e.name.toLowerCase(Locale.US).endsWith(".map")) {
+                    name = e.name;
+                    break;
+                }
+            }
+        }
+        if (name == null || name.isEmpty()) {
+            log("当前归档中没有 .map 条目");
+            return;
+        }
+        // Intent args may use forward slashes; BIG entries use backslashes.
+        name = name.replace('/', '\\');
+        final String mapName = name;
+        final String path = currentPath;
+        Executors.newSingleThreadExecutor().execute(() -> {
+            try {
+                String result = NativeBridge.nativeMapInfo(path, mapName);
+                runOnUiThread(() -> {
+                    log("地图解析 " + mapName + ": " + result);
+                    Log.i("ra3port", "native map: " + result);
+                });
+            } catch (Throwable t) {
+                runOnUiThread(() -> log("地图解析失败: " + t));
+                Log.w("ra3port", "native map check failed", t);
             }
         });
     }

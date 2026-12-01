@@ -69,6 +69,44 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
 2. 实现可验证的解码器并用像素/CRC 校验。
 3. 每轮继续追加本记录、提交推送。
 
+## 2026-12-01 11:19:33 +08:00
+
+**状态**：V3 阶段成果：地图文件的双层 RefPack 容器与 CkMp 头结构已解析，PC 与手机一致。地形几何仍在逆向中。
+
+**本轮命令**
+
+```bash
+python tools/big_tool.py extract "D:/Command and Conquer Red Alert 3/Data/MapsTutorial.big" \
+  --name 'data\maps\official\tutorial_controls_smith\tutorial_controls_smith.map' --out /tmp/ra3_map_test
+native/native_probe.exe map "D:/Command and Conquer Red Alert 3/Data/MapsTutorial.big" \
+  'data\maps\official\tutorial_controls_smith\tutorial_controls_smith.map'
+gradle assembleDebug
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/MapsTutorial.big \
+  --ez mapcheck true \
+  --es mapname 'data/maps/official/tutorial_controls_smith/tutorial_controls_smith.map'
+```
+
+**观察（实测）**
+
+- 地图是双层 RefPack：外层解压得 `EAR\0` + u32 + 内层 RefPack；内层解压得 `CkMp` chunk 流。tutorial 地图：120,779 → 131,111 → 1,369,786 字节。
+- CkMp 头格式确定为 `[u32 LE chunk-id][u8 name-length][ASCII name]` 重复；字段含 `WaypointsList`、`EnvironmentData`、`BlendTileData`、`HeightMapData`、`AssetList` 等。`AssetList+19/+23` 两个 u32 是地图尺寸参数。
+- 三张地图实测尺寸：tutorial 988×123 / 164 chunks；mp 852×106 / 75 chunks；campaign 1836×229 / 246 chunks。
+- 排除了错误解释：尺寸值不是简单宽高（`a*b` 与内层字节数不成比例），更可能是尺度/层数或对象计数；`BlendTileData`/`HeightMapData` 是 ID 引用，不是数据本体。
+- 新增 `native/include/map_file.hpp`、`native/src/map_file.cpp`、`native_probe map` 命令、JNI `nativeMapInfo`、App 按钮 9 与 `mapcheck` intent。
+- 首次手机输出 `native map EAR` 被截断：magic 含 NUL 导致 `NewStringUTF` 提前结束；去除尾部 NUL 后完整输出。
+
+**判定**
+
+- 地图**容器层**已完全打通并三方一致：手机 logcat `native map EAR/CkMp packed=120779 outer=131111 inner=1369786 size=988x123 chunks=164 first=WaypointsList`，与 PC 工具一致。
+- 地形**几何层**尚未解析：需要从 chunk 负载中定位高度图/贴图混合数据，才能做 GLES 地形网格。
+
+**下一步**
+
+1. 解析 CkMp 各 chunk 的负载长度与边界，定位 `HeightMapData`/`BlendTileData` 实际数据块。
+2. 用地图尺寸参数校验高度图采样，生成可信的地形网格。
+3. GLES 中渲染地形并贴图，继续每轮追加记录、提交推送。
+
 ## 2026-12-01 11:12:43 +08:00
 
 **状态**：V2 完成。解码纹理已通过 OpenGL ES 在测试机真实渲染；全部 1008 个 `.tga` 可解码。
