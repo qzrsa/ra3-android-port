@@ -355,6 +355,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     private volatile int lowestPlacement = -1;
 
+    /**
+     * Whether unresolved objects get a coloured stand-in box. Off by default:
+     * a map carries well over a thousand scenery objects and a hundred grey
+     * pillars hide the base they are supposed to hint at. `--ez boxes true`
+     * brings them back for a map with no model pack at all.
+     */
+    private volatile boolean placeholderBoxes;
+
+    public void setPlaceholderBoxes(boolean on) {
+        placeholderBoxes = on;
+    }
+
     /** Debug override for the water plane, null keeps whatever the map declares. */
     private volatile Boolean waterOverride;
 
@@ -740,6 +752,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // Only stand a placeholder where the type is recognised. Unknown
             // props used to get a generic box, which buried the real base under
             // a field of coloured cylinders.
+            if (!placeholderBoxes) continue;
             if (!footprint(type, size)) continue;
             final float hw = size[0] * 0.5f * cell;
             final float hd = size[1] * 0.5f * cell;

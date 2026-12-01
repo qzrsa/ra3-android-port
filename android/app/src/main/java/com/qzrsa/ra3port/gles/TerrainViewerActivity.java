@@ -105,6 +105,9 @@ public class TerrainViewerActivity extends Activity {
         // Debug: `--ez water false` hides the translucent water plane, which is
         // the quickest way to tell whether a blue cast comes from water or from
         // the map's own textures and lighting.
+        if (getIntent().hasExtra("boxes")) {
+            renderer.setPlaceholderBoxes(getIntent().getBooleanExtra("boxes", false));
+        }
         if (getIntent().hasExtra("water")) {
             renderer.setWaterOverride(getIntent().getBooleanExtra("water", true));
         }
