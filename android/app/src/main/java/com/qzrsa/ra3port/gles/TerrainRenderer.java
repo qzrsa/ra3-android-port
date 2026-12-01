@@ -172,6 +172,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final float UNIT_SPEED = 0.08f;
     /** How close a tap has to land to a unit's centre to select it, in pixels. */
     private static final float TAP_RADIUS_PX = 44f;
+    /** A group order keeps this many waypoints per unit, oldest ones dropped first. */
+    private static final int MAX_PATH_POINTS = 16;
+    /** Spacing between formation slots for one waypoint, in scene units. */
+    private static final float WAYPOINT_SPACING = 0.022f;
     private static final int MARK_SEGMENTS = 48;
     private FloatBuffer markBuffer;
 
@@ -1262,15 +1266,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private boolean[] unitMove;
     private float[] unitHome;          // per instance x,z
     private float[] unitPhase;         // radians, spreads the starts out
-    private float[] unitTargetX;       // NaN when the unit has no order
-    private float[] unitTargetZ;
+    // Ordered waypoints are stored flat: unit i owns entries i*MAX_PATH_POINTS
+    // .. (i+1)*MAX_PATH_POINTS-1. A head index avoids shifting the array on
+    // every completed leg, so a long queue costs one int per consumed point.
+    private float[] unitPathX;
+    private float[] unitPathZ;
+    private int[] unitPathCount;
+    private int[] unitPathHead;
+    private boolean[] unitSelected;
+    private int[] selectedList = new int[0];
+    private int selectedCount;
     private float unitClock;
     private boolean unitsPatrol = true;
     private boolean animationOn = true;
     private boolean patrolOn = true;
     private int modelPackCull = 0;
     private boolean modelPackAlphaTest = false;
-    private volatile int selectedUnit = -1;
 
     /** Diagnostic switch: draw the pack's own vertices and stop the unit demo. */
     public void setAnimationEnabled(boolean on) {
@@ -1328,13 +1339,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitMove = new boolean[n];
         unitHome = new float[n * 2];
         unitPhase = new float[n];
-        unitTargetX = new float[n];
-        unitTargetZ = new float[n];
+        unitPathX = new float[n * MAX_PATH_POINTS];
+        unitPathZ = new float[n * MAX_PATH_POINTS];
+        unitPathCount = new int[n];
+        unitPathHead = new int[n];
+        unitSelected = new boolean[n];
+        selectedList = new int[n];
+        selectedCount = 0;
         int units = 0;
         for (int i = 0; i < n; ++i) {
             final int o = i * 5;
-            unitTargetX[i] = Float.NaN;
-            unitTargetZ[i] = Float.NaN;
             if (!modelPass.hasMoveClip((int) instanceData[o])) continue;
             unitMove[i] = true;
             unitHome[i * 2] = instanceData[o + 1];
@@ -1358,17 +1372,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < instanceCount; ++i) {
             if (!unitMove[i]) continue;
             final int o = i * 5;
-            if (!Float.isNaN(unitTargetX[i])) {
-                // Ordered: drive straight at the target and stop when there.
-                final float dx = unitTargetX[i] - instanceData[o + 1];
-                final float dz = unitTargetZ[i] - instanceData[o + 3];
+            final int head = unitPathHead[i];
+            if (head < unitPathCount[i]) {
+                // Ordered: drive to the head of the queue, then advance to the
+                // next waypoint. Ground taps append, so a group can be sent down
+                // a route before the first leg is finished.
+                final int pi = i * MAX_PATH_POINTS + head;
+                final float dx = unitPathX[pi] - instanceData[o + 1];
+                final float dz = unitPathZ[pi] - instanceData[o + 3];
                 final float d = (float) Math.sqrt(dx * dx + dz * dz);
                 final float step = UNIT_SPEED * dt;
                 if (d <= step || d < 1e-4f) {
-                    instanceData[o + 1] = unitTargetX[i];
-                    instanceData[o + 3] = unitTargetZ[i];
-                    unitTargetX[i] = Float.NaN;
-                    unitTargetZ[i] = Float.NaN;
+                    instanceData[o + 1] = unitPathX[pi];
+                    instanceData[o + 3] = unitPathZ[pi];
+                    unitPathHead[i] = head + 1;
                 } else {
                     instanceData[o + 1] += dx / d * step;
                     instanceData[o + 3] += dz / d * step;
@@ -1469,91 +1486,226 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return new float[]{ex + dx * t, ez + dz * t};
     }
 
+    /** Clears the current unit group; double-tap reset uses this. */
+    public void clearUnitSelection() {
+        if (unitSelected != null) java.util.Arrays.fill(unitSelected, false);
+        selectedCount = 0;
+    }
+
+    /** Human readable summary of the current unit group. */
+    public String getUnitSelectionInfo() {
+        if (selectedCount == 0) return "";
+        if (selectedCount == 1) {
+            return String.format(Locale.US, "选中 #%d %s", selectedList[0],
+                    unitTypeName(selectedList[0]));
+        }
+        final java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
+        for (int j = 0; j < selectedCount; ++j) {
+            final String name = unitTypeName(selectedList[j]);
+            counts.put(name, counts.containsKey(name) ? counts.get(name) + 1 : 1);
+        }
+        final StringBuilder sb = new StringBuilder();
+        sb.append("框选 ").append(selectedCount).append(" 个：");
+        int shown = 0;
+        for (java.util.Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (shown++ >= 3) break;
+            if (shown > 1) sb.append("、");
+            sb.append(e.getKey()).append('×').append(e.getValue());
+        }
+        if (counts.size() > 3) sb.append("…");
+        return sb.toString();
+    }
+
+    private String unitTypeName(int index) {
+        final int model = instanceData != null && index >= 0 && index < instanceCount
+                ? (int) instanceData[index * 5] : -1;
+        return packNames != null && model >= 0 && model < packNames.length
+                ? packNames[model] : "?";
+    }
+
+    private void setSingleSelection(int unit) {
+        if (unitSelected == null || unit < 0 || unit >= instanceCount) {
+            clearUnitSelection();
+            return;
+        }
+        java.util.Arrays.fill(unitSelected, false);
+        unitSelected[unit] = true;
+        selectedList[0] = unit;
+        selectedCount = 1;
+        clearPath(unit);
+    }
+
+    private void clearPath(int unit) {
+        if (unitPathCount == null || unit < 0 || unit >= unitPathCount.length) return;
+        unitPathCount[unit] = 0;
+        unitPathHead[unit] = 0;
+    }
+
+    private void appendWaypoint(int unit, float x, float z) {
+        if (unitPathCount == null || unit < 0 || unit >= unitPathCount.length) return;
+        int head = unitPathHead[unit];
+        int count = unitPathCount[unit];
+        // Drop already travelled points before appending so a long route can be
+        // extended indefinitely without losing the new tail.
+        if (head > 0) {
+            final int base = unit * MAX_PATH_POINTS;
+            System.arraycopy(unitPathX, base + head, unitPathX, base, count - head);
+            System.arraycopy(unitPathZ, base + head, unitPathZ, base, count - head);
+            count -= head;
+            head = 0;
+        }
+        if (count >= MAX_PATH_POINTS) {
+            final int base = unit * MAX_PATH_POINTS;
+            System.arraycopy(unitPathX, base + 1, unitPathX, base, count - 1);
+            System.arraycopy(unitPathZ, base + 1, unitPathZ, base, count - 1);
+            count = MAX_PATH_POINTS - 1;
+        }
+        final int pi = unit * MAX_PATH_POINTS + count;
+        unitPathX[pi] = x;
+        unitPathZ[pi] = z;
+        unitPathCount[unit] = count + 1;
+        unitPathHead[unit] = head;
+    }
+
+    /** Long-press drag entry points; the Activity owns the touch timer and overlay. */
+    public void beginBoxSelection(float x, float y) {
+        // Nothing to store until the drag ends; the overlay draws the rectangle.
+        Log.i("ra3port", String.format(Locale.US, "box select begin %.0f,%.0f", x, y));
+    }
+
+    public String endBoxSelection(float x0, float y0, float x1, float y1) {
+        final float[] mvp = lastMvp;
+        if (mvp == null || unitMove == null) return getUnitSelectionInfo();
+        if (Math.abs(x1 - x0) < 14f && Math.abs(y1 - y0) < 14f) {
+            setSingleSelection(pickUnitAt((x0 + x1) * 0.5f, (y0 + y1) * 0.5f));
+            return getUnitSelectionInfo();
+        }
+        final float left = Math.min(x0, x1);
+        final float right = Math.max(x0, x1);
+        final float top = Math.min(y0, y1);
+        final float bottom = Math.max(y0, y1);
+        java.util.Arrays.fill(unitSelected, false);
+        selectedCount = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (!unitMove[i]) continue;
+            final int o = i * 5;
+            final float x = instanceData[o + 1], y = instanceData[o + 2], z = instanceData[o + 3];
+            final float cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+            if (cw <= 1e-5f) continue;
+            final float sx = (mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / cw
+                    * 0.5f + 0.5f;
+            final float sy = 1f - ((mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / cw
+                    * 0.5f + 0.5f);
+            final float px = sx * viewportWidth;
+            final float py = sy * viewportHeight;
+            if (px >= left && px <= right && py >= top && py <= bottom) {
+                unitSelected[i] = true;
+                selectedList[selectedCount++] = i;
+            }
+        }
+        Log.i("ra3port", "box select -> " + selectedCount + " units");
+        return getUnitSelectionInfo();
+    }
+
     /**
-     * One tap, two meanings: on a unit it selects, anywhere else it orders the
-     * selected unit to drive there. Returns a line for the status bar, or null
-     * when the tap was not about units at all.
+     * One tap, two meanings: on a unit it selects just that unit, anywhere else
+     * it appends a formation waypoint to every selected unit. Returns a line for
+     * the status bar, or null when the tap was not about units at all.
      */
     public String commandAt(float screenX, float screenY) {
         final int unit = pickUnitAt(screenX, screenY);
-        Log.i("ra3port", String.format(Locale.US, "tap %.0f,%.0f of %dx%d -> unit %d (selected %d)",
-                screenX, screenY, viewportWidth, viewportHeight, unit, selectedUnit));
+        Log.i("ra3port", String.format(Locale.US, "tap %.0f,%.0f of %dx%d -> unit %d (group %d)",
+                screenX, screenY, viewportWidth, viewportHeight, unit, selectedCount));
         if (unit >= 0) {
-            selectedUnit = unit;
-            unitTargetX[unit] = Float.NaN;      // stops where it is
-            unitTargetZ[unit] = Float.NaN;
-            final int model = (int) instanceData[unit * 5];
-            final String name = packNames != null && model >= 0 && model < packNames.length
-                    ? packNames[model] : "?";
-            Log.i("ra3port", "order: selected instance " + unit + " (" + name + ")");
-            return String.format(Locale.US, "选中 #%d %s", unit, name);
+            setSingleSelection(unit);
+            Log.i("ra3port", "order: selected instance " + unit + " (" + unitTypeName(unit) + ")");
+            return String.format(Locale.US, "选中 #%d %s", unit, unitTypeName(unit));
         }
-        final int sel = selectedUnit;
-        if (sel < 0) return null;
+        if (selectedCount == 0) return null;
         final float[] ground = groundPoint(screenX, screenY);
         if (ground == null) return null;
         // The scene spans -1..1; a tap on the horizon must not send a unit off
         // the edge of the map.
-        unitTargetX[sel] = Math.max(-0.98f, Math.min(0.98f, ground[0]));
-        unitTargetZ[sel] = Math.max(-0.98f, Math.min(0.98f, ground[1]));
-        final float dx = unitTargetX[sel] - instanceData[sel * 5 + 1];
-        final float dz = unitTargetZ[sel] - instanceData[sel * 5 + 3];
+        final float gx = Math.max(-0.98f, Math.min(0.98f, ground[0]));
+        final float gz = Math.max(-0.98f, Math.min(0.98f, ground[1]));
+        final int cols = (int) Math.ceil(Math.sqrt(selectedCount));
+        final int rows = (int) Math.ceil(selectedCount / (float) cols);
+        for (int j = 0; j < selectedCount; ++j) {
+            final int sel = selectedList[j];
+            final float col = j % cols - (cols - 1) * 0.5f;
+            final float row = j / cols - (rows - 1) * 0.5f;
+            appendWaypoint(sel,
+                    Math.max(-0.98f, Math.min(0.98f, gx + col * WAYPOINT_SPACING)),
+                    Math.max(-0.98f, Math.min(0.98f, gz + row * WAYPOINT_SPACING)));
+        }
+        final int first = selectedList[0];
         Log.i("ra3port", String.format(Locale.US,
-                "order: unit %d -> %.3f,%.3f (%.3f away)", sel, unitTargetX[sel],
-                unitTargetZ[sel], Math.hypot(dx, dz)));
-        return String.format(Locale.US, "前进 #%d → %.0f,%.0f", sel, unitTargetX[sel] * 100,
-                unitTargetZ[sel] * 100);
+                "order: group %d -> %.3f,%.3f; unit %d has %d waypoints",
+                selectedCount, gx, gz, first, unitPathCount[first]));
+        return String.format(Locale.US, "路径 ×%d → %.0f,%.0f（第%d段）",
+                selectedCount, gx * 100, gz * 100, unitPathCount[first]);
     }
 
     /**
-     * Draws the selection ring under the selected unit and a cross at its
-     * destination.
+     * Draws a ring under every selected unit plus a polyline/cross for each
+     * queued waypoint.
      *
      * <p>Reuses the terrain program with per-vertex colours; the ring is built
      * in world space every frame because a unit is ~0.015 world units wide, so
      * the marker has to follow {@code modelScale} rather than a fixed size.
      */
     private void drawUnitMarkers() {
-        final int sel = selectedUnit;
-        if (sel < 0 || unitMove == null || sel >= instanceCount || modelScale <= 0f) return;
-        final int o = sel * 5;
-        final float cx = instanceData[o + 1];
-        final float cz = instanceData[o + 3];
-        // Sit just above the ground so the ring is not swallowed by the terrain.
-        final float cy = instanceData[o + 2] + 0.0012f;
-        // Size the ring to the unit itself: a tank needs a wider circle than a
-        // rifleman, and both are tiny at map scale.
-        final float half = modelPass.radiusOf((int) instanceData[o]) * modelScale;
-        final float ring = Math.max(half * 1.15f, 6f * modelScale);
-        final float cross = Math.max(half * 0.5f, 4f * modelScale);
-
-        final int verts = MARK_SEGMENTS * 2 + 4;
-        if (markBuffer == null || markBuffer.capacity() < verts * FLOATS_PER_VERTEX) {
-            markBuffer = ByteBuffer.allocateDirect(verts * FLOATS_PER_VERTEX * 4)
+        if (selectedCount == 0 || unitMove == null || modelScale <= 0f) return;
+        // A ground tap appends waypoints from the UI thread while the GL thread
+        // is drawing. Sizing the buffer from the queue length read at the top of
+        // the frame raced with that append and could overflow a frame later, so
+        // reserve the worst case and count what was actually written.
+        final int maxVerts = selectedCount * (MARK_SEGMENTS * 2 + MAX_PATH_POINTS * 6);
+        if (markBuffer == null || markBuffer.capacity() < maxVerts * FLOATS_PER_VERTEX) {
+            markBuffer = ByteBuffer.allocateDirect(maxVerts * FLOATS_PER_VERTEX * 4)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
         }
         markBuffer.clear();
-        for (int i = 0; i < MARK_SEGMENTS; ++i) {
-            final double a0 = i * 2.0 * Math.PI / MARK_SEGMENTS;
-            final double a1 = (i + 1) * 2.0 * Math.PI / MARK_SEGMENTS;
-            putMarkVertex(cx + (float) Math.cos(a0) * ring, cy, cz + (float) Math.sin(a0) * ring,
-                    0.35f, 1.0f, 0.45f);
-            putMarkVertex(cx + (float) Math.cos(a1) * ring, cy, cz + (float) Math.sin(a1) * ring,
-                    0.35f, 1.0f, 0.45f);
-        }
-        if (!Float.isNaN(unitTargetX[sel])) {
-            final float tx = unitTargetX[sel];
-            final float tz = unitTargetZ[sel];
-            putMarkVertex(tx - cross, cy, tz, 1.0f, 0.85f, 0.3f);
-            putMarkVertex(tx + cross, cy, tz, 1.0f, 0.85f, 0.3f);
-            putMarkVertex(tx, cy, tz - cross, 1.0f, 0.85f, 0.3f);
-            putMarkVertex(tx, cy, tz + cross, 1.0f, 0.85f, 0.3f);
+        int written = 0;
+        for (int j = 0; j < selectedCount; ++j) {
+            final int i = selectedList[j];
+            final int o = i * 5;
+            final float cx = instanceData[o + 1];
+            final float cz = instanceData[o + 3];
+            final float cy = instanceData[o + 2] + 0.0012f;
+            final float half = modelPass.radiusOf((int) instanceData[o]) * modelScale;
+            final float ring = Math.max(half * 1.15f, 6f * modelScale);
+            final float cross = Math.max(half * 0.5f, 4f * modelScale);
+            for (int k = 0; k < MARK_SEGMENTS; ++k) {
+                final double a0 = k * 2.0 * Math.PI / MARK_SEGMENTS;
+                final double a1 = (k + 1) * 2.0 * Math.PI / MARK_SEGMENTS;
+                putMarkVertex(cx + (float) Math.cos(a0) * ring, cy,
+                        cz + (float) Math.sin(a0) * ring, 0.35f, 1.0f, 0.45f);
+                putMarkVertex(cx + (float) Math.cos(a1) * ring, cy,
+                        cz + (float) Math.sin(a1) * ring, 0.35f, 1.0f, 0.45f);
+                written += 2;
+            }
+            float px = cx, pz = cz;
+            for (int k = unitPathHead[i]; k < unitPathCount[i]; ++k) {
+                final int pi = i * MAX_PATH_POINTS + k;
+                final float tx = unitPathX[pi];
+                final float tz = unitPathZ[pi];
+                putMarkVertex(px, cy + 0.0002f, pz, 1.0f, 0.78f, 0.25f);
+                putMarkVertex(tx, cy + 0.0002f, tz, 1.0f, 0.78f, 0.25f);
+                putMarkVertex(tx - cross, cy, tz, 1.0f, 0.85f, 0.3f);
+                putMarkVertex(tx + cross, cy, tz, 1.0f, 0.85f, 0.3f);
+                putMarkVertex(tx, cy, tz - cross, 1.0f, 0.85f, 0.3f);
+                putMarkVertex(tx, cy, tz + cross, 1.0f, 0.85f, 0.3f);
+                written += 6;
+                px = tx;
+                pz = tz;
+            }
         }
         markBuffer.position(0);
         bindVertexLayout(markBuffer, 0);
         // Depth tested: the ring is sized to enclose the unit, so the hull
         // hides its far half the way a painted circle on the ground would.
-        GLES20.glDrawArrays(GLES20.GL_LINES, 0, verts);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, written);
     }
 
     /** Position + flat colour in the terrain vertex layout, uv and normal zeroed. */

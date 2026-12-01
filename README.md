@@ -129,7 +129,7 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 ```
 
 - 单指拖动旋转、双指平移、捏合缩放、双击复位。
-- 单击单位＝选中（状态栏显示类型名），选中后单击地面＝移动到该点。
+- 单击单位＝单选（状态栏显示类型名）；长按拖动＝框选多个可移动单位；选中后逐次单击地面＝按点击顺序追加路径点，编队按网格散开；双击复位相机并清空选择。见 `docs/unit-group-path.png`。
 - `--es gallery a,b,c` 按类型名把模型摆到地图中央，`--ez freeze true` 冻结自动巡逻，
   `--ez noanim true` 直接画包里的绑定姿态（用来区分「蒙皮错」和「网格错」）。
 - `--es focus <类型名> --ef dist 0.09` 近景取景某一类对象，`--ei focusindex N` 取第 N 个；

@@ -1591,3 +1591,35 @@ V25 遗留在水面附近的那片「上下镜像」不是水面画错，也不�
 所以直接改成**默认不画**，`--ez boxes true` 可以找回。
 
 对照 `bx_true.png`（灰柱环绕）与 `bx_false.png`（同一机位，只剩兵营、士兵和铺装地面）。
+
+## V28 —— 框选多单位 + 队列路径
+
+V18 的单选/直达命令已经能在设备上闭环，但战役图有 110 个可移动实例，逐个点选太慢，
+一次只能给一个终点也打不出战术路线。这次把它扩成**小组指挥**：长按拖动画框选中
+屏幕内所有可移动单位，之后每次点地面给整组追加一个路径点。
+
+**输入。** 单指拖动原本是轨道相机，所以框选用**长按 280 ms 后拖动**：`ACTION_DOWN`
+挂一个延时任务，手指位移超过 12 px 就取消（仍是旋转），双指落下也取消（仍是平移/缩放）。
+GLES 视图上面叠了一个不参与触摸的 `SelectionOverlay`，只在长按期间画半透明绿框；
+文字浮层同时改成白字，之前默认黑字压在半透明黑底上几乎读不出来。
+
+**数据。** `TerrainRenderer` 把原来的 `selectedUnit` + 单目标 `unitTargetX/Z` 换成
+`boolean[] unitSelected` / `int[] selectedList` 和每单位 `MAX_PATH_POINTS=16` 的环形队列
+（`unitPathX/Z` + `count/head`）。`updateUnits()` 每帧只追队首，到达就 `head++`；
+地面点击调用 `appendWaypoint()` 给整组追加，按 `ceil(sqrt(n))` 列排布编队，
+间距 0.022 场景单位。已走过的点先压实再追加，所以队列可以无限延长；超出 16 个
+未走点才丢最旧的一个。双击复位时清空选择和路径。
+
+**渲染。** 每个选中单位脚下画绿环，剩余路径点连成黄色线并画十字；标记按 `modelScale`
+取尺寸，单独用已有地形 program + 顶点色绘制，不新增着色器。
+
+**踩坑。** 第一版按帧初队列长度算 marker 顶点缓冲，UI 线程追加路径点与 GL 线程绘制
+发生竞态：`BufferOverflowException at putMarkVertex`，GL 线程 FATAL 后 Activity 直接退到桌面。
+改成按 `selectedCount * (MARK_SEGMENTS*2 + MAX_PATH_POINTS*6)` 预留最坏情况，
+用 `written` 记录实际写入顶点数再 `glDrawArrays`，竞态消失。
+
+**实测。** 列宁格勒战役图，`--es focus JapanScoutInfantry --ef dist 0.09 --ez freeze true`：
+长按框选命中 2 个单位；两次间隔地面点击输出
+`order: group 2 -> 0.168,0.578` 与 `-> 0.189,0.568`；两名步兵按编队移动到目标区域，
+HUD 显示 `选中: 路径 ×2 → 19,57（第1段）`。60 fps / skin 25 us / animated=13，无 FATAL。
+截图 `docs/unit-group-path.png`。

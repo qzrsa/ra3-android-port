@@ -1,11 +1,14 @@
 package com.qzrsa.ra3port.gles;
 
 import android.app.Activity;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -44,6 +47,13 @@ public class TerrainViewerActivity extends Activity {
     private float downY;
     private long downMs;
     private long lastTapMs;
+    private Runnable boxSelectStart;
+    private boolean boxSelecting;
+    private boolean multiTouch;
+    private boolean suppressTap;
+    private float boxX0;
+    private float boxY0;
+    private SelectionOverlay boxOverlay;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -72,10 +82,12 @@ public class TerrainViewerActivity extends Activity {
         final float focusPitch = getIntent().getFloatExtra("pitch", -1f);
         final String gallerySpec = getIntent().getStringExtra(EXTRA_GALLERY);
         TextView title = new TextView(this);
-        title.setText("RA3 原生地形 / GLES 场景（单指旋转·双指平移·捏合缩放·双击复位·单击选中）");
+        title.setText("RA3 原生地形 / GLES 场景（单击选中·长按拖动框选·点地面追加路径·双击复位）");
+        title.setTextColor(0xffffffff);
         title.setTextSize(14f);
         title.setPadding(12, 12, 12, 6);
         info = new TextView(this);
+        info.setTextColor(0xffffffff);
         info.setTextSize(12f);
         info.setPadding(12, 0, 12, 8);
         GLSurfaceView view = new GLSurfaceView(this);
@@ -121,6 +133,9 @@ public class TerrainViewerActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.addView(view, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        boxOverlay = new SelectionOverlay(this);
+        root.addView(boxOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(0xB0000000);
@@ -144,26 +159,68 @@ public class TerrainViewerActivity extends Activity {
             final int action = event.getActionMasked();
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
+                    cancelBoxSelectStart();
+                    boxSelecting = false;
+                    multiTouch = false;
                     lastX = event.getX();
                     lastY = event.getY();
                     downX = lastX;
                     downY = lastY;
+                    boxX0 = downX;
+                    boxY0 = downY;
                     downMs = System.currentTimeMillis();
-                    if (downMs - lastTapMs < 320) renderer.resetCamera();
+                    if (downMs - lastTapMs < 320) {
+                        renderer.resetCamera();
+                        renderer.clearUnitSelection();
+                        pickedInfo = "";
+                        suppressTap = true;
+                        applyInfo();
+                    }
                     lastTapMs = downMs;
+                    // A held one-finger gesture is a group selection. A normal
+                    // drag stays an orbit: the pending runnable is cancelled as
+                    // soon as the finger travels more than a few pixels.
+                    boxSelectStart = () -> {
+                        if (!multiTouch && !boxSelecting) {
+                            boxSelecting = true;
+                            renderer.beginBoxSelection(boxX0, boxY0);
+                            boxOverlay.set(boxX0, boxY0, boxX0, boxY0);
+                        }
+                    };
+                    view.postDelayed(boxSelectStart, 280);
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
+                    cancelBoxSelectStart();
+                    multiTouch = true;
+                    if (boxSelecting) {
+                        boxSelecting = false;
+                        boxOverlay.clear();
+                    }
                     lastX = averageX(event);
                     lastY = averageY(event);
                     break;
                 case MotionEvent.ACTION_UP:
-                    if (event.getPointerCount() == 1
+                    cancelBoxSelectStart();
+                    if (boxSelecting) {
+                        boxSelecting = false;
+                        boxOverlay.clear();
+                        pickedInfo = renderer.endBoxSelection(
+                                boxX0, boxY0, event.getX(), event.getY());
+                        applyInfo();
+                        multiTouch = false;
+                        return true;
+                    }
+                    if (suppressTap) {
+                        suppressTap = false;
+                        break;
+                    }
+                    if (!multiTouch && event.getPointerCount() == 1
                             && System.currentTimeMillis() - downMs < 260) {
                         final float dx = event.getX() - downX;
                         final float dy = event.getY() - downY;
                         if (dx * dx + dy * dy < 14f * 14f) {
-                            // A tap that lands on a unit (or while one is
-                            // selected) is an order, not a pick.
+                            // A tap that lands on a unit (or while units are
+                            // selected) is an order, not an object pick.
                             final String order = renderer.commandAt(
                                     event.getX(), event.getY());
                             if (order != null) {
@@ -175,8 +232,20 @@ public class TerrainViewerActivity extends Activity {
                             applyInfo();
                         }
                     }
+                    if (event.getPointerCount() <= 1) multiTouch = false;
                     break;
                 case MotionEvent.ACTION_MOVE:
+                    if (boxSelecting && !multiTouch) {
+                        boxOverlay.set(boxX0, boxY0, event.getX(), event.getY());
+                        return true;
+                    }
+                    if (event.getPointerCount() > 1) multiTouch = true;
+                    final float moveX = event.getX();
+                    final float moveY = event.getY();
+                    if ((moveX - downX) * (moveX - downX)
+                            + (moveY - downY) * (moveY - downY) > 12f * 12f) {
+                        cancelBoxSelectStart();
+                    }
                     if (event.getPointerCount() >= 2 && !scaleDetector.isInProgress()) {
                         final float ax = averageX(event);
                         final float ay = averageY(event);
@@ -184,12 +253,16 @@ public class TerrainViewerActivity extends Activity {
                         lastX = ax;
                         lastY = ay;
                     } else if (event.getPointerCount() == 1 && !scaleDetector.isInProgress()) {
-                        final float x = event.getX();
-                        final float y = event.getY();
-                        renderer.orbit(x - lastX, y - lastY);
-                        lastX = x;
-                        lastY = y;
+                        renderer.orbit(moveX - lastX, moveY - lastY);
+                        lastX = moveX;
+                        lastY = moveY;
                     }
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    cancelBoxSelectStart();
+                    boxSelecting = false;
+                    multiTouch = false;
+                    boxOverlay.clear();
                     break;
                 default:
                     break;
@@ -353,5 +426,56 @@ public class TerrainViewerActivity extends Activity {
         float sum = 0f;
         for (int i = 0; i < event.getPointerCount(); ++i) sum += event.getY(i);
         return sum / Math.max(1, event.getPointerCount());
+    }
+
+    private void cancelBoxSelectStart() {
+        if (boxOverlay != null && boxSelectStart != null) {
+            boxOverlay.removeCallbacks(boxSelectStart);
+        }
+        boxSelectStart = null;
+    }
+
+    /** Transparent canvas used only while the long-press selection rectangle is live. */
+    private static class SelectionOverlay extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float left;
+        private float top;
+        private float right;
+        private float bottom;
+        private boolean visible;
+
+        SelectionOverlay(Activity activity) {
+            super(activity);
+            setWillNotDraw(false);
+            setClickable(false);
+            fill.setColor(0x3355ff88);
+            stroke.setColor(0xff88ffbb);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(3f);
+        }
+
+        void set(float x0, float y0, float x1, float y1) {
+            left = Math.min(x0, x1);
+            right = Math.max(x0, x1);
+            top = Math.min(y0, y1);
+            bottom = Math.max(y0, y1);
+            visible = true;
+            invalidate();
+        }
+
+        void clear() {
+            visible = false;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (visible) {
+                canvas.drawRect(left, top, right, bottom, fill);
+                canvas.drawRect(left, top, right, bottom, stroke);
+            }
+        }
     }
 }
