@@ -189,3 +189,34 @@ native_probe modelpack Data/StaticStream.big data/static.manifest data/static.bi
 ```
 
 （`BigArchive::find` 不认正斜杠，条目名要用 `\`。）
+
+## 7. 网格骨骼表与调试画廊（V13）
+
+装配链上还差一层寻址：顶点的 `i0` 是**网格尾部那张 u16 表**的下标，不是骨架
+下标。表长由记录剩余字节推出，详见 `docs/W3D_MESH_FORMAT.md` §7.1。
+
+```
+pack mesh 18 baked=9624 baseline=-0.033 verts=9624 bbox=119.5x179.0x90.2   ABAirfield
+```
+
+`bbox` 与 `header_bbox` 同为 119.5×179.0×90.2。机场是 2×2 机库 + 中央塔台 + 围墙，
+对照图 `docs/airfield-bone-table.png`（三栏：原始顶点 / 直接索引 / 走骨骼表），
+设备截图 `docs/model-airfield-base.png`。
+
+**按 stem 直接入包**：调试画廊要摆的建筑，教程图里往往没有摆位
+（`ObjectsList` 里查不到类型名就换算不出 stem）。`modelpack` 现在接受可选尾参：
+
+```bash
+native_probe modelpack Data/StaticStream.big data/static.manifest data/static.bin \
+  Data/MapsTutorial.big "data\maps\official\..." tutorial.pak \
+  abairfield_bld_skn,abbarracks_bld_skn,jbbarracks_skn
+```
+
+包里的类型名就是 stem 本身，画廊照常按名字匹配：
+
+```bash
+adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
+  --es modelpack /sdcard/Android/data/com.qzrsa.ra3port/files/tutorial.pak \
+  --es gallery abairfield_bld_skn
+```
+

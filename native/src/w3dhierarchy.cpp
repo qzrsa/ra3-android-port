@@ -188,8 +188,12 @@ size_t bake_rest_pose(const W3dHierarchy& hierarchy, W3dMesh& mesh) {
         bool any_bone = false;
         for (int k = 0; k < 4; ++k) {
             if (skin.weight[k] <= 0.0f) continue;
-            if (skin.bone[k] >= bone_count) continue;  // a bad index must not read past the table
-            const float* m = hierarchy.world(skin.bone[k]);
+            // i0 indexes the mesh's own bone table, which only matches the
+            // skeleton order when that table happens to be an identity.
+            size_t bone = skin.bone[k];
+            if (bone < mesh.bone_remap.size()) bone = mesh.bone_remap[bone];
+            if (bone >= bone_count) continue;  // a bad index must not read past the table
+            const float* m = hierarchy.world(bone);
             if (!m) continue;
             any_bone = true;
             const float w = skin.weight[k];

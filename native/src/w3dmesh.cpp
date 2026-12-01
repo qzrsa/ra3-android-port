@@ -149,6 +149,25 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
         size_t len = 0;
         while (decl_offset + len < n && text[len] != '\0') ++len;
         mesh.declaration.assign(text, len);
+
+        // --- per-mesh bone table -----------------------------------------
+        // The declaration string is followed directly by a u16 table that maps
+        // every i0 value onto a skeleton bone. It is not an identity: the
+        // allied airfield lists 24 entries (bone 0, then 5..27) so its cross
+        // shaped apron lands on bone 8 instead of the yawed corner tower it
+        // would otherwise hit. Applying i0 directly rotates that apron 90
+        // degrees about a corner and throws it out to x = -106.
+        const size_t table = decl_offset + len + 1;
+        if (table < n && (n - table) % 2 == 0 && (n - table) >= 2 && (n - table) <= 1024) {
+            const uint32_t count = static_cast<uint32_t>((n - table) / 2);
+            std::vector<uint16_t> remap(count);
+            bool sane = true;
+            for (uint32_t i = 0; i < count; ++i) {
+                remap[i] = static_cast<uint16_t>(d[table + i * 2] | (d[table + i * 2 + 1] << 8));
+                if (remap[i] > 1024) sane = false;
+            }
+            if (sane) mesh.bone_remap = std::move(remap);
+        }
     }
 
     // --- vertex declaration ----------------------------------------------
@@ -227,6 +246,19 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
             }
             mesh.skins[i] = skin;
         }
+    }
+
+    // A table that cannot cover the i0 values it is supposed to index is not a
+    // bone table (some records fill the tail with other data) - drop it rather
+    // than index out of range while baking.
+    if (skinned && !mesh.bone_remap.empty()) {
+        uint32_t max_bone = 0;
+        for (const W3dSkin& skin : mesh.skins) {
+            for (int k = 0; k < 4; ++k) {
+                if (skin.weight[k] > 0.0f && skin.bone[k] > max_bone) max_bone = skin.bone[k];
+            }
+        }
+        if (max_bone >= mesh.bone_remap.size()) mesh.bone_remap.clear();
     }
 
     // Index validation: a wrong layout shows up immediately as out-of-range ids.

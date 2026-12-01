@@ -842,6 +842,7 @@ int main(int argc, char** argv) {
             if (!hierarchy.ok) throw std::runtime_error("hierarchy parse failed: " + hierarchy.error);
             std::cout << "bones=" << hierarchy.bones.size()
                       << " skins=" << mesh.skins.size()
+                      << " remap=" << mesh.bone_remap.size()
                       << " raw_bbox=(" << mesh.data_min[0] << ',' << mesh.data_min[1] << ','
                       << mesh.data_min[2] << ")..(" << mesh.data_max[0] << ',' << mesh.data_max[1]
                       << ',' << mesh.data_max[2] << ")\n";
@@ -951,6 +952,42 @@ int main(int argc, char** argv) {
                 size_t hier_record = 0;
                 bool has_hier = false;
             };
+            // Texture and skeleton live next to the mesh under a related stem:
+            //   sbwarfactory_bld_skn -> texture sbwarfactory_d, skeleton sbwarfactory_skl
+            //   abairfield_bld_skn   -> skeleton abairfield_bld_skl (airfield only)
+            auto tex_for = [&](const std::string& stem) -> int {
+                std::string base = stem;
+                for (const char* tail : {"_bld_skn", "_skn"}) {
+                    const std::string t = tail;
+                    if (base.size() > t.size() &&
+                        base.compare(base.size() - t.size(), t.size(), t) == 0) {
+                        base = base.substr(0, base.size() - t.size());
+                        break;
+                    }
+                }
+                auto it = tex_by_stem.find(base);
+                if (it == tex_by_stem.end()) it = tex_by_stem.find(base + "_d");
+                return it == tex_by_stem.end() ? -1 : static_cast<int>(it->second);
+            };
+            auto hier_for = [&](const std::string& stem) -> int {
+                const std::string bare_a = replace_suffix(stem, "_bld_skn", "");
+                const std::string bare_b = replace_suffix(stem, "_skn", "");
+                const std::string bare_c = replace_suffix(stem, "_bld", "");
+                for (const std::string& want : {replace_suffix(stem, "_bld_skn", "_bld_skl"),
+                                                replace_suffix(stem, "_skn", "_skl"),
+                                                bare_a + "_skl",
+                                                bare_b + "_skl",
+                                                bare_c + "_skl",
+                                                stem + "_skl",
+                                                bare_a,
+                                                bare_b,
+                                                bare_c}) {
+                    if (want.empty()) continue;
+                    auto hi = hier_by_name.find(want);
+                    if (hi != hier_by_name.end()) return static_cast<int>(hi->second);
+                }
+                return -1;
+            };
             std::vector<Packed> pack;
             std::map<std::string, int> seen;
             for (const auto& obj : objects) {
@@ -988,51 +1025,55 @@ int main(int argc, char** argv) {
                     seen[obj.name] = -1;
                     continue;
                 }
-                std::string tex_stem = hit_stem;
-                const std::string tail1 = "_bld_skn";
-                const std::string tail2 = "_skn";
-                if (tex_stem.size() > tail1.size() &&
-                    tex_stem.compare(tex_stem.size() - tail1.size(), tail1.size(), tail1) == 0) {
-                    tex_stem = tex_stem.substr(0, tex_stem.size() - tail1.size());
-                } else if (tex_stem.size() > tail2.size() &&
-                           tex_stem.compare(tex_stem.size() - tail2.size(), tail2.size(), tail2) == 0) {
-                    tex_stem = tex_stem.substr(0, tex_stem.size() - tail2.size());
-                }
                 Packed entry;
                 entry.type = obj.name;
                 entry.mesh_record = static_cast<size_t>(hit);
-                // A skinned mesh's vertices live in their bone's local frame, so
-                // the rest pose has to travel with it or every part piles up on
-                // the origin. Skeleton names are built from the mesh stem:
-                //   sbwarfactory_bld_skn -> sbwarfactory_skl
-                //   abairfield_bld_skn   -> abairfield_bld_skl (airfield only)
-                const std::string bare_a = replace_suffix(hit_stem, "_bld_skn", "");
-                const std::string bare_b = replace_suffix(hit_stem, "_skn", "");
-                const std::string bare_c = replace_suffix(hit_stem, "_bld", "");
-                for (const std::string& want : {replace_suffix(hit_stem, "_bld_skn", "_bld_skl"),
-                                                replace_suffix(hit_stem, "_skn", "_skl"),
-                                                bare_a + "_skl",
-                                                bare_b + "_skl",
-                                                bare_c + "_skl",
-                                                hit_stem + "_skl",
-                                                bare_a,
-                                                bare_b,
-                                                bare_c}) {
-                    if (want.empty()) continue;
-                    auto hi = hier_by_name.find(want);
-                    if (hi == hier_by_name.end()) continue;
-                    entry.hier_record = hi->second;
+                const int hier = hier_for(hit_stem);
+                if (hier >= 0) {
+                    entry.hier_record = static_cast<size_t>(hier);
                     entry.has_hier = true;
-                    break;
                 }
-                auto it = tex_by_stem.find(tex_stem);
-                if (it == tex_by_stem.end()) it = tex_by_stem.find(tex_stem + "_d");
-                if (it != tex_by_stem.end()) {
+                const int tex = tex_for(hit_stem);
+                if (tex >= 0) {
                     entry.has_tex = true;
-                    entry.tex_record = it->second;
+                    entry.tex_record = static_cast<size_t>(tex);
                 }
                 seen[obj.name] = static_cast<int>(pack.size());
                 pack.push_back(entry);
+            }
+
+            // Optional trailing arguments add assets by exact stem, bypassing the
+            // map's object list. The debug gallery needs buildings that no
+            // tutorial map actually places (e.g. abairfield_bld_skn).
+            for (int a = 8; a < argc; ++a) {
+                const std::string spec = argv[a];
+                size_t begin = 0;
+                while (begin <= spec.size()) {
+                    size_t comma = spec.find(',', begin);
+                    if (comma == std::string::npos) comma = spec.size();
+                    const std::string stem = lower(spec.substr(begin, comma - begin));
+                    begin = comma + 1;
+                    if (stem.empty()) continue;
+                    auto mi = mesh_by_stem.find(stem);
+                    if (mi == mesh_by_stem.end()) {
+                        std::cout << "no mesh for stem " << stem << std::endl;
+                        continue;
+                    }
+                    Packed entry;
+                    entry.type = stem;
+                    entry.mesh_record = mi->second;
+                    const int hier = hier_for(stem);
+                    if (hier >= 0) {
+                        entry.hier_record = static_cast<size_t>(hier);
+                        entry.has_hier = true;
+                    }
+                    const int tex = tex_for(stem);
+                    if (tex >= 0) {
+                        entry.has_tex = true;
+                        entry.tex_record = static_cast<size_t>(tex);
+                    }
+                    pack.push_back(entry);
+                }
             }
             std::cout << "resolved_types=" << pack.size() << std::endl;
 
