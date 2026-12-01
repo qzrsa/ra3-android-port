@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Build a model pack for one map, in three steps that used to be typed by hand:
+#
+#   1. native_probe modelpack  - resolve every ObjectsList type to its mesh,
+#                                texture, skeleton and one animation clip
+#   2. tools/anim_pack.py      - attach the whole clip set (idle/walk/run/attack)
+#   3. report                  - entry count, size, and which types are stranded
+#
+# Usage:
+#   tools/build_map_pack.sh <game-data-dir> <staticbig> <mapbig> <mapentry> <out.pak>
+#
+# Example:
+#   tools/build_map_pack.sh "/d/Command and Conquer Red Alert 3/Data" \
+#       StaticStream.big MapsCampaign.big \
+#       'data\maps\official\camp_s01_leningradcanals_rao\camp_s01_leningradcanals_rao.map' \
+#       s01_anim.pak
+#
+# The pack is what the app loads through `--es modelpack`. A pack built for one
+# map carries only that map's object types, which is what keeps it small: the
+# campaign level here needs 18 types / 7 MB against the 36-type tutorial pack.
+set -euo pipefail
+
+if [ $# -ne 5 ]; then
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+fi
+
+DATA=$1
+STATIC=$2
+MAPBIG=$3
+MAPENTRY=$4
+OUT=$5
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PROBE="$ROOT/native/native_probe.exe"
+[ -x "$PROBE" ] || PROBE="$ROOT/native/native_probe"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+echo "== 1/3 resolve types from $MAPENTRY"
+"$PROBE" modelpack "$DATA/$STATIC" 'data\static.manifest' 'data\static.bin' \
+    "$DATA/$MAPBIG" "$MAPENTRY" "$WORK/raw.pak"
+
+echo "== 2/3 attach clip sets"
+# anim_pack.py needs the decompressed streams; both are RefPack inside the .big.
+"$PROBE" stream "$DATA/$STATIC" 'data\static.manifest' "$WORK/static_manifest.raw" >/dev/null
+"$PROBE" stream "$DATA/$STATIC" 'data\static.bin' "$WORK/static.bin.raw" >/dev/null
+python3 "$ROOT/tools/anim_pack.py" \
+    --static-bin "$WORK/static.bin.raw" \
+    --manifest "$WORK/static_manifest.raw" \
+    --pack "$WORK/raw.pak" \
+    --out "$OUT"
+
+echo "== 3/3 done: $OUT"
+ls -l "$OUT"

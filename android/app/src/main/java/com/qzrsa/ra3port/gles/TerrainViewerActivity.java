@@ -102,6 +102,12 @@ public class TerrainViewerActivity extends Activity {
         // --ez alpha true drops texels below half alpha instead of drawing them
         // black, which is what RA3's own shaders do for character sheets.
         renderer.setAlphaTest(getIntent().getBooleanExtra("alpha", false));
+        // Debug: `--ez water false` hides the translucent water plane, which is
+        // the quickest way to tell whether a blue cast comes from water or from
+        // the map's own textures and lighting.
+        if (getIntent().hasExtra("water")) {
+            renderer.setWaterOverride(getIntent().getBooleanExtra("water", true));
+        }
         // --ez trans 0..3 selects how the decoded scalar translation channels
         // enter the bone chain; 0 keeps the bind pivot (the old behaviour).
         NativeBridge.nativeTranslationMode(getIntent().getIntExtra("trans", 0));

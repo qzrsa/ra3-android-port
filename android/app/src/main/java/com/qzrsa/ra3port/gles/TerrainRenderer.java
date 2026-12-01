@@ -348,6 +348,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return "";
     }
 
+    /**
+     * Lowest heightmap elevation an object was placed at, or -1 when nothing was
+     * placed. Serves as the upper bound for the water plane: a map that puts a
+     * barracks on a terrace is telling us that terrace is dry land.
+     */
+    private volatile int lowestPlacement = -1;
+
+    /** Debug override for the water plane, null keeps whatever the map declares. */
+    private volatile Boolean waterOverride;
+
+    public void setWaterOverride(boolean on) {
+        waterOverride = on;
+    }
+
     /** Apply native map environment: ambient rgb, diffuse rgb, sun xyz, water flag/height, fog. */
     public void setEnvironment(float[] env) {
         if (env == null || env.length < 11) return;
@@ -372,7 +386,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         this.modelAmbient = new float[]{env[0] * 0.5f + lift, env[1] * 0.5f + lift,
                 env[2] * 0.5f + lift * 1.08f};
         this.modelDiffuse = new float[]{0.92f, 0.92f, 0.90f};
-        this.waterEnabled = env[9] > 0.5f;
+        this.waterEnabled = waterOverride != null ? waterOverride : env[9] > 0.5f;
         this.waterHeight = env[10];
         if (env.length >= 13) {
             this.fogEnabled = env[11] > 0.5f && env[12] > 0f;
@@ -418,11 +432,25 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /** Rebuilds the view matrix from the orbit state. */
+    /**
+     * Orbit eye height. Held just above the water surface when the map has
+     * water: a close-up on a low-lying object put the eye under the translucent
+     * water plane, which tinted the entire frame blue - including the sky.
+     */
+    private float eyeHeight(float orbitDistance, float sinPitch) {
+        float ey = targetY + orbitDistance * sinPitch;
+        if (waterEnabled && waterLevel >= 0) {
+            final float surface = mapY(waterLevel) + 0.006f;
+            if (ey < surface) ey = surface;
+        }
+        return ey;
+    }
+
     private float[] buildView() {
         final float cp = (float) Math.cos(pitch);
         final float sp = (float) Math.sin(pitch);
         final float ex = targetX + distance * cp * (float) Math.sin(yaw);
-        final float ey = targetY + distance * sp;
+        final float ey = eyeHeight(distance, sp);
         final float ez = targetZ + distance * cp * (float) Math.cos(yaw);
         Matrix.setLookAtM(viewMatrix, 0, ex, ey, ez, targetX, targetY, targetZ, 0f, 1f, 0f);
         return viewMatrix;
@@ -693,6 +721,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 // Real geometry: queue an instance and skip the placeholder box.
                 final float modelYaw = Math.abs(angle) > 6.3f
                         ? (float) Math.toRadians(angle) : angle;
+                final int elevation = h[gy * w + gx] & 0xffff;
+                if (lowestPlacement < 0 || elevation < lowestPlacement) {
+                    lowestPlacement = elevation;
+                }
                 final int io = instCount * 5;
                 if (io + 4 < instData.length) {
                     instData[io] = model;
@@ -1019,7 +1051,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // while the heightmap is a 1/32 fixed point, so the two need converting
         // before they can be compared - the old code compared them raw and the
         // plane was always rejected.
-        final int level = Math.round(waterHeight * HEIGHT_UNIT);
+        int level = Math.round(waterHeight * HEIGHT_UNIT);
+        // The declared water height is a map-wide constant, but Leningrad's
+        // canal level (200 * 32 = 6400) sits above the terrace at 3328 that the
+        // map itself builds its barracks and infantry on - flooding the whole
+        // lower city. Where the map has placed objects, their ground wins.
+        if (lowestPlacement > 0 && level > lowestPlacement - 8) {
+            Log.i("ra3port", "water level " + level + " clamped to placement floor "
+                    + (lowestPlacement - 8));
+            level = lowestPlacement - 8;
+        }
         if (level < min || level > min + span) {
             Log.w("ra3port", "water level " + level + " outside heightmap "
                     + min + ".." + (int) (min + span));
@@ -1387,7 +1428,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float cp = (float) Math.cos(pitch);
         final float sp = (float) Math.sin(pitch);
         final float ex = targetX + distance * cp * (float) Math.sin(yaw);
-        final float ey = targetY + distance * sp;
+        final float ey = eyeHeight(distance, sp);
         final float ez = targetZ + distance * cp * (float) Math.cos(yaw);
         float fx = targetX - ex, fy = targetY - ey, fz = targetZ - ez;
         final float fl = (float) Math.sqrt(fx * fx + fy * fy + fz * fz);
