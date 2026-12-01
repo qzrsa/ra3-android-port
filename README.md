@@ -30,6 +30,7 @@
 | 贴图解码 | 自写 DXT1/DXT3/DXT5 解码器，与 Pillow 输出逐像素一致；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
 | 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
 | 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK02`；可选尾参按 stem 直接加资产（调试画廊用）。tutorial_advanced 图 18 种类型 + 5 个 stem = 23 个，22 个带 `_SKL` 骨架 |
+| 地图物体 | `ObjectsList` 的 1,963 个摆位按世界坐标实例化，模型包 36 个类型全部命中（105,979 面）；阵营前缀 `allied` 长度写错曾让整个盟军无模型，候选记录改为「蒙皮优先 + 取最大」，未识别类型不再画占位盒，见 `docs/MODEL_RENDER.md` §8、`docs/map-allied-base.png` |
 | 场景内真实建筑 | 地形场景里按 `modelScale = 格宽/10` 与地形高度实例化真实网格，替换先前的启发式盒体；顶点在 JNI 侧做 Z-up→Y-up 与最低点基线归零，实测 6 栋建筑正确站立在地形上，见 `docs/model-scene.png` |
 | 地形高度编码 | u16 高度图是世界高度的 1/32 定点（`6,400 / 200 = 32`，两个锚点来自陆地平台与 `GlobalWaterSettings`）；1 格 = 8 世界单位，港池台坎 1,024 u16 = 4 格，先前的「幕墙」是值域归一化把它放大成 34 格所致，见 `docs/ASSET_STREAM_FORMAT.md` 第 13 节 |
 | 水面 | `GlobalWaterSettings` 的 200 换算成 u16 6,400 后落在陆地平台高度，水面平面略低于地面靠深度测试遮挡；原先把世界高度和 u16 直接比较导致水面永远不生成，见 `docs/terrain-water.png` |

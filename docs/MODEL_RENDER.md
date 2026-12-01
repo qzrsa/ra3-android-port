@@ -220,3 +220,44 @@ adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
   --es gallery abairfield_bld_skn
 ```
 
+## 8. 地图物体按真实摆位出场（V14）
+
+`TerrainViewerActivity` 拿到 `ObjectsList`（`native_probe objects` 同一份数据：
+类型名 + 世界坐标 + 转角），逐条换算成实例；只有模型包里存在的类型才用真实几何，
+其余按类型名关键字给一个盒体（`footprint()`）。
+
+这一版修掉三处让基地「看起来空」的问题：
+
+1. **阵营前缀长度写错。** `t.compare(0, 7, "allied")` —— `"allied"` 只有 6 个字符，
+   比的是 7 个字符的子串 `"alliede"`，永远不相等。结果所有盟军单位/建筑都没换算成
+   `ab*` / `au*` 前缀，18 个类型里一个盟军的都没有。改成 6 之后变 29 个，加上别名
+   与手工追加，最终 36 个类型。
+2. **同名候选挑错记录。** 只按后缀顺序取第一个命中，`AlliedWarFactory` 会命中
+   `abwarfactory_bld`（28 KB、325 顶点，只是顶棚和门），真正的本体是裸 stem
+   `abwarfactory`（389 KB）。改成「蒙皮体优先，同类里取记录最大」：
+   `abbarracks_bld_skn`（319 KB、可装配）胜过 `abbarracks`（471 KB、无 `i0/w0`）。
+3. **未知类型画成盒子。** 默认分支给所有不认识的对象套一个 1.4×1.4×1.2 的彩盒，
+   于是基地前面长出一片彩色圆柱。改成 `footprint()` 返回 `false` 直接跳过。
+
+美术 stem 与类型名不一致的，用别名补：
+
+```
+AlliedConstructionYard   -> abconyard      (少了 "structi")
+AlliedWallPiece          -> abwall
+AlliedWallSegmentPiece   -> abwall
+Soviet/Japan 同构          -> sbconyard / jbconyard / sbwall / jbwall
+```
+
+设备实测：
+
+```
+objects=1963 模型 36/36 种 / 105,979 面
+focus AlliedAirfield at world -0.569,-0.019,-0.025
+```
+
+场景截图 `docs/map-allied-base.png`（全图，基地在左侧）、
+`docs/airfield-on-map.png`（机场近景：四座机库 + 中央塔台 + 围墙，贴图正常）。
+
+**仍未打通**：`AlliedConstructionYard` 的漫反射贴图。贴图名表里没有 `ABConYard`，
+只有 `ABConYard_UPGRADE`，正片很可能挂在一张共享图集上——模型名到贴图名的映射
+在 `.w3x` 元数据里，和 §4 的缺口是同一件事。

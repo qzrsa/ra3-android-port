@@ -852,3 +852,47 @@ header    (-59.684,-89.514,-0.033)..(59.832,89.514,90.163)   ← 逐位相同
 
 **还能再往下走的**：`W3DAnimation` 的第二种块（tag `0x77f97305`）字段顺序仍未定，
 播放先不开；`_DOOR` 这类无 `i0/w0` 的部件已经知道要靠容器/挂点记录定位。
+
+## V14 —— 地图物体真正出场（2026-12-01）
+
+V13 之后模型本身是对的，但场景里几乎看不到东西。这一版把 `ObjectsList` → 实例
+这条链接通，并在过程中揪出三个各自独立的问题。
+
+**1. 阵营前缀长度。** `t.compare(0, 7, "allied")` 比的是 7 字符子串 `"alliede"`，
+恒不相等（`"allied"` 是 6 字符）。所有 `Allied*` 类型都退回原始名字去查网格表，
+自然查不到。修正后类型数 18 → 29。
+
+**2. 候选记录择优。** 原来按后缀 `_bld_skn / _skn / _bld / ""` 取第一个命中。
+`AlliedWarFactory` 因此拿到 `abwarfactory_bld`（28 KB，只是顶棚+门），本体是裸
+stem `abwarfactory`（389 KB）。新规则：**蒙皮体优先，同类取记录最大**。
+`AlliedBarracks` 于是取 `abbarracks_bld_skn`（319 KB，可装配、包围盒与 header 全等）
+而不是 `abbarracks`（471 KB，无 `i0/w0` 的静态壳）。
+
+**3. 未知类型不再画盒子。** `footprint()` 原来有兜底分支，给所有不认识的对象一个
+彩盒，基地前面因此长出一片彩色圆柱。现在返回 `false` 直接跳过，场景干净。
+
+**别名表**（美术 stem 与类型名不一致）：
+
+```
+AlliedConstructionYard -> abconyard     AlliedWallPiece/WallSegmentPiece -> abwall
+Soviet/Japan 同构       -> sbconyard / jbconyard / sbwall / jbwall
+```
+
+**顺带收紧骨骼表校验。** V13 的判据「每个值 ≤ 1024」太松：`ABCONYARD_SKN` 的尾部
+不是骨骼表，解出来是 `768, 1024, 1280, …`（同一串字节错位读），照样通过了校验。
+新判据：首项必须是 0、全部 ≤ 255（i0 是 u8，骨骼下标不可能超）、且单调不减。
+机场表 `0,5,…,27` 通过，基地车表被丢弃并退回直接用 `i0`。
+
+设备实测：
+
+```
+objects=1963 模型 36/36 种 / 105,979 面
+focus AlliedAirfield at world -0.569,-0.019,-0.025
+pack mesh 18 baked=9624 baseline=-0.033 bbox=119.5x179.0x90.2
+```
+
+截图 `docs/map-allied-base.png`、`docs/airfield-on-map.png`。
+
+**已知缺口**：`AlliedConstructionYard` 无贴图（贴图表里只有 `ABConYard_UPGRADE`，
+正片多半在共享图集上）；`ABCONYARD_SKN` 的顶点包围盒（z −45..66）与 header
+（z −2..84）不一致，像是「未展开的基地车」，暂靠 baseline 落地。

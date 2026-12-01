@@ -946,6 +946,7 @@ int main(int argc, char** argv) {
 
             struct Packed {
                 std::string type;
+                std::string stem;
                 size_t mesh_record = 0;
                 size_t tex_record = 0;
                 bool has_tex = false;
@@ -994,9 +995,12 @@ int main(int argc, char** argv) {
                 if (seen.count(obj.name)) continue;
                 const std::string t = lower(obj.name);
                 std::vector<std::string> bases;
-                if (t.compare(0, 7, "allied") == 0) {
-                    bases.push_back("ab" + t.substr(7));
-                    bases.push_back("au" + t.substr(7));
+                // "allied" is six characters: an earlier revision compared
+                // seven, so every Allied object fell through to its raw type
+                // name and the whole Allied side had no geometry.
+                if (t.compare(0, 6, "allied") == 0) {
+                    bases.push_back("ab" + t.substr(6));
+                    bases.push_back("au" + t.substr(6));
                 } else if (t.compare(0, 6, "soviet") == 0) {
                     bases.push_back("sb" + t.substr(6));
                     bases.push_back("su" + t.substr(6));
@@ -1007,26 +1011,62 @@ int main(int argc, char** argv) {
                     bases.push_back(t);
                 }
 
+                // Art stems do not always follow the type name: the construction
+                // yard drops its "structi", and every wall piece shares one
+                // ABWALL/SBWALL/JBWALL mesh.
+                if (t == "alliedconstructionyard") {
+                    bases.insert(bases.begin(), "abconyard");
+                } else if (t == "sovietconstructionyard") {
+                    bases.insert(bases.begin(), "sbconyard");
+                } else if (t == "japanconstructionyard") {
+                    bases.insert(bases.begin(), "jbconyard");
+                } else if (t.size() > 9 &&
+                           (t.compare(t.size() - 9, 9, "wallpiece") == 0 ||
+                            t.find("wallsegmentpiece") != std::string::npos)) {
+                    if (t.compare(0, 6, "allied") == 0) bases.insert(bases.begin(), "abwall");
+                    else if (t.compare(0, 6, "soviet") == 0) bases.insert(bases.begin(), "sbwall");
+                    else if (t.compare(0, 5, "japan") == 0) bases.insert(bases.begin(), "jbwall");
+                }
+
+                // Suffix order alone is not enough: for the Allied war factory
+                // "abwarfactory_bld" exists but is only the roof/door assembly
+                // (325 verts), while the body is the bare "abwarfactory"
+                // (389 KB). Take the biggest record among all candidates.
                 int hit = -1;
                 std::string hit_stem;
+                uint32_t hit_size = 0;
+                bool hit_skinned = false;
                 const char* suffixes[] = {"_bld_skn", "_skn", "_bld", ""};
-                for (size_t b = 0; b < bases.size() && hit < 0; ++b) {
+                for (size_t b = 0; b < bases.size(); ++b) {
                     for (size_t s = 0; s < 4; ++s) {
                         const std::string probe = bases[b] + suffixes[s];
                         auto it = mesh_by_stem.find(probe);
-                        if (it != mesh_by_stem.end()) {
-                            hit = static_cast<int>(it->second);
-                            hit_stem = probe;
-                            break;
+                        if (it == mesh_by_stem.end()) continue;
+                        const uint32_t size = cat.records[it->second].size;
+                        // A skinned body beats a bigger rigid shell: the skinned
+                        // record is the one the engine animates and the one whose
+                        // assembly matches the mesh header box.
+                        const bool skinned = s < 2;
+                        if (hit >= 0) {
+                            if (skinned < hit_skinned) continue;
+                            if (skinned == hit_skinned && size <= hit_size) continue;
                         }
+                        hit = static_cast<int>(it->second);
+                        hit_stem = probe;
+                        hit_size = size;
+                        hit_skinned = skinned;
                     }
                 }
                 if (hit < 0) {
+                    std::cout << "unresolved " << obj.name << " (tried";
+                    for (const auto& b : bases) std::cout << ' ' << b;
+                    std::cout << ")" << std::endl;
                     seen[obj.name] = -1;
                     continue;
                 }
                 Packed entry;
                 entry.type = obj.name;
+                entry.stem = hit_stem;
                 entry.mesh_record = static_cast<size_t>(hit);
                 const int hier = hier_for(hit_stem);
                 if (hier >= 0) {
@@ -1076,6 +1116,12 @@ int main(int argc, char** argv) {
                 }
             }
             std::cout << "resolved_types=" << pack.size() << std::endl;
+            for (const auto& e : pack) {
+                std::cout << "  " << e.type << " <- " << e.stem << " ("
+                          << cat.records[e.mesh_record].size << "b, tex "
+                          << (e.has_tex ? "yes" : "no") << ", skel "
+                          << (e.has_hier ? "yes" : "no") << ")" << std::endl;
+            }
 
             FILE* out = std::fopen(argv[7], "wb");
             if (!out) throw std::runtime_error("cannot write pack");

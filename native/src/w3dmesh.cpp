@@ -161,10 +161,16 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
         if (table < n && (n - table) % 2 == 0 && (n - table) >= 2 && (n - table) <= 1024) {
             const uint32_t count = static_cast<uint32_t>((n - table) / 2);
             std::vector<uint16_t> remap(count);
-            bool sane = true;
-            for (uint32_t i = 0; i < count; ++i) {
+            // Sanity: bone indices are named by a u8 stream, so the table must
+            // start at 0 and stay under 256 while never going backwards. Records
+            // whose tail holds something else (the conyard's does) fail this and
+            // fall back to using i0 directly.
+            bool sane = count > 0 && count <= 512;
+            for (uint32_t i = 0; i < count && sane; ++i) {
                 remap[i] = static_cast<uint16_t>(d[table + i * 2] | (d[table + i * 2 + 1] << 8));
-                if (remap[i] > 1024) sane = false;
+                if (remap[i] > 255) sane = false;
+                if (i == 0 && remap[i] != 0) sane = false;
+                if (i > 0 && remap[i] < remap[i - 1]) sane = false;
             }
             if (sane) mesh.bone_remap = std::move(remap);
         }

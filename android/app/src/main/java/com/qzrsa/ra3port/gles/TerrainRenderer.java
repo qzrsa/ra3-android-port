@@ -278,6 +278,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     inst[i + 1], inst[i + 2], inst[i + 3], modelScale));
             return true;
         }
+        Log.w("ra3port", "focus: no instance of " + type + " among " + instanceCount
+                + " instances / " + names.length + " types");
         return false;
     }
 
@@ -638,7 +640,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 continue;
             }
 
-            footprint(type, size);
+            // Only stand a placeholder where the type is recognised. Unknown
+            // props used to get a generic box, which buried the real base under
+            // a field of coloured cylinders.
+            if (!footprint(type, size)) continue;
             final float hw = size[0] * 0.5f * cell;
             final float hd = size[1] * 0.5f * cell;
             final float hh = Math.max(size[2] * cell * VERTICAL_GAIN, 0.004f);
@@ -843,8 +848,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 || n.contains("trim") || n.contains("scorch") || n.contains("decal"));
     }
 
-    /** Footprint width, depth and height in map cells derived from the type name. */
-    private static void footprint(String type, float[] out) {
+    /**
+     * Footprint width, depth and height in map cells derived from the type name.
+     * Returns false for types we cannot classify, so they are skipped instead of
+     * drawn as a generic box.
+     */
+    private static boolean footprint(String type, float[] out) {
         final String n = type == null ? "" : type.toLowerCase(Locale.US);
         if (n.contains("conyard") || n.contains("construction")) {
             out[0] = 5.5f; out[1] = 5.5f; out[2] = 4.6f;
@@ -879,9 +888,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         } else if (n.startsWith("amb_")) {
             out[0] = 1.6f; out[1] = 1.6f; out[2] = 0.8f;
         } else {
-            // Scenery props: containers, fences, rocks, bushes, grass patches.
-            out[0] = 1.4f; out[1] = 1.4f; out[2] = 1.2f;
+            return false;
         }
+        return true;
     }
 
     /**
