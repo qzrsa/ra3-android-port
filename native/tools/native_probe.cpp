@@ -1519,6 +1519,7 @@ int main(int argc, char** argv) {
                 size_t mesh_record = 0;
                 size_t tex_record = 0;
                 bool has_tex = false;
+                std::string tex_name;
                 size_t hier_record = 0;
                 bool has_hier = false;
                 size_t anim_record = 0;
@@ -1528,19 +1529,61 @@ int main(int argc, char** argv) {
             // Texture and skeleton live next to the mesh under a related stem:
             //   sbwarfactory_bld_skn -> texture sbwarfactory_d, skeleton sbwarfactory_skl
             //   abairfield_bld_skn   -> skeleton abairfield_bld_skl (airfield only)
+            auto is_colour_tex = [](const std::string& n) {
+                for (const char* tail : {"_nrm", "_spm", "_srm", "_elec", "_col"}) {
+                    const std::string t(tail);
+                    if (n.size() > t.size() &&
+                        n.compare(n.size() - t.size(), t.size(), t) == 0) return false;
+                }
+                return true;
+            };
+            // The mesh stem and the Texture: record rarely use exactly the
+            // same name.  Known shapes:
+            //   jbpowerplant_skn -> Texture:JBPowerPlant
+            //   julighttransportvehicle -> Texture:JULightTransportVehicle_02
+            //   juantistructureship_skn -> Texture:JUAntiStructureShip01
+            //   jbconstructionyard_skn -> Texture:GB_Conyard01 (shared sheet)
             auto tex_for = [&](const std::string& stem) -> int {
                 std::string base = stem;
-                for (const char* tail : {"_bld_skn", "_skn"}) {
-                    const std::string t = tail;
+                for (const char* tail : {"_bld_skn", "_skn", "_bld", "_col"}) {
+                    const std::string t(tail);
                     if (base.size() > t.size() &&
                         base.compare(base.size() - t.size(), t.size(), t) == 0) {
                         base = base.substr(0, base.size() - t.size());
                         break;
                     }
                 }
-                auto it = tex_by_stem.find(base);
-                if (it == tex_by_stem.end()) it = tex_by_stem.find(base + "_d");
-                return it == tex_by_stem.end() ? -1 : static_cast<int>(it->second);
+                for (const std::string& want : {base, base + "_d", base + "01",
+                                                base + "02", base + "_01", base + "_02"}) {
+                    auto it = tex_by_stem.find(want);
+                    if (it != tex_by_stem.end() && is_colour_tex(want))
+                        return static_cast<int>(it->second);
+                }
+                static const std::map<std::string, std::string> aliases = {
+                    {"jbconstructionyard", "gb_conyard01"},
+                    {"abconstructionyard", "gb_conyard01"},
+                    {"sbconstructionyard", "gb_conyard01"},
+                };
+                auto ai = aliases.find(base);
+                if (ai != aliases.end()) {
+                    auto it = tex_by_stem.find(ai->second);
+                    if (it != tex_by_stem.end()) return static_cast<int>(it->second);
+                }
+                // Last resort: a colour sheet whose name is the mesh stem plus
+                // a short variant suffix.  Never pick an FX/effect sheet here.
+                for (const auto& kv : tex_by_stem) {
+                    if (kv.first.size() <= base.size() || kv.first.size() > base.size() + 4) continue;
+                    if (kv.first.compare(0, base.size(), base) != 0) continue;
+                    if (!is_colour_tex(kv.first)) continue;
+                    const std::string suffix = kv.first.substr(base.size());
+                    bool variant = suffix == "_d" || suffix == "_01" || suffix == "_02";
+                    if (!variant && suffix.size() <= 2) {
+                        variant = true;
+                        for (char c : suffix) if (c < '0' || c > '9') variant = false;
+                    }
+                    if (variant) return static_cast<int>(kv.second);
+                }
+                return -1;
             };
             auto hier_for = [&](const std::string& stem) -> int {
                 const std::string bare_a = replace_suffix(stem, "_bld_skn", "");
@@ -1679,6 +1722,7 @@ int main(int argc, char** argv) {
                 if (tex >= 0) {
                     entry.has_tex = true;
                     entry.tex_record = static_cast<size_t>(tex);
+                    entry.tex_name = cat.records[tex].name;
                 }
                 const int anim = anim_for(hit_stem);
                 if (anim >= 0) {
@@ -1727,6 +1771,7 @@ int main(int argc, char** argv) {
                     if (tex >= 0) {
                         entry.has_tex = true;
                         entry.tex_record = static_cast<size_t>(tex);
+                        entry.tex_name = cat.records[tex].name;
                     }
                     const int anim = want_anim.empty() ? anim_for(mesh_stem)
                                                        : ([&] {
@@ -1747,7 +1792,7 @@ int main(int argc, char** argv) {
             for (const auto& e : pack) {
                 std::cout << "  " << e.type << " <- " << e.stem << " ("
                           << cat.records[e.mesh_record].size << "b, tex "
-                          << (e.has_tex ? "yes" : "no") << ", skel "
+                          << (e.has_tex ? e.tex_name : std::string("no")) << ", skel "
                           << (e.has_hier ? "yes" : "no") << ", anim "
                           << (e.has_anim ? e.anim_name : std::string("no")) << ")" << std::endl;
             }

@@ -1649,3 +1649,32 @@ Trooper/Conscript/Commando/Spy` 结尾（或含 `commando` 且不是车辆/舰�
 与 `Texture:JBPowerPlant` 的原图一致；士兵聚焦场景仍是日本黄褐。
 60 fps / skin 25 us，无崩溃。对比图 `docs/texture-color-fix.png`。
 新工具 `tools/inspect_pak_tex.py` 可以导出整个模型包的贴图对照图。
+
+## V30 —— 补齐有网格无贴图的三个类型
+
+用户继续要求处理贴图。先做归因，再改打包器：列宁格勒图 18 个已解析类型里
+4 个打包日志显示 `tex no`，实机就是灰白/淡蓝纯色块。把 4 个 stem 逐个丢进
+`findrec`，发现前三个是**名字变体不匹配**，第四个是资产本身没有贴图：
+
+```
+julighttransportvehicle     -> Texture:JULightTransportVehicle_02
+juantistructureship_skn     -> Texture:JUAntiStructureShip01
+jbconstructionyard_skn      -> Texture:GB_Conyard01   (跨阵营共享)
+ap_miragetree01             -> 无 Texture: 记录（伪装树纯色网格）
+```
+
+`native/tools/native_probe.cpp` 的 `tex_for()` 增加编号变体、共享图别名和受约束
+的后缀回退，并过滤 `_nrm/_spm/_srm` 等非颜色通道；打包日志现在打印选中的
+`Texture:` 名。重建的 pak 从 14 张贴图涨到 17 张，18 个类型只剩伪装树无贴图。
+
+**试过但没采用。** 把 V22 的 `texmatch` UV 覆盖率评分接进打包器：对
+`JUScoutInfantry` 网格，评分前两名是 `Texture:FXDustBurst01` 和
+`Texture:FXFireBurst01`（特效图大面积不透明），真正的 `Texture:JUScoutInfantry`
+是 `in 15.4% / out 13.2%`，排在第 11 位。UV 覆盖图与贴图 alpha 的三联对照
+（`docs/v30_uv_compare.png`）显示两者只在中间几块吻合，其余 UV 落在透明区——这是
+原始资产的特征，换图修不好。因此 V30 只在按名匹配失败时用名字后缀兜底，
+不让评分覆盖按名结果。
+
+**实机。** `192.168.11.111:5555`，同机位聚焦 `JapanConstructionYard`：
+修复前是灰白/淡蓝大块，修复后出现 `GB_Conyard01` 的黄褐色金属板与警示条。
+44 fps / skin 24 us，无 FATAL。对比图 `docs/missing-texture-fix.png`。

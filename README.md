@@ -43,6 +43,7 @@
 | 指挥单位 | 点单位选中、选中后点地面下达移动命令：拾取把几何位置经同一 MVP 投影回屏幕（命中圈 44 px），地面点由相机轨道状态解射线求交（不反解 MVP）。文字面板改成浮在视口之上，视口尺寸恒定，触摸与画面 1:1，见 `docs/unit-command.png` |
 | 4 位增量流 | 动画块的 `bits` 字段决定增量是 8 位（17 字节/分量）还是 4 位（9 字节/分量，有符号半字节、高半字节在前），步长再乘块头 `VectorLen`。早前把 4 位流按 68 字节读，解出 `w≈0` 的四元数，被误判成「坐标系翻转」整条拒收；按步长解之后角色片段全部回来：`model pass loaded 36 meshes, 34 animated`，步兵能跑（`_BIDA`→`_RUNA`），见 `docs/W3D_ANIMATION.md` §7.5 |
 | 模型配色 | 角色贴图是纯灰阶明度图（2.5~4.2）且八成 UV 落在透明黑区，按类型名判定为角色后乘阵营色并用平均色/扩散填透明区；V29 起不再只看饱和度——`JapanPowerPlant`、`JapanNavyScoutShip`、`JapanAntiInfantryVehicle` 同样接近灰阶（5.7~6.5）但贴图自带颜色，强行染色会把电厂和舰船整体染黄/染褐。修正后只有名字以 Infantry/Ranger/Engineer/… 结尾的角色被染色，见 `docs/MODEL_RENDER.md` §9 与 `docs/texture-color-fix.png` |
+| 缺贴图补全 | V30 起 `modelpack` 除了 `base` / `base_d` 还尝试编号变体（`…01`、`…_02`）、跨阵营共享图（`GB_Conyard01`）和短后缀回退；列宁格勒图 4 个「有网格无贴图」类型中的 3 个补上：`JULightTransportVehicle_02`、`JUAntiStructureShip01`、`GB_Conyard01`。建造场从灰白块变成有金属细节的贴图，见 `docs/MODEL_RENDER.md` §9.8 与 `docs/missing-texture-fix.png` |
 | 选中反馈 | 选中环与目标十字贴地绘制：48 段折线、半径由该模型的 bind 顶点算出（坦克的圈明显大于士兵）、抬高 0.0012 世界单位并保持深度测试，透视下自然压成椭圆，见 `docs/unit-marker.png` 与 `docs/W3D_ANIMATION.md` §7.6b |
 | 姿态诊断 | 每个条目在烘焙静止姿态后打印实际包围盒（`model pack <i> <type> … box=…`），`minY` 必须为 0、横向尺寸不超过高度 1.3 倍。三阵营反载具步兵量出来都是 20 上下（普通兵 5.6），据此把 V19 记的「角色前倾」判定为误读——那是肩扛发射筒，见 `docs/W3D_ANIMATION.md` §7.5b |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |

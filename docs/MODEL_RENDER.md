@@ -422,3 +422,33 @@ Rocketeer / Trooper / Conscript / Commando / Spy` 结尾（或含 `commando`
 `JapanAntiVehicleVehicleTech1`（DXT3）解出 RGBA CRC `9b750383`，
 `JapanScoutInfantry`（DXT5）解出 `270aa27e`，与独立的 Python 参考解码逐字节相同。
 `tools/inspect_pak_tex.py` 可以把整个模型包的贴图导成带标签的对照图。
+
+### 9.8 缺贴图的三个类型（V30）
+
+列宁格勒战役图解析出 18 个类型，其中 4 个在打包日志里是 `tex no`：画面上它们
+要么是灰白纯色块，要么靠 `uVoid` 兜底。用 `findrec` 在 `static.manifest` 里逐个查，
+结果是三种不同的名字变体，外加一个本来就没有贴图的类型：
+
+| 网格 stem | Texture: 记录 | 原因 |
+| --- | --- | --- |
+| `julighttransportvehicle` | `Texture:JULightTransportVehicle_02` | 记录带 `_02` 变体 |
+| `juantistructureship_skn` | `Texture:JUAntiStructureShip01` | 记录带 `01` 编号 |
+| `jbconstructionyard_skn` | `Texture:GB_Conyard01` | 跨阵营共享图，名字没有 jb 前缀 |
+| `ap_miragetree01` | 无 | 伪装树是纯色网格，`static.bin` 里没有对应贴图记录 |
+
+`tex_for()` 现在按 `base → base_d → base01 → base02 → base_01 → base_02 →
+别名 → 短后缀回退` 的顺序找图，并显式排除 `_nrm/_spm/_srm/_elec/_col`
+这些非颜色通道；打包日志直接打印选中的 `Texture:` 记录名，便于核对。
+`AP_MIRAGETREE01` 保持无贴图，不再为它硬塞一张不相干的图。
+
+**为什么不用 `texmatch` 自动选图。** V22 加的 UV 覆盖率评分在角色网格上会把
+`Texture:FXDustBurst01`、`Texture:FXSmokeCloud` 排在正确贴图前面：这些特效图
+大面积不透明，任何 UV 布局的「岛内命中率」都很高。真正的
+`Texture:JUScoutInfantry` 只有 `in 15.4% / out 13.2%`，排名靠后，但它是按资产名
+唯一的正确图。UV 岛与贴图不透明区的低相关性是资产数据本身的特征
+（`docs/v30_uv_compare.png` 的三联图），不能靠换一张图修好。所以 V30 只在
+**按名匹配失败**时启用受约束的后缀回退，不把评分接进打包器。
+
+**实测。** 同一机位聚焦 `JapanConstructionYard`：修复前是灰白/淡蓝的大块纯色，
+修复后出现 `GB_Conyard01` 的黄褐色金属板与警示细节。44 fps / skin 24 us，
+无 FATAL；V28 的单位选择与路径逻辑未受影响。对比图 `docs/missing-texture-fix.png`。
