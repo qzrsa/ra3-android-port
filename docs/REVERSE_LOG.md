@@ -989,3 +989,50 @@ frame 0/12/24/47 baked=9747
 
 **下一步**：把 `bake_pose` 搬到设备渲染里 —— `ModelPass` 目前把世界坐标烘死在顶点
 缓冲，需要改成带骨骼的实例化通道，才能让动画真的动起来，而不是导出 OBJ。
+
+## V16 —— 动画进了渲染循环：机场真的开始建造（2026-12-01）
+
+**状态**：解码 → 蒙皮 → GLES 绘制这条链路打通，设备上肉眼可见。
+
+**新增 `w3dskin`。** `W3dSkinnedModel` 把网格、骨架、一条片段打包起来：`bind` 保留
+骨骼空间的原始顶点（所以帧可以乱序求值），`tracks[bone]` 在构建时解码一次，
+`skin_frame()` 只做乘加。输出布局与 `nativeModelPackMesh` 完全一致，
+渲染端不必区分静止与动画顶点。
+
+**包格式到 v4。** V15b 的 RA3MPK03 只有 blob，没有名字，运行时无从知道该循环还是
+只播一次。RA3MPK04 每条entry 多一个 `u16 clip_len + clip`：
+
+```
+per entry: u16 type_len, type[], u32 mesh, tex, hier, anim, u16 clip_len, clip[]
+```
+
+于是建造动画（`*_BLD*`）播一次停在末帧，门和待机循环。这一条不是锦上添花——没有它，
+机场落成后会当场重新盖一遍，无限循环。
+
+**旧包不用重建。** `tools/anim_pack.py` 用「网格内容 + manifest 记录名」把 02 包的
+每个 entry 回溯到原记录，再按命名规则挂片段，36 条里认出 26 条。
+
+**JNI。** `nativeModelPackPrepare()` 在工作线程把 26 个带动画的模型解码进缓存
+（`PackData` 常驻，blob 按偏移取），GL 线程每帧只剩 `nativeModelPackSkin()`：
+把姿态直接写进绘制要读的那块 DirectByteBuffer，没有额外上传。
+
+顺手修掉一个真 bug：旧的 `read_pack` 返回指向局部 `std::vector` 的指针，
+函数一返回就悬空。之前一直没炸是运气，现在改成偏移量 + 常驻缓冲。
+
+**设备实测**（`192.168.11.111:5555`，机场 28 骨 / 45 帧 / 24 fps，摆在教程图中心）：
+
+```
+model pass loaded 36 meshes, 24 animated
+animated model 35 frames=45 fps=24 bones=28 once
+```
+
+| 时刻 | 与首帧相比的采样像素变化 |
+|---|---|
+| +0.9 s | 28,877 |
+| +2.3 s | 19（已停在末帧） |
+
+![airfield](anim-airfield-build.png)
+
+**下一步**：CPU 蒙皮每帧复制整份顶点，24 个动画建筑同时跑时开销可观。要么上
+GPU 骨骼矩阵蒙皮（28 骨正好卡 GLES2 的 128 vec4 上限），要么只重算屏幕内的实例。
+再往后才是多片段 + 状态机。

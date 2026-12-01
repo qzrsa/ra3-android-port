@@ -1079,7 +1079,7 @@ int main(int argc, char** argv) {
             }
             // Stem -> record index. Object type names reach the art through the
             // AB/SB/JB (buildings) and AU/SU/JU (units) faction prefixes.
-            std::map<std::string, size_t> mesh_by_stem, tex_by_stem, hier_by_name;
+            std::map<std::string, size_t> mesh_by_stem, tex_by_stem, hier_by_name, anim_by_name;
             for (size_t i = 0; i < cat.records.size(); ++i) {
                 const auto& rec = cat.records[i];
                 if (rec.type_hash == 0xc2b1a262u) {
@@ -1100,6 +1100,10 @@ int main(int argc, char** argv) {
                     const std::string& n = rec.name;
                     if (n.size() < 14 || n.compare(0, 13, "W3DHierarchy:") != 0) continue;
                     hier_by_name[lower(n.substr(13))] = i;
+                } else if (rec.type_hash == 0x2448ae30u) {
+                    const std::string& n = rec.name;
+                    if (n.size() < 14 || n.compare(0, 13, "W3DAnimation:") != 0) continue;
+                    anim_by_name[lower(n.substr(13))] = i;
                 }
             }
 
@@ -1109,7 +1113,8 @@ int main(int argc, char** argv) {
             const auto objects = parse_objects(mbig.read(*m_entry));
             std::cout << "objects=" << objects.size() << " mesh_stems=" << mesh_by_stem.size()
                       << " textures=" << tex_by_stem.size()
-                      << " skeletons=" << hier_by_name.size() << std::endl;
+                      << " skeletons=" << hier_by_name.size()
+                      << " animations=" << anim_by_name.size() << std::endl;
 
             struct Packed {
                 std::string type;
@@ -1119,6 +1124,9 @@ int main(int argc, char** argv) {
                 bool has_tex = false;
                 size_t hier_record = 0;
                 bool has_hier = false;
+                size_t anim_record = 0;
+                bool has_anim = false;
+                std::string anim_name;
             };
             // Texture and skeleton live next to the mesh under a related stem:
             //   sbwarfactory_bld_skn -> texture sbwarfactory_d, skeleton sbwarfactory_skl
@@ -1153,6 +1161,29 @@ int main(int argc, char** argv) {
                     if (want.empty()) continue;
                     auto hi = hier_by_name.find(want);
                     if (hi != hier_by_name.end()) return static_cast<int>(hi->second);
+                }
+                return -1;
+            };
+            // Animations are named after the object, not the mesh record: the
+            // body mesh abairfield_bld_skn is driven by ABAIRFIELD_BLD_BLD and
+            // the door mesh abairfield_door_skn by ABAIRFIELD_DOOR_OPN. Strip
+            // the skin suffix and try the usual action words in turn.
+            auto anim_for = [&](const std::string& stem) -> int {
+                std::string base = stem;
+                for (const char* tail : {"_bld_skn", "_skn", "_bld"}) {
+                    const std::string t = tail;
+                    if (base.size() > t.size() &&
+                        base.compare(base.size() - t.size(), t.size(), t) == 0) {
+                        base = base.substr(0, base.size() - t.size());
+                        break;
+                    }
+                }
+                for (const std::string& want : {base + "_bld_bld", base + "_bld", base + "_opn",
+                                                base + "_idla", base + "_gag", base + "_door",
+                                                base + "_upgrade", base + "_atk", base,
+                                                base + "_walk", base + "_idle"}) {
+                    auto ai = anim_by_name.find(want);
+                    if (ai != anim_by_name.end()) return static_cast<int>(ai->second);
                 }
                 return -1;
             };
@@ -1245,6 +1276,12 @@ int main(int argc, char** argv) {
                     entry.has_tex = true;
                     entry.tex_record = static_cast<size_t>(tex);
                 }
+                const int anim = anim_for(hit_stem);
+                if (anim >= 0) {
+                    entry.has_anim = true;
+                    entry.anim_record = static_cast<size_t>(anim);
+                    entry.anim_name = cat.records[entry.anim_record].name;
+                }
                 seen[obj.name] = static_cast<int>(pack.size());
                 pack.push_back(entry);
             }
@@ -1261,23 +1298,43 @@ int main(int argc, char** argv) {
                     const std::string stem = lower(spec.substr(begin, comma - begin));
                     begin = comma + 1;
                     if (stem.empty()) continue;
-                    auto mi = mesh_by_stem.find(stem);
+                    // "stem=ANIMNAME" pins the clip instead of guessing it.
+                    std::string want_anim;
+                    std::string mesh_stem = stem;
+                    const size_t eq = stem.find('=');
+                    if (eq != std::string::npos) {
+                        mesh_stem = stem.substr(0, eq);
+                        want_anim = lower(stem.substr(eq + 1));
+                    }
+                    auto mi = mesh_by_stem.find(mesh_stem);
                     if (mi == mesh_by_stem.end()) {
-                        std::cout << "no mesh for stem " << stem << std::endl;
+                        std::cout << "no mesh for stem " << mesh_stem << std::endl;
                         continue;
                     }
                     Packed entry;
-                    entry.type = stem;
+                    entry.type = mesh_stem;
                     entry.mesh_record = mi->second;
-                    const int hier = hier_for(stem);
+                    const int hier = hier_for(mesh_stem);
                     if (hier >= 0) {
                         entry.hier_record = static_cast<size_t>(hier);
                         entry.has_hier = true;
                     }
-                    const int tex = tex_for(stem);
+                    const int tex = tex_for(mesh_stem);
                     if (tex >= 0) {
                         entry.has_tex = true;
                         entry.tex_record = static_cast<size_t>(tex);
+                    }
+                    const int anim = want_anim.empty() ? anim_for(mesh_stem)
+                                                       : ([&] {
+                                                             auto ai = anim_by_name.find(want_anim);
+                                                             return ai == anim_by_name.end()
+                                                                        ? -1
+                                                                        : static_cast<int>(ai->second);
+                                                         })();
+                    if (anim >= 0) {
+                        entry.has_anim = true;
+                        entry.anim_record = static_cast<size_t>(anim);
+                        entry.anim_name = cat.records[entry.anim_record].name;
                     }
                     pack.push_back(entry);
                 }
@@ -1287,27 +1344,39 @@ int main(int argc, char** argv) {
                 std::cout << "  " << e.type << " <- " << e.stem << " ("
                           << cat.records[e.mesh_record].size << "b, tex "
                           << (e.has_tex ? "yes" : "no") << ", skel "
-                          << (e.has_hier ? "yes" : "no") << ")" << std::endl;
+                          << (e.has_hier ? "yes" : "no") << ", anim "
+                          << (e.has_anim ? e.anim_name : std::string("no")) << ")" << std::endl;
             }
 
             FILE* out = std::fopen(argv[7], "wb");
             if (!out) throw std::runtime_error("cannot write pack");
-            std::fwrite("RA3MPK02", 1, 8, out);
+            // RA3MPK04 adds one blob per entry (the clip that drives the mesh's
+            // skeleton) plus the clip's name, which tells the runtime whether to
+            // loop it or play it once. Readers still accept 02 and 03.
+            std::fwrite("RA3MPK04", 1, 8, out);
             const uint32_t count = static_cast<uint32_t>(pack.size());
             std::fwrite(&count, 4, 1, out);
             for (const auto& e : pack) {
                 const uint32_t mesh_size = cat.records[e.mesh_record].size;
                 const uint32_t tex_size = e.has_tex ? cat.records[e.tex_record].size : 0u;
                 const uint32_t hier_size = e.has_hier ? cat.records[e.hier_record].size : 0u;
+                const uint32_t anim_size = e.has_anim ? cat.records[e.anim_record].size : 0u;
                 const uint16_t name_len = static_cast<uint16_t>(e.type.size());
                 std::fwrite(&name_len, 2, 1, out);
                 std::fwrite(e.type.data(), 1, name_len, out);
                 std::fwrite(&mesh_size, 4, 1, out);
                 std::fwrite(&tex_size, 4, 1, out);
                 std::fwrite(&hier_size, 4, 1, out);
+                std::fwrite(&anim_size, 4, 1, out);
+                const std::string clip =
+                        e.has_anim ? e.anim_name.substr(13) : std::string();  // drop "W3DAnimation:"
+                const uint16_t clip_len = static_cast<uint16_t>(clip.size());
+                std::fwrite(&clip_len, 2, 1, out);
+                if (clip_len) std::fwrite(clip.data(), 1, clip_len, out);
             }
             uint64_t total = 0;
             size_t skinned = 0;
+            size_t animated = 0;
             for (const auto& e : pack) {
                 const auto& rec = cat.records[e.mesh_record];
                 std::fwrite(bin.data() + offsets[e.mesh_record], 1, rec.size, out);
@@ -1323,10 +1392,17 @@ int main(int argc, char** argv) {
                     total += hrec.size;
                     ++skinned;
                 }
+                if (e.has_anim) {
+                    const auto& arec = cat.records[e.anim_record];
+                    std::fwrite(bin.data() + offsets[e.anim_record], 1, arec.size, out);
+                    total += arec.size;
+                    ++animated;
+                }
             }
             std::fclose(out);
             std::cout << "pack=" << argv[7] << " types=" << pack.size()
                       << " with_skeleton=" << skinned
+                      << " with_animation=" << animated
                       << " payload=" << total << " bytes" << std::endl;
             return 0;
         }

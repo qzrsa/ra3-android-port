@@ -4,6 +4,8 @@ import android.opengl.GLES20;
 import android.opengl.Matrix;
 import android.util.Log;
 
+import com.qzrsa.ra3port.NativeBridge;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -69,26 +71,60 @@ public final class ModelPass {
 
     private int modelCount;
     private FloatBuffer[] buffers;
+    private ByteBuffer[] rawBuffers;   // same memory as buffers, addressable by JNI
     private ShortBuffer[] indices;
     private int[] textureIds;
     private int[] textureSizes;
+
+    // Animation: one clip per model, sampled on a shared wall clock.
+    private String packPath;
+    private int[] animFrames;
+    private int[] animFps;
+    private int[] animCurrent;
+    private boolean[] animLoop;
+    private int animatedModels;
+    private long animStartNanos;
+    private int animFrameCounter;
 
     private final float[] modelMatrix = new float[16];
     private final float[] mvp = new float[16];
     private int drawnInstances;
 
     /** Uploads decoded vertex/index/texture data; must run on the GL thread. */
-    public void setModels(float[][] verts, short[][] tris, int[][] texSize, byte[][] texPixels) {
+    public void setModels(String packPath, float[][] verts, short[][] tris, int[][] texSize,
+                          byte[][] texPixels) {
         releaseTextures();
+        this.packPath = packPath;
         modelCount = verts == null ? 0 : verts.length;
         buffers = new FloatBuffer[modelCount];
+        rawBuffers = new ByteBuffer[modelCount];
         indices = new ShortBuffer[modelCount];
         textureIds = new int[modelCount];
         textureSizes = new int[modelCount];
+        animFrames = new int[modelCount];
+        animFps = new int[modelCount];
+        animCurrent = new int[modelCount];
+        animLoop = new boolean[modelCount];
+        animatedModels = 0;
+        animStartNanos = 0;
         for (int i = 0; i < modelCount; ++i) {
-            buffers[i] = ByteBuffer.allocateDirect(verts[i].length * 4)
-                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            rawBuffers[i] = ByteBuffer.allocateDirect(verts[i].length * 4)
+                    .order(ByteOrder.nativeOrder());
+            buffers[i] = rawBuffers[i].asFloatBuffer();
             buffers[i].put(verts[i]).position(0);
+            // A clip is only useful when the entry actually carries one; the
+            // rest pose already in the buffer stays valid otherwise.
+            final int[] anim = packPath == null || !NativeBridge.nativeModelPackHasAnim(packPath, i)
+                    ? null : NativeBridge.nativeModelPackAnim(packPath, i);
+            if (anim != null && anim[0] > 1) {
+                animFrames[i] = anim[0];
+                animFps[i] = Math.max(1, anim[1]);
+                animCurrent[i] = -1;
+                animLoop[i] = anim.length < 4 || anim[3] != 0;
+                ++animatedModels;
+                Log.i(TAG, "animated model " + i + " frames=" + anim[0] + " fps=" + anim[1]
+                        + " bones=" + anim[2] + (animLoop[i] ? " loop" : " once"));
+            }
             indices[i] = ByteBuffer.allocateDirect(tris[i].length * 2)
                     .order(ByteOrder.nativeOrder()).asShortBuffer();
             indices[i].put(tris[i]).position(0);
@@ -117,7 +153,43 @@ public final class ModelPass {
                 textureSizes[i] = texSize[i][0];
             }
         }
-        Log.i(TAG, "model pass loaded " + modelCount + " meshes");
+        Log.i(TAG, "model pass loaded " + modelCount + " meshes, "
+                + animatedModels + " animated");
+    }
+
+    /**
+     * Poses every animated model to the current wall clock frame.
+     *
+     * Skinning happens in native code and writes straight into the vertex
+     * buffers the draw call is about to read, so there is no upload here: the
+     * JNI call only does the arithmetic. A model whose frame did not change is
+     * skipped, which is most of them at 24 fps on a 60 Hz display.
+     */
+    private void updateAnimation() {
+        if (animatedModels == 0 || packPath == null) return;
+        final long now = System.nanoTime();
+        if (animStartNanos == 0) animStartNanos = now;
+        final float elapsed = (now - animStartNanos) / 1.0e9f;
+        for (int i = 0; i < modelCount; ++i) {
+            if (animFrames[i] <= 1) continue;
+            // One-shot clips (building construction) hold their last frame
+            // instead of restarting, so a finished base stays finished.
+            final int raw = (int) (elapsed * animFps[i]);
+            final int frame = animLoop[i] ? raw % animFrames[i]
+                    : Math.min(raw, animFrames[i] - 1);
+            if (frame == animCurrent[i]) continue;
+            if (NativeBridge.nativeModelPackSkin(packPath, i, frame, rawBuffers[i]) < 0) {
+                animFrames[i] = 0;   // give up once, never retry every frame
+                continue;
+            }
+            animCurrent[i] = frame;
+            ++animFrameCounter;
+        }
+    }
+
+    /** Frames skinned since the pass was loaded, for status readouts. */
+    public int animationFrames() {
+        return animFrameCounter;
     }
 
     public boolean ready() {
@@ -166,6 +238,7 @@ public final class ModelPass {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
 
         drawnInstances = 0;
+        updateAnimation();
         for (int i = 0; i < count; ++i) {
             final int o = i * 5;
             final int model = (int) inst[o];

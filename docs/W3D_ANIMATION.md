@@ -198,3 +198,81 @@ frame 47 driven=10 baked=9747 bbox z_min -25.52
 | 47 | 4,355 | 59.238 |
 
 前 12 帧静止、之后部件转满 90°，与解码出来的转角完全对得上。动画播放可以接了。
+
+## 7. 运行时播放（V16）
+
+上一节的 `animplay` 是离线烘焙，一帧一个 OBJ。要把动画放进真正的渲染循环，
+还需要三块：可复用的模型缓存、一条把姿态写进顶点缓冲的接口、以及渲染端的时钟。
+
+### 7.1 `w3dskin`：一个模型 = 网格 + 骨架 + 一条片段
+
+```cpp
+ra3::W3dSkinnedModel model;
+ra3::build_skinned_model(mesh_blob, hier_blob, anim_blob, model);
+
+std::vector<float> frame;                 // 8 floats per vertex, Y-up
+ra3::skin_frame(model, 24, frame);        // 任意顺序、任意帧
+```
+
+- `bind` 保存骨骼空间的原始顶点，所以任何一帧都能独立求值，不必顺序推进。
+- 通道在构建时一次性解码进 `tracks[bone]`，播放时只剩乘加。
+- `baseline` 与 JNI 的静态路径同源（静止姿态的最低点），两边的 Y 轴合同一致。
+- `skin_into` 的输出布局与 `nativeModelPackMesh` 完全相同（`px py pz nx ny nz u v`），
+  因此渲染端不需要区分「静止顶点」和「动画顶点」。
+
+### 7.2 模型包 v4：把片段名也带上
+
+RA3MPK02 → 03 加了动画 blob，04 再加一个片段名：
+
+```
+magic "RA3MPK04"
+u32 count
+per entry: u16 type_len, type[], u32 mesh, tex, hier, anim, u16 clip_len, clip[]
+then blobs back to back: mesh, tex, hier, anim
+```
+
+片段名不是装饰：运行时靠它判断循环策略。建造动画（`*_BLD*`）只播一次并停在末帧，
+门、闸、待机（`*_OPN` / `*_IDLA`）循环。没有这一栏，机场会在落成后反复「重新建造」。
+
+包内条目从 36 个里认出 26 条片段。`tools/anim_pack.py` 可以在不重建整包的前提下，
+把一个旧包按网格内容回溯到 `static.bin` 的记录名，再按命名规则挂上片段。
+
+### 7.3 JNI 与渲染端
+
+| 接口 | 作用 |
+|---|---|
+| `nativeModelPackHasAnim(pack, i)` | 只读表头，判断条目有没有片段 |
+| `nativeModelPackPrepare(pack)` | 解码全部带动画的条目，**在工作线程调用** |
+| `nativeModelPackAnim(pack, i)` | `{frames, fps, bones, loop}` |
+| `nativeModelPackSkin(pack, i, frame, dst)` | 把姿态直接写进 DirectByteBuffer |
+
+`ModelPass` 每帧用同一个墙钟算出 `frame = elapsed * fps`，只在帧号变化时调一次
+`nativeModelPackSkin`。写入的就是绘制要读的那块直接内存，所以**没有额外的上传步骤**：
+顶点属性指针照旧指向这个 `FloatBuffer`。
+
+设备实测（机场，4 个模型摆在地图中心）：
+
+```
+model pass loaded 36 meshes, 24 animated
+animated model 35 frames=45 fps=24 bones=28 once
+```
+
+| 时刻 | 与首帧的差异 |
+|---|---|
+| +0.9 s | 28,877 个采样像素变化（机库顶盖升起） |
+| +2.3 s | 19 个采样像素变化（已停在末帧） |
+
+![airfield construction](anim-airfield-build.png)
+
+左：建造动画早期，四座机库顶还是平铺的盖板；右：末帧，顶盖升起成拱。
+「只播一次」的策略生效：第二张之后再截图，画面不再变化。
+
+### 7.4 已知限制
+
+- 一个条目只挂一条片段。真正的游戏需要 idle/build/door 多片段加状态机，
+  届时片段表要扩成数组。
+- 蒙皮在 CPU 上做，每帧按模型复制整份顶点（机场 9,624 个顶点 ≈ 308 KB）。
+  场景里 24 个动画建筑同时跑时这笔开销可观，下一版应换成 GPU 骨骼矩阵蒙皮
+  （GLES2 的顶点 uniform 上限是 128 个 vec4，机场 28 根骨正好卡在边界上）。
+- `bones=0` 的条目（`AlliedWarFactory`、`JapanTechStructure`）是刚性网格，
+  没有骨架就没有动画，退回静止姿态。

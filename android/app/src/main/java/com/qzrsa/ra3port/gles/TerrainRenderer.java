@@ -134,6 +134,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     // Object types that resolve to a W3DMesh record are drawn from the packed
     // geometry instead of the heuristic box; everything else stays a box.
     private final ModelPass modelPass = new ModelPass();
+    private volatile String packPath;
     private volatile String[] packNames = new String[0];
     private volatile float[][] packVerts;
     private volatile short[][] packIndices;
@@ -214,8 +215,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /** Hands over the decoded model pack (one entry per resolved object type). */
-    public void setModelPack(String[] names, float[][] verts, short[][] tris,
+    public void setModelPack(String packPath, String[] names, float[][] verts, short[][] tris,
                              int[][] texSize, byte[][] texPixels) {
+        this.packPath = packPath;
         packNames = names != null ? names : new String[0];
         packVerts = verts;
         packIndices = tris;
@@ -1166,7 +1168,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (packPending) {
             packPending = false;
             if (packVerts != null) {
-                modelPass.setModels(packVerts, packIndices, packTexSize, packTexPixels);
+                modelPass.setModels(packPath, packVerts, packIndices, packTexSize,
+                        packTexPixels);
             }
         }
         if (instanceCount > 0 && modelPass.ready()) {

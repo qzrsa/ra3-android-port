@@ -80,4 +80,34 @@ public final class NativeBridge {
      * Any element is null when the entry cannot be decoded.
      */
     public static native Object[] nativeModelPackMesh(String packPath, int index);
+
+    /**
+     * True when the pack entry carries an animation blob, read straight from the
+     * pack table. Cheap: it does not decode anything.
+     */
+    public static native boolean nativeModelPackHasAnim(String packPath, int index);
+
+    /**
+     * Decodes every animated entry up front. Call this off the GL thread; the
+     * first decode of a building is slow enough to drop frames.
+     */
+    public static native int nativeModelPackPrepare(String packPath);
+
+    /**
+     * Animation summary for one model pack entry: {frames, fps, bones}.
+     *
+     * Null when the entry carries no clip (RA3MPK02 packs never do). The frame
+     * count is what nativeModelPackSkin() expects as its upper bound.
+     */
+    public static native int[] nativeModelPackAnim(String packPath, int index);
+
+    /**
+     * Poses one frame of a model pack entry straight into a direct buffer.
+     *
+     * The buffer must hold exactly the vertex array nativeModelPackMesh()
+     * returned for the same entry (8 floats per vertex, Y-up). `frame` below
+     * zero restores the bind pose. Returns the vertex count, or -1 on failure.
+     */
+    public static native int nativeModelPackSkin(String packPath, int index, int frame,
+                                                 java.nio.ByteBuffer dst);
 }

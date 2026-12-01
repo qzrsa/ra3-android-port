@@ -240,6 +240,10 @@ public class TerrainViewerActivity extends Activity {
         final short[][] tris = new short[names.length][];
         final int[][] texSize = new int[names.length][];
         final byte[][] texPixels = new byte[names.length][];
+        // Decode the animated entries now, on this thread: the GL thread only
+        // gets a cache hit when it starts posing them.
+        final int prepared = NativeBridge.nativeModelPackPrepare(packPath);
+        Log.i(TAG, "model pack animated entries prepared: " + prepared);
         int decoded = 0;
         long triangles = 0;
         for (int i = 0; i < names.length; ++i) {
@@ -259,9 +263,9 @@ public class TerrainViewerActivity extends Activity {
                     + " tex=" + texSize[i][0] + "x" + texSize[i][1]);
         }
         if (decoded == 0) return "（模型包内无可用网格）";
-        renderer.setModelPack(names, verts, tris, texSize, texPixels);
+        renderer.setModelPack(packPath, names, verts, tris, texSize, texPixels);
         return String.format(java.util.Locale.US,
-                " 模型 %d/%d 种 / %,d 面", decoded, names.length, triangles);
+                " 模型 %d/%d 种 / %,d 面 / 动画 %d 条", decoded, names.length, triangles, prepared);
     }
 
     private void applyInfo() {
