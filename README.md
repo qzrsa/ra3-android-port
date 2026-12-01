@@ -132,6 +132,9 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 - 单击单位＝选中（状态栏显示类型名），选中后单击地面＝移动到该点。
 - `--es gallery a,b,c` 按类型名把模型摆到地图中央，`--ez freeze true` 冻结自动巡逻，
   `--ez noanim true` 直接画包里的绑定姿态（用来区分「蒙皮错」和「网格错」）。
+- `--es focus <类型名> --ef dist 0.09` 近景取景某一类对象，`--ei focusindex N` 取第 N 个；
+  `--ez water false` 关掉水面、`--ez boxes true` 打开占位盒，用来判断画面异常来自哪里。
+- 每张地图配自己的模型包：`tools/build_map_pack.sh <数据目录> StaticStream.big <地图包> '<地图条目>' <输出.pak>`。
 
 ## 真正跑起原版游戏还需要的条件
 1. 安装 Winlator/Mobox 或 Termux + Box64 + Wine（含 D3D9 支持）；APK 只检测并生成脚本，不捆绑这些运行库。
