@@ -144,6 +144,57 @@ def stats(payload: bytes):
     return tuple(out)
 
 
+# Damage-type ids as they appear in an ArmorTemplate's multiplier table. Every
+# entry is 8 bytes: u32 damage type id, float multiplier. The names come from
+# cross-checking the published armour tables for the Peacekeeper (100/150/100/
+# 100/20/10/20/100/1000/100 %) and its riot shield (20/20/5/0/5/5/5/5/20/5000 %)
+# against the two decoded tables - see docs/OBJECT_DEFS.md. 0x22 and 0x20 are
+# still unnamed: nothing in the two reference tables pins them down.
+DAMAGE_TYPES = {
+    0x0D: "torpedo",
+    0x14: "ap",
+    0x15: "small_arms",
+    0x16: "rocket",
+    0x18: "sniper",
+    0x1C: "melee",
+    0x1D: "cannon",
+    0x1E: "spectrum",
+    0x1F: "high_explosive",
+    0x21: "fragment",
+    0x23: "electric",
+    0x25: "toxin",
+}
+
+
+def armor_table(payload: bytes):
+    """[(damage_type_id, multiplier)] for one ArmorTemplate payload."""
+    rows = []
+    for off in range(0, len(payload) - 7, 8):
+        tid, mul = struct.unpack_from("<If", payload, off)
+        if 1 <= tid <= 0x40 and 0.0 <= mul <= 50.0:
+            rows.append((tid, round(mul, 3)))
+    return rows
+
+
+def armor_templates(manifest: str, binpath: str):
+    """{name: payload} for every ArmorTemplate record."""
+    data = open(binpath, "rb").read()
+    out = {}
+    for _type_hash, name, off, size in read_records(manifest):
+        if name.startswith("ArmorTemplate:"):
+            out[name[14:]] = data[off:off + size]
+    return out
+
+
+def buildables(manifest: str):
+    """Object types that some `LogicCommand:Command_Construct<Type>` can make."""
+    out = set()
+    for _type_hash, name, _off, _size in read_records(manifest):
+        if name.startswith("LogicCommand:Command_Construct"):
+            out.add(name[len("LogicCommand:Command_Construct"):])
+    return out
+
+
 def dump(name: str, payload: bytes):
     """Print every property of one object, ordered by value offset.
 
@@ -184,6 +235,10 @@ def main():
     ap.add_argument("--dump", help="print every property of one GameObject")
     ap.add_argument("--csv", help="write type,hp,cost,time to this file")
     ap.add_argument("--stats", help="write the tab-separated table the app reads")
+    ap.add_argument("--armor", metavar="NAME",
+                    help="dump ArmorTemplate damage multipliers ('*' for all)")
+    ap.add_argument("--builds", action="store_true",
+                    help="list every object a Command_Construct can produce")
     args = ap.parse_args()
 
     objs = load(args.manifest, args.bin)
@@ -204,6 +259,28 @@ def main():
                 print("%-38s %s" % (name, v))
         return
 
+    if args.armor:
+        armors = armor_templates(args.manifest, args.bin)
+        wanted = [n for n in sorted(armors)
+                  if args.armor == "*" or args.armor.lower() in n.lower()]
+        for name in wanted:
+            print(name)
+            print("   " + "  ".join(
+                "%s=%.2f" % (DAMAGE_TYPES.get(tid, "0x%02x" % tid), mul)
+                for tid, mul in armor_table(armors[name])))
+        print("%d of %d tables" % (len(wanted), len(armors)), file=sys.stderr)
+        return
+
+    if args.builds:
+        names = sorted(buildables(args.manifest))
+        print("%-40s %6s %6s %6s" % ("constructible", "hp", "cost", "time"))
+        for name in names:
+            hp, cost, time = stats(objs[name]) if name in objs else (None, None, None)
+            print("%-40s %6s %6s %6s" % (name, *["-" if v is None else v
+                                                  for v in (hp, cost, time)]))
+        print("%d constructible types" % len(names), file=sys.stderr)
+        return
+
     rows = [(name,) + stats(objs[name]) for name in sorted(objs)]
     print("%-40s %6s %6s %6s" % ("object", "hp", "cost", "time"))
     for name, hp, cost, time in rows:
@@ -218,11 +295,13 @@ def main():
     if args.stats:
         # The app looks types up by the lowercased name the model pack carries,
         # so lowercasing here keeps that lookup to one hash map probe.
+        can_build = buildables(args.manifest)
         with open(args.stats, "w", encoding="utf-8") as fh:
-            fh.write("# type\thp\tcost\ttime  (seconds; the Soviet yard's 0 is real)\n")
+            fh.write("# type\thp\tcost\ttime\tconstructible\n")
             for name, hp, cost, time in rows:
-                fh.write("%s\t%g\t%g\t%g\n" % (name.lower(), hp or 0, cost or 0,
-                                               time or 0))
+                fh.write("%s\t%g\t%g\t%g\t%d\n"
+                         % (name.lower(), hp or 0, cost or 0, time or 0,
+                            1 if name in can_build else 0))
         print("wrote %s" % args.stats, file=sys.stderr)
 
 

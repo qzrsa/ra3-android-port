@@ -23,6 +23,7 @@ public final class GameData {
     private static final String TAG = "ra3port";
 
     private static final HashMap<String, float[]> ROWS = new HashMap<>();
+    private static final HashMap<String, Boolean> BUILDABLE = new HashMap<>();
 
     private GameData() {
     }
@@ -30,6 +31,7 @@ public final class GameData {
     /** Loads the table, returning how many rows were accepted. */
     public static synchronized int load(String path) {
         ROWS.clear();
+        BUILDABLE.clear();
         if (path == null || path.isEmpty()) return 0;
         final File f = new File(path);
         if (!f.isFile()) return 0;
@@ -41,10 +43,13 @@ public final class GameData {
                 final String[] parts = line.split("\t");
                 if (parts.length < 4) continue;
                 try {
-                    ROWS.put(parts[0].trim().toLowerCase(),
-                            new float[]{Float.parseFloat(parts[1]),
-                                    Float.parseFloat(parts[2]),
-                                    Float.parseFloat(parts[3])});
+                    final String type = parts[0].trim().toLowerCase();
+                    ROWS.put(type, new float[]{Float.parseFloat(parts[1]),
+                            Float.parseFloat(parts[2]),
+                            Float.parseFloat(parts[3])});
+                    if (parts.length > 4) {
+                        BUILDABLE.put(type, "1".equals(parts[4].trim()));
+                    }
                     ++rows;
                 } catch (NumberFormatException ignored) {
                     // A malformed row is skipped rather than dropping the table.
@@ -82,6 +87,17 @@ public final class GameData {
 
     public static boolean known(String type) {
         return row(type) != null;
+    }
+
+    /**
+     * True when a {@code Command_Construct<Type>} exists, i.e. the player can
+     * build this type. Kept here so the build UI and the stats table cannot
+     * disagree about what exists.
+     */
+    public static boolean constructible(String type) {
+        if (type == null) return false;
+        final Boolean flag = BUILDABLE.get(type.toLowerCase());
+        return flag != null && flag;
     }
 
     public static int size() {

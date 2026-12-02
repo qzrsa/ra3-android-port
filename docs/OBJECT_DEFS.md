@@ -140,3 +140,61 @@ AlliedConstructionYard         4000.0   5000   25.0
 SovietBarracks                 1250.0    500    0.0
 SovietPowerPlant               1000.0    800    0.0
 ```
+
+## 5. 护甲倍率表（ArmorTemplate）
+
+`ArmorTemplate` 154 条，载荷就是一张定长表，每条 8 字节：
+
+```
+u32 damage_type_id, float multiplier
+```
+
+`AlliedAntiInfantryInfantryArmor`（维和步兵）：
+
+```
+sniper=1.00 rocket=0.20 ap=0.20 small_arms=1.00 melee=1.00 cannon=1.50
+spectrum=1.00 high_explosive=1.00 fragment=0.10 electric=10.00 toxin=1.00
+torpedo=0.00
+```
+
+伤害类型编号是靠**两张已知表交叉验证**定下来的：维和步兵公开的受伤表是
+枪弹 100 / 机炮 150 / 狙击 100 / 肉搏 100 / 火箭 20 / 破片 10 / 穿甲 20 /
+光棱 100 / 电击 1000 / 高爆 100 / 毒素 100 / 鱼雷 无，开盾后是
+20 / 20 / 5 / 0 / 5 / 5 / 5 / 5 / 20 / **5000** / 100 / —。两条里只有
+`0x1D=1.5`、`0x21=0.10`、`0x23=10.0`、`0x1F=50.0`、`0x1C=0.0` 这些独特值能唯一
+对上，其余用排除法补齐：
+
+| id | 类型 | 依据 |
+| --- | --- | --- |
+| `0x15` | 枪弹 small_arms | 步兵 1.00、开盾 0.20 |
+| `0x1D` | 机炮 cannon | 步兵 1.50、开盾 0.20；坦克 0.25 |
+| `0x1E` | 光棱 spectrum | 坦克 0.75 |
+| `0x18` | 狙击 sniper | 坦克 0.00、开盾 0.05 |
+| `0x1C` | 肉搏 melee | 开盾 0.00、坦克 0.00 |
+| `0x16` | 火箭 rocket | 步兵 0.20、开盾 0.05 |
+| `0x14` | 穿甲 ap | 同上 |
+| `0x21` | 破片 fragment | 步兵 0.10 |
+| `0x1F` | 高爆 high_explosive | 开盾 **50.0**（5000%） |
+| `0x23` | 电击 electric | 步兵 **10.0**（1000%） |
+| `0x25` | 毒素 toxin | 步兵/开盾都 1.00 |
+| `0x0D` | 鱼雷 torpedo | 陆军 0.00 |
+| `0x17` `0x20` `0x22` | 未定 | 只有 1.00 或只在单张表出现 |
+
+**链不回去的地方。** 对象与护甲模板之间是**哈希引用**，载荷里没有
+`Armor` 字样：`GameObject` 载荷里搜不到任何护甲/武器名字符串，按清单记录的四个
+32 位字段（类型哈希、实例 id、bundle、data）逐条回搜也全部零命中。所以「这个
+单位用哪张护甲表」目前只能靠命名约定（`<类型>Armor`）推断，不是读出来的。
+
+## 6. 可建造清单
+
+`LogicCommand` 303 条里有一类名字是 `Command_Construct<类型>`，它直接给出了
+「游戏允许造什么」：
+
+```bash
+python tools/object_defs.py --builds     # 125 个可建造类型，带 hp / cost / time
+python tools/object_defs.py --armor '*'  # 154 张护甲表全导出
+```
+
+这 125 条同时也是给客户端用的：`--stats` 导出的 `gamedata.txt` 第 5 列就是
+可建造标记，`GameData.constructible()` 直接读它。**建造前置（谁造谁、科技要求）
+还没解**：那属于 `BuildList` / `ProductionUpdate` 模块里的引用，同样是哈希。
