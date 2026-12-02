@@ -1544,6 +1544,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private float[] unitHpMax;
     private byte[] unitTeam;           // 0 Allied, 1 Soviet, 2 Japan, -1 neutral
     private float[] unitCool;          // seconds until the next shot
+    private float[] unitStun;          // seconds of freeze left (skill effect)
+    private float[] unitShield;        // seconds of invulnerability left
     private boolean[] unitDead;
 
     // --- economy ---------------------------------------------------------------
@@ -1683,6 +1685,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHpMax = new float[n];
         unitTeam = new byte[n];
         unitCool = new float[n];
+        unitStun = new float[n];
+        unitShield = new float[n];
         unitDead = new boolean[n];
         unitTarget = new int[n];
         unitHarvState = new byte[n];
@@ -1791,6 +1795,70 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** World point under a screen pixel, or null when the ray misses the map. */
     public float[] groundAt(float screenX, float screenY) {
         return groundPoint(screenX, screenY);
+    }
+
+    /** Ticks the freeze and shield clocks down. */
+    private void decayPowerTimers(float dt) {
+        if (unitStun != null) {
+            for (int i = 0; i < unitStun.length; ++i) {
+                if (unitStun[i] > 0f) unitStun[i] = Math.max(0f, unitStun[i] - dt);
+            }
+        }
+        if (unitShield != null) {
+            for (int i = 0; i < unitShield.length; ++i) {
+                if (unitShield[i] > 0f) {
+                    unitShield[i] = Math.max(0f, unitShield[i] - dt);
+                }
+            }
+        }
+    }
+
+    /**
+     * Commander power: freezes every unit of another side inside
+     * {@code radius}. Frozen units neither walk nor fire; the shell wears off
+     * after {@code seconds}. Returns how many were caught.
+     */
+    public int freezeAt(float x, float z, float radius, float seconds,
+                        int byTeam) {
+        int hits = 0;
+        if (unitHp == null || unitStun == null) return 0;
+        final float r2 = radius * radius;
+        for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+            final float dx = instanceData[i * 5 + 1] - x;
+            final float dz = instanceData[i * 5 + 3] - z;
+            if (dx * dx + dz * dz > r2) continue;
+            unitStun[i] = Math.max(unitStun[i], seconds);
+            unitCool[i] = Math.max(unitCool[i], seconds * 0.5f);
+            ++hits;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "power freeze %.3f,%.3f r %.3f %.0fs -> %d units",
+                x, z, radius, seconds, hits));
+        return hits;
+    }
+
+    /**
+     * Commander power: a temporary shell over friendly units inside
+     * {@code radius}. Hits land but do nothing until it wears off.
+     */
+    public int shieldAt(float x, float z, float radius, float seconds, int team) {
+        int hits = 0;
+        if (unitHp == null || unitShield == null) return 0;
+        final float r2 = radius * radius;
+        for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            final float dx = instanceData[i * 5 + 1] - x;
+            final float dz = instanceData[i * 5 + 3] - z;
+            if (dx * dx + dz * dz > r2) continue;
+            unitShield[i] = Math.max(unitShield[i], seconds);
+            ++hits;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "power shield %.3f,%.3f r %.3f %.0fs -> %d units",
+                x, z, radius, seconds, hits));
+        return hits;
     }
 
     /**
@@ -1960,6 +2028,44 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
+     * Debug: drops {@code count} hostiles beside the first own structure, so
+     * the freeze and shield powers have live targets without waiting for an
+     * assault wave. Returns how many were queued.
+     */
+    public int debugSpawnFoes(int count, int ownTeam) {
+        if (unitHp == null || instanceCount == 0) return 0;
+        int anchor = -1;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitTeam[i] != ownTeam) continue;
+            if (structureType(unitTypeName(i))) { anchor = i; break; }
+        }
+        if (anchor < 0) {
+            for (int i = 0; i < instanceCount; ++i) {
+                if (!unitDead[i] && unitTeam[i] == ownTeam) { anchor = i; break; }
+            }
+        }
+        final int foeTeam = ownTeam == 0 ? 1 : 0;
+        final String type = firstWithMesh(new String[]{
+                "sovietantiinfantryinfantry", "alliedantiinfantryinfantry",
+                "japanantiinfantryinfantry", "sovietantivehicleinfantry"});
+        if (type == null) return 0;
+        // No own structure yet (a fresh tutorial map): land them where the
+        // camera is looking instead, so they are on screen either way.
+        final float ax = anchor >= 0 ? instanceData[anchor * 5 + 1] : camTargetX();
+        final float az = anchor >= 0 ? instanceData[anchor * 5 + 3] : camTargetZ();
+        for (int k = 0; k < count; ++k) {
+            final double a = k * (6.2832 / Math.max(1, count));
+            requestSpawnAt(type, foeTeam,
+                    ax + (float) Math.cos(a) * 0.05f,
+                    az + (float) Math.sin(a) * 0.05f);
+        }
+        Log.i("ra3port", "debug spawn " + count + " x " + type
+                + " team " + foeTeam + " at " + ax + "," + az
+                + (anchor >= 0 ? " near " + unitTypeName(anchor) : " (camera)"));
+        return count;
+    }
+
+    /**
      * Runs one combat tick: every armed unit picks the nearest hostile inside
      * its own AttackRange and fires when its cooldown is up.
      *
@@ -1975,11 +2081,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (combatClock < COMBAT_STEP) return;
         final float step = combatClock;
         combatClock = 0f;
+        decayPowerTimers(step);
 
         final int n = instanceCount;
         for (int i = 0; i < n; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f) continue;
             if (unitCool[i] > 0f) unitCool[i] -= step;
+            // Frozen: no weapon cycle at all. The cooldown keeps running, so a
+            // unit thawed mid-cycle resumes rather than restarting.
+            if (unitStun != null && i < unitStun.length && unitStun[i] > 0f) continue;
             final String atkType = unitTypeName(i);
             final WeaponData.Weapon w = WeaponData.weapon(atkType);
             if (w == null || w.damage <= 0f || w.range <= 0f) continue;
@@ -2074,6 +2184,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private void applyDamage(int idx, float dmg, int byTeam) {
         if (unitHp == null || idx < 0 || idx >= unitHp.length || dmg <= 0f) return;
         if (unitDead[idx] || unitHp[idx] <= 0f) return;
+        if (unitShield != null && idx < unitShield.length && unitShield[idx] > 0f) {
+            // Iron Curtain / chrono barrier: the shell eats the hit whole.
+            return;
+        }
         unitHp[idx] -= dmg;
         if (unitHp[idx] > 0f) return;
         unitHp[idx] = 0f;
@@ -2316,6 +2430,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHpMax = java.util.Arrays.copyOf(unitHpMax == null ? new float[0] : unitHpMax, old + 1);
         unitTeam = java.util.Arrays.copyOf(unitTeam == null ? new byte[0] : unitTeam, old + 1);
         unitCool = java.util.Arrays.copyOf(unitCool == null ? new float[0] : unitCool, old + 1);
+        unitStun = java.util.Arrays.copyOf(unitStun == null ? new float[0] : unitStun, old + 1);
+        unitShield = java.util.Arrays.copyOf(
+                unitShield == null ? new float[0] : unitShield, old + 1);
         unitDead = java.util.Arrays.copyOf(unitDead == null ? new boolean[0] : unitDead, old + 1);
         unitTarget = java.util.Arrays.copyOf(unitTarget == null ? new int[0] : unitTarget, old + 1);
         resetCombatSlot(old);
@@ -2397,6 +2514,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (unitsPatrol) unitClock += dt;
         for (int i = 0; i < instanceCount; ++i) {
             if (!unitMove[i]) continue;
+            if (unitStun != null && i < unitStun.length && unitStun[i] > 0f) continue;
             // Miners run the harvest loop instead of wandering; their income
             // is what makes the build bar's balance move.
             if (unitHarvState != null && i < unitHarvState.length

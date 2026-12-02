@@ -2872,3 +2872,105 @@ V59 那三枚键只会回一句说明。这一轮把它们接到选中对象上�
 - 维修只修选中的那一个，不做范围修理
 
 **下一步**：各阵营 `PowerButtonTemplate` 的专属技能（54 枚图标已定位）。
+
+## V61 三阵营专属指挥官技能（22:15）
+
+V60 之后左栏那三条还是通用项（空降/轰炸/维修），各阵营一个样。这一轮把
+`PowerButtonTemplate` 那一层接上：**每个阵营四条、图标全用零售素材、效果分五类**。
+
+### 54 枚技能图标的位置
+
+`Icons.big` 的清单里 `Button_PlayerPower_*` 共 **54** 条，全是 82×82，按九宫格
+（1/85/169）打包在 **atlas 43–48** 六个图集里，正好夹在日本建筑块和苏军建筑块之间：
+
+| 图集 | 内容 |
+|---|---|
+| 43 | BalloonAttack1-3, ChronoRift1-3, ChronoSwap, Chronosphere, CrushPuppies |
+| 44 | CryoSatellite1-3, DesolatorBomb1-3, EmperorRage1-3 |
+| 45 | EnhancedKamikaze, FinalSquadron1-3, FreeTrade, HighTechnology, IronCurtain, IrradiateTarget, MagneticSatellite1 |
+| 46 | MagneticSatellite2-3, MagneticSingularity, MassProduction, Nanoswarm, NavalPower, OrbitalRefuse1-3 |
+| 47 | Paradrop1-3, ParticleCannon, PointDefenseDrones, PrecisionStrike, ProductionKickback, RoboticAssembly, SatelliteSweep |
+| 48 | Telekenetic, TerrorDroneEggs, TimeBomb1-3, VacuumBomb |
+
+用 `build_icons.walk_groups` 已有的 82px 九宫格规则就能解析，**不需要新的锚点**。
+`tools/power_icons.py` 把流程固化：解析 → 导出 51 枚带编号清单 → 拼
+`tools/icons_work/power/power_sheet.png` 肉眼核对 → 只把选中的 12 枚写进
+`assets/power_tiles.png` + `.json`（键是角色名，不是按钮名）。
+
+**三个例外**：`AdvMissilePacks` / `AirPower` / `Ambush` 这三条虽然也是 82×82，
+但记录坐标是 `y=109`（106px 网格的行距），不落在 82px 的九宫格里，被分组器判成
+杂项丢掉了。它们都不是要用的技能，先搁置；将来要用得单独按像素扫那一块。
+
+### 每阵营四条
+
+| | 盟军 | 苏军 | 日军 |
+|---|---|---|---|
+| 1 | 空降 $500/60s（投放） | 轨道空降 $550/70s（投放） | 气球炸弹 $450/55s（260 伤害） |
+| 2 | 精确打击 $700/75s（350 伤害） | 铁幕 $700/85s（18s 护盾） | 最终中队 $800/90s（520 伤害） |
+| 3 | 冷冻卫星 $600/80s（14s 冻结） | 磁力卫星 $650/80s（12s 冻结） | 天皇之怒 $700/85s（15s 护盾） |
+| 4 | 时空屏障 $800/90s（15s 护盾） | 真空弹 $900/100s（600 伤害） | 纳米虫群 $500/60s（500 修复） |
+
+费用和冷却按零售的量级带（$400–1000 / 45–100s）取，精确值在
+`SuperweaponTemplate` 的载荷里，还没解出来。半径用世界单位（0.10 ≈ 一座建筑宽）。
+
+### 五种效果，两条新状态
+
+`KIND_DROP / STRIKE / FREEZE / SHIELD / HEAL`，前四种里除了 DROP 已有、STRIKE 已有、
+HEAL 已有（`healAt`，V56 验过），这轮新增的是 **FREEZE** 和 **SHIELD**：
+
+- 渲染器加 `unitStun[]` / `unitShield[]` 两条秒表，由 `decayPowerTimers(dt)` 在战斗
+  步进里统一递减
+- **冻结**：`stepCombat` 里跳过开枪、`updateUnits` 里跳过行走。冷却**继续走**——解冻后
+  从半途恢复，而不是重新装填
+- **护盾**：`applyDamage` 一进门就吞掉整发伤害。放在最前面是刻意的：溅射、暴击、
+  技能打击走的是同一个入口，一处拦截全都挡住
+
+### 验证：像素差比肉眼看更硬
+
+`--ei foes 3` 会把三个敌兵放在镜头中心（这张教程图没有敌人），`--ei credits 5000`
+把余额拉满，两者都只用于测试。
+
+**冻结**：冷冻卫星命中 3 个 → 三个单位区域在 **19 秒内像素差 0.00%**；14 秒后解冻，
+再取 5 秒间隔 → 差 **9.36% / 2.06% / 13.79%**（三个单位分别恢复巡逻）。静止与恢复
+都是实测，不是"看起来没动"。
+
+**护盾**（三段时间线，同一处地面）：
+
+| 时刻 | 动作 | 日志 | 结果 |
+|---|---|---|---|
+| T+0 | 冷冻卫星 | `freeze -> 2 units` | 定住，方便打同一个点 |
+| T+4 | 铁幕 | `shield -> 2 units` | 盾罩住这两个 |
+| T+8 | 盟军精确打击 350 | `strike -> 1 hits` | **命中但不死** |
+| T+44 | 日军气球炸弹 260 | `strike -> 2 hits` | **两个都 destroyed** |
+
+同一发 350 伤害，未套盾时（T+0 之前的控制组）1 命中即 `destroyed`；套盾时 1 命中
+不死；盾过期后 260 伤害反而两个全灭。护盾只挡伤害、不影响计时，闭环成立。
+
+**投放**：苏军轨道空降落下 3 个 `sovietantivehicleinfantry`。注意这里走的是
+`paraCandidates` 的逐级回退——教程模型包没有 `sovietantiinfantryinfantry`，落到
+`antivehicleinfantry`，日志里能看到 `spawn ... model=2 ... (instances 9..11)`。
+
+**修复**：纳米虫群在空地上回 `power repair -> 0 units`，确认分派链路通；`healAt`
+本身 V56 已验过。
+
+### 两个坑
+
+1. **同阵营打击打 0**：技能都按"当前页签阵营"结算，先切到苏军页签施放铁幕，那么
+   这时再打真空弹（也是苏军）就 `0 hits`——敌人和自己是同一队。测护盾必须跨阵营，
+   否则会误判成"护盾把伤害吃了"。
+2. **冷却会挡链路**：铁幕 85s 冷却，第二次施放直接被 toast 拦掉，日志里连
+   `power shield` 都不会出现，容易看成"护盾没生效"。换页签会重置 `readyAt`
+   （冷却属于技能不属于槽位），测试时用这个换页签最省事。
+
+### 顺带
+
+- 冷却遮罩原来 0xB3 黑 + 图标 0.35 透明度，压得只剩一个数字；改成 0x99 + 0.55，
+  现在数字底下还能看出是降落伞
+- `AbilityBar` 从"三条固定项"改成按 side 查表（`ALLIED/SOVIET/JAPAN` 三个 `Power[]`），
+  `power(i)` / `count()` 对外暴露，Activity 只按 `kind` 分派，加技能不用动布局
+- 四条竖排 40dp + 3×4dp = 172dp，`bottomMargin 46dp`，360dp 高的横屏下不撞等级条
+
+**验证图**：`docs/v61_bars.png`（三阵营技能栏并排）、`docs/v61_hud.png`（盟军整屏）
+
+**下一步**：小地图点选/框选、`SuperweaponTemplate` 的真实费用与冷却、以及把
+`AdvMissilePacks/AirPower/Ambush` 那三枚异常记录解出来。

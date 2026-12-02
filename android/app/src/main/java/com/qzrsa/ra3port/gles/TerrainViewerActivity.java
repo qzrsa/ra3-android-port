@@ -138,6 +138,11 @@ public class TerrainViewerActivity extends Activity {
      */
     private void castAbility(int index, float sx, float sy) {
         if (renderer == null || abilityBar == null) return;
+        final AbilityBar.Power p = abilityBar.power(index);
+        if (p == null) {
+            abilityBar.clearArmed();
+            return;
+        }
         final float[] ground = renderer.groundAt(sx, sy);
         if (ground == null) {
             abilityBar.clearArmed();
@@ -146,8 +151,10 @@ public class TerrainViewerActivity extends Activity {
             return;
         }
         final int side = sideIndex();
+        // A drop needs a mesh the loaded pack can actually draw. Resolve it
+        // before paying, so a missing mesh costs nothing.
         String paraUnit = null;
-        if (index == 0) {
+        if (p.kind == AbilityBar.KIND_DROP) {
             paraUnit = renderer.firstWithMesh(
                     AbilityBar.paraCandidates(buildBar.side()));
             if (paraUnit == null) {
@@ -160,12 +167,12 @@ public class TerrainViewerActivity extends Activity {
         // Payment after the target checks: a mis-tap or a missing mesh must
         // not cost the player anything.
         if (!abilityBar.fire(index)) {
-            pickedInfo = "资金不足，无法施放" + AbilityBar.NAMES[index];
+            pickedInfo = "资金不足，无法施放" + p.name;
             applyInfo();
             return;
         }
-        switch (index) {
-            case 0: {
+        switch (p.kind) {
+            case AbilityBar.KIND_DROP: {
                 // Three riflemen on the marker, spread so they do not spawn
                 // inside each other.
                 for (int k = 0; k < 3; ++k) {
@@ -174,18 +181,31 @@ public class TerrainViewerActivity extends Activity {
                             ground[0] + (float) Math.cos(a) * 0.02f,
                             ground[1] + (float) Math.sin(a) * 0.02f);
                 }
-                pickedInfo = "空降部队抵达";
+                pickedInfo = p.name + "：部队抵达";
                 break;
             }
-            case 1: {
+            case AbilityBar.KIND_STRIKE: {
                 final int hits = renderer.strikeAt(ground[0], ground[1],
-                        0.12f, 300f, side);
-                pickedInfo = "定点轰炸命中 " + hits + " 个目标";
+                        p.radius, p.amount, side);
+                pickedInfo = p.name + " 命中 " + hits + " 个目标";
+                break;
+            }
+            case AbilityBar.KIND_FREEZE: {
+                final int n = renderer.freezeAt(ground[0], ground[1],
+                        p.radius, p.seconds, side);
+                pickedInfo = p.name + " 冻结 " + n + " 个目标";
+                break;
+            }
+            case AbilityBar.KIND_SHIELD: {
+                final int n = renderer.shieldAt(ground[0], ground[1],
+                        p.radius, p.seconds, side);
+                pickedInfo = p.name + " 护住 " + n + " 个单位";
                 break;
             }
             default: {
-                final int n = renderer.healAt(ground[0], ground[1], 0.15f, 400f, side);
-                pickedInfo = "战地维修 " + n + " 个单位";
+                final int n = renderer.healAt(ground[0], ground[1],
+                        p.radius, p.amount, side);
+                pickedInfo = p.name + " 修复 " + n + " 个单位";
                 break;
             }
         }
@@ -366,6 +386,24 @@ public class TerrainViewerActivity extends Activity {
                         return;
                     }
                     android.util.Log.i("ra3port", "debug damage " + hit);
+                }
+            }, 3000);
+        }
+        // Debug: `--ei credits 5000` refills the pool after the save restore,
+        // so a test run can cast several powers without waiting on harvesters.
+        final int bonus = getIntent().getIntExtra("credits", 0);
+        if (bonus > 0) com.qzrsa.ra3port.Economy.set(bonus);
+        // Debug: `--ei foes 3` drops three hostiles beside the first own
+        // structure. Used to check the freeze and shield powers, which need
+        // live targets; the tutorial map ships none.
+        final int foes = getIntent().getIntExtra("foes", 0);
+        if (foes > 0) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (renderer.debugSpawnFoes(foes, sideIndex()) == 0) {
+                        hud.postDelayed(this, 1500);
+                    }
                 }
             }, 3000);
         }
@@ -582,7 +620,8 @@ public class TerrainViewerActivity extends Activity {
         // gauge. Armed abilities wait for the next tap on the map.
         abilityBar = new AbilityBar(this);
         abilityBar.setListener(index -> {
-            pickedInfo = "选择目标：" + AbilityBar.NAMES[index];
+            final AbilityBar.Power p = abilityBar.power(index);
+            pickedInfo = "选择目标：" + (p == null ? "技能" : p.name);
             applyInfo();
         });
         abilityBar.setSide(buildBar.side());

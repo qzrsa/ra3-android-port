@@ -1,7 +1,6 @@
 package com.qzrsa.ra3port.gles;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,12 +17,13 @@ import com.qzrsa.ra3port.Economy;
 import java.util.Locale;
 
 /**
- * The commander-power strip: three square buttons stacked on the left edge,
- * each carrying a retail tile, its credit cost and a cooldown mask.
+ * The commander-power strip on the left edge: four square buttons per side,
+ * each carrying its retail tile, its credit cost and a cooldown mask.
  *
- * <p>The abilities themselves live in {@code TerrainViewerActivity} - this view
- * only owns the presentation and the cooldown/money bookkeeping, so the effects
- * can be swapped without touching the layout.
+ * <p>The four powers are not the same across sides - that is the point of the
+ * retail design, and it is why the table below is keyed by side rather than
+ * being one shared list. Effects live in {@code TerrainViewerActivity}; this
+ * view owns presentation, the cost gate and the cooldown bookkeeping only.
  */
 final class AbilityBar extends LinearLayout {
 
@@ -32,40 +32,117 @@ final class AbilityBar extends LinearLayout {
         void onArm(int index);
     }
 
-    static final String[] NAMES = {"空降", "轰炸", "维修"};
-    static final int[] COST = {500, 800, 300};
-    static final long[] COOLDOWN_MS = {60_000L, 90_000L, 45_000L};
-    /** Tile keys in {@code hud_tiles.png}; slot 0 uses the side's infantry cameo. */
-    private static final String[] TILES = {null, "bombard", "wrench"};
+    static final int KIND_DROP = 0;      // deliver troops to a point
+    static final int KIND_STRIKE = 1;    // damage hostiles in a radius
+    static final int KIND_FREEZE = 2;    // stall hostiles in a radius
+    static final int KIND_SHIELD = 3;    // temporary invulnerability, own side
+    static final int KIND_HEAL = 4;      // repair own units/structures
+
+    /** One commander power, as the retail data would describe it. */
+    static final class Power {
+        final String tile;      // key into power_tiles.json
+        final String name;      // sidebar label
+        final int cost;
+        final long cd;
+        final int kind;
+        final float radius;     // world units, same scale as weapon ranges
+        final float amount;     // damage for strikes, HP for repairs
+        final float seconds;    // freeze / shield duration
+
+        Power(String tile, String name, int cost, long cd, int kind,
+              float radius, float amount, float seconds) {
+            this.tile = tile;
+            this.name = name;
+            this.cost = cost;
+            this.cd = cd;
+            this.kind = kind;
+            this.radius = radius;
+            this.amount = amount;
+            this.seconds = seconds;
+        }
+    }
+
+    /*
+     * Costs and cooldowns follow the retail cadence bands ($400-1000, 45-100s)
+     * rather than the exact SuperweaponTemplate payloads, which are not
+     * decoded yet. Radii are in world units: 0.10 is about one structure wide.
+     */
+    private static final Power[] ALLIED = {
+            new Power("paradrop", "空降", 500, 60_000L, KIND_DROP, 0f, 0f, 0f),
+            new Power("precision", "精确打击", 700, 75_000L, KIND_STRIKE,
+                    0.10f, 350f, 0f),
+            new Power("cryo", "冷冻卫星", 600, 80_000L, KIND_FREEZE,
+                    0.18f, 0f, 14f),
+            new Power("chrono", "时空屏障", 800, 90_000L, KIND_SHIELD,
+                    0.16f, 0f, 15f),
+    };
+
+    private static final Power[] SOVIET = {
+            new Power("orbital", "轨道空降", 550, 70_000L, KIND_DROP, 0f, 0f, 0f),
+            new Power("ironcurtain", "铁幕", 700, 85_000L, KIND_SHIELD,
+                    0.16f, 0f, 18f),
+            new Power("magnetic", "磁力卫星", 650, 80_000L, KIND_FREEZE,
+                    0.20f, 0f, 12f),
+            new Power("vacuum", "真空弹", 900, 100_000L, KIND_STRIKE,
+                    0.13f, 600f, 0f),
+    };
+
+    private static final Power[] JAPAN = {
+            new Power("balloon", "气球炸弹", 450, 55_000L, KIND_STRIKE,
+                    0.11f, 260f, 0f),
+            new Power("final", "最终中队", 800, 90_000L, KIND_STRIKE,
+                    0.12f, 520f, 0f),
+            new Power("emperor", "天皇之怒", 700, 85_000L, KIND_SHIELD,
+                    0.16f, 0f, 15f),
+            new Power("nano", "纳米虫群", 500, 60_000L, KIND_HEAL,
+                    0.16f, 500f, 0f),
+    };
 
     private static final int SIZE_DP = 40;
 
-    private final ImageView[] icons = new ImageView[NAMES.length];
-    private final TextView[] costLabels = new TextView[NAMES.length];
-    private final TextView[] masks = new TextView[NAMES.length];
-    private final View[] frames = new View[NAMES.length];
-    private final long[] readyAt = new long[NAMES.length];
+    private final ImageView[] icons = new ImageView[4];
+    private final TextView[] costLabels = new TextView[4];
+    private final TextView[] masks = new TextView[4];
+    private final View[] frames = new View[4];
+    private final long[] readyAt = new long[4];
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Listener listener;
     private int armed = -1;
     private String side = "allied";
+    private Power[] table = ALLIED;
 
     AbilityBar(Context context) {
         super(context);
         setOrientation(VERTICAL);
         IconSheets.load(context);
-        for (int i = 0; i < NAMES.length; ++i) {
+        table = powersFor(side);
+        for (int i = 0; i < table.length; ++i) {
             addView(buildCell(i));
-            if (i + 1 < NAMES.length) {
+            if (i + 1 < table.length) {
                 final View gap = new View(context);
                 final LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(
                         dp(SIZE_DP), dp(4));
                 addView(gap, gp);
             }
         }
-        setSide("allied");
+        setSide(side);
         handler.postDelayed(ticker, 250);
+    }
+
+    static Power[] powersFor(String id) {
+        if ("soviet".equals(id)) return SOVIET;
+        if ("japan".equals(id)) return JAPAN;
+        return ALLIED;
+    }
+
+    int count() {
+        return table.length;
+    }
+
+    Power power(int index) {
+        if (index < 0 || index >= table.length) return null;
+        return table[index];
     }
 
     private View buildCell(final int index) {
@@ -75,19 +152,14 @@ final class AbilityBar extends LinearLayout {
 
         final ImageView icon = new ImageView(getContext());
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        // Slot 0 carries the side's rifleman cameo and is repainted by
-        // setSide(); the other two are fixed retail ability tiles.
-        final String tile = TILES[index];
-        if (tile != null) icon.setImageBitmap(IconSheets.hud(getContext(), tile));
         final FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(
-                dp(34), dp(34));
+                dp(38), dp(38));
         ip.gravity = Gravity.CENTER;
         cell.addView(icon, ip);
         icons[index] = icon;
 
         // Cost along the foot, on a dark strip like the build tiles.
         final TextView cost = new TextView(getContext());
-        cost.setText(String.format(Locale.US, "$%d", COST[index]));
         cost.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
         cost.setGravity(Gravity.CENTER);
         cost.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -105,7 +177,7 @@ final class AbilityBar extends LinearLayout {
         mask.setTextColor(0xFFFFE9AE);
         mask.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         mask.setTypeface(null, android.graphics.Typeface.BOLD);
-        mask.setBackgroundColor(0xB3000000);
+        mask.setBackgroundColor(0x99000000);
         mask.setVisibility(View.GONE);
         cell.addView(mask, new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -119,21 +191,37 @@ final class AbilityBar extends LinearLayout {
         frames[index] = frame;
 
         cell.setOnClickListener(v -> tap(index));
-        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                dp(SIZE_DP), dp(SIZE_DP));
-        cell.setLayoutParams(lp);
+        cell.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(SIZE_DP), dp(SIZE_DP)));
         return cell;
     }
 
-    /** Repaints slot 0's cameo for the open side. */
+    /** Repaints the whole strip for the open side. */
     void setSide(String id) {
         if (id == null) return;
+        final boolean changed = !id.equals(side);
         side = id;
-        icons[0].setImageBitmap(IconSheets.unit(getContext(), paraUnit(id)));
+        table = powersFor(id);
+        // Cooldowns belong to the power that was cast, not to the slot, so a
+        // side switch starts from ready rather than inheriting a timer.
+        if (changed) {
+            for (int i = 0; i < readyAt.length; ++i) readyAt[i] = 0L;
+            armed = -1;
+        }
+        for (int i = 0; i < table.length; ++i) {
+            icons[i].setImageBitmap(IconSheets.power(getContext(), table[i].tile));
+            costLabels[i].setText(String.format(Locale.US, "$%d", table[i].cost));
+        }
+        refreshFrames();
+        refreshMasks();
+    }
+
+    String side() {
+        return side;
     }
 
     /**
-     * Infantry the paradrop can deliver, own side first and then the others:
+     * Infantry a paradrop can deliver, own side first and then the others:
      * a campaign model pack often carries only one side's soldiers, and a drop
      * that lands nothing because the mesh is missing is worse than a drop of
      * the local garrison's type.
@@ -179,9 +267,9 @@ final class AbilityBar extends LinearLayout {
      * has been placed; returns false when the money went away in the meantime.
      */
     boolean fire(int index) {
-        if (index < 0 || index >= NAMES.length) return false;
-        if (!Economy.spend(COST[index])) return false;
-        readyAt[index] = System.currentTimeMillis() + COOLDOWN_MS[index];
+        if (index < 0 || index >= table.length) return false;
+        if (!Economy.spend(table[index].cost)) return false;
+        readyAt[index] = System.currentTimeMillis() + table[index].cd;
         armed = -1;
         refreshFrames();
         refreshMasks();
@@ -193,6 +281,8 @@ final class AbilityBar extends LinearLayout {
     }
 
     private void tap(int index) {
+        final Power p = power(index);
+        if (p == null) return;
         if (armed == index) {
             clearArmed();
             return;
@@ -202,8 +292,8 @@ final class AbilityBar extends LinearLayout {
             toast("冷却中 " + Math.max(1, left / 1000) + "s");
             return;
         }
-        if (Economy.get() < COST[index]) {
-            toast("资金不足 " + NAMES[index]);
+        if (Economy.get() < p.cost) {
+            toast("资金不足 " + p.name);
             return;
         }
         armed = index;
@@ -212,7 +302,7 @@ final class AbilityBar extends LinearLayout {
     }
 
     private void refreshFrames() {
-        for (int i = 0; i < NAMES.length; ++i) {
+        for (int i = 0; i < frames.length; ++i) {
             final boolean on = i == armed;
             frames[i].setVisibility(on ? View.VISIBLE : View.GONE);
             if (on) {
@@ -235,17 +325,17 @@ final class AbilityBar extends LinearLayout {
 
     private void refreshMasks() {
         final long now = System.currentTimeMillis();
-        for (int i = 0; i < NAMES.length; ++i) {
+        for (int i = 0; i < table.length; ++i) {
             final long left = readyAt[i] - now;
             if (left > 0) {
                 masks[i].setVisibility(View.VISIBLE);
                 masks[i].setText(String.format(Locale.US, "%d", (left + 999) / 1000));
-                icons[i].setAlpha(0.35f);
+                icons[i].setAlpha(0.55f);
             } else {
                 masks[i].setVisibility(View.GONE);
                 icons[i].setAlpha(1f);
             }
-            final boolean poor = Economy.get() < COST[i];
+            final boolean poor = Economy.get() < table[i].cost;
             costLabels[i].setTextColor(poor ? 0xFFB08878 : HudSkin.BRASS_LIT);
         }
     }

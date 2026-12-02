@@ -21,6 +21,9 @@ import java.util.Map;
  *       {@code tools/build_icons.py} out of the PackedImages atlases.</li>
  *   <li>{@code hud_tiles.png} - the command-row glyphs and commander-power
  *       tiles, cut by {@code tools/build_hud_skin.py}.</li>
+ *   <li>{@code power_tiles.png} - the twelve retail commander-power tiles the
+ *       ability bar ships, cut by {@code tools/power_icons.py} out of the 82px
+ *       nine-up atlases 43-48.</li>
  * </ul>
  *
  * <p>Both loaders used to live inside {@code BuildBar}; the ability bar needs
@@ -31,8 +34,10 @@ final class IconSheets {
 
     private static Bitmap unitSheet;
     private static Bitmap hudSheet;
+    private static Bitmap powerSheet;
     private static final Map<String, int[]> UNITS = new HashMap<>();
     private static final Map<String, int[]> HUD = new HashMap<>();
+    private static final Map<String, int[]> POWERS = new HashMap<>();
 
     private IconSheets() {
     }
@@ -70,6 +75,23 @@ final class IconSheets {
                 hudSheet = null;
             }
         }
+        if (powerSheet == null) {
+            try (InputStream in = context.getAssets().open("power_tiles.png")) {
+                powerSheet = BitmapFactory.decodeStream(in);
+                final JSONObject j = new JSONObject(
+                        readAll(context.getAssets().open("power_tiles.json")));
+                final Iterator<String> it = j.keys();
+                while (it.hasNext()) {
+                    final String k = it.next();
+                    POWERS.put(k, new int[]{j.getJSONArray(k).getInt(0),
+                            j.getJSONArray(k).getInt(1),
+                            j.getJSONArray(k).getInt(2),
+                            j.getJSONArray(k).getInt(3)});
+                }
+            } catch (Exception e) {
+                powerSheet = null;
+            }
+        }
     }
 
     /** One cameo tile for a type, or null when the sheet has no entry. */
@@ -89,6 +111,15 @@ final class IconSheets {
         final int[] r = HUD.get(name);
         if (r == null) return null;
         return Bitmap.createBitmap(hudSheet, r[0], r[1], r[2], r[3]);
+    }
+
+    /** One commander-power tile, keyed by role ("paradrop", "cryo", ...). */
+    static synchronized Bitmap power(Context context, String key) {
+        load(context);
+        if (powerSheet == null) return null;
+        final int[] r = POWERS.get(key);
+        if (r == null) return null;
+        return Bitmap.createBitmap(powerSheet, r[0], r[1], r[2], r[3]);
     }
 
     private static String readAll(InputStream in) throws Exception {
