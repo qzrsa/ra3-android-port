@@ -15,21 +15,29 @@ The value heap mixes numeric slots with tagged strings ("Name:...",
 "Type:...", "Desc:...") and nested tables, so a property is read by seeking to
 its offset and decoding according to `type_hash`.
 
-Two keys are pinned down by cross-checking known objects (see
-`docs/OBJECT_DEFS.md`):
+Three keys are pinned down by cross-checking known objects against the
+published skirmish stats (see `docs/OBJECT_DEFS.md`):
 
-    0xB520DA85  MaxHealth   2000 for every barracks/refinery/airfield,
-                            5000 for a construction yard, 0 for `_Collapse`
-                            and `_Debris` husks
-    0x5011B1A4  BuildCost   500 barracks, 2000 war factory, 5000 construction
-                            yard, 800 power plant, 1000 airfield, 3000 super
-                            weapon
+    0x39BC62CF  MaxHealth   float. Conscript 100, Peacekeeper 150, War Bear 150,
+                            attack dog 30, Guardian tank 480, destroyer 1200,
+                            construction yard 4000, airfield 2000
+    0x5011B1A4  BuildCost   int. Conscript 100, Peacekeeper 200, barracks 500,
+                            power plant 800, airfield 1000, war factory 2000,
+                            refinery 2000, construction yard 5000
+    0xCA4CE4C8  BuildTime   float, seconds. Conscript 4, Peacekeeper 5,
+                            power plant 10, airfield 15, construction yard 25
+                            (0 for the Soviet yard, which is deployed from the
+                            MCV rather than built)
+
+The root table has a fixed layout, so a field always sits at the same slot
+(0xFC for BuildTime, 0x63C for BuildCost) and appears exactly once per object.
 
 usage:
-  python tools/object_defs.py                            # HP / cost of all 505
-  python tools/object_defs.py --prop 0xb520da85          # any one property
+  python tools/object_defs.py                            # HP / cost / time of all 505
+  python tools/object_defs.py --prop 0x39bc62cf          # any one property
   python tools/object_defs.py --dump SovietScoutInfantry # explore a payload
   python tools/object_defs.py --csv objects.csv
+  python tools/object_defs.py --stats gamedata.txt       # ship to the app
 """
 
 from __future__ import annotations
@@ -43,7 +51,11 @@ from build_decor_pack import read_records
 
 T_INT = 0x763177A4
 T_FLOAT = 0x645864F3
-PROP = {"hp": 0xB520DA85, "cost": 0x5011B1A4}
+PROP = {
+    "hp": (0x39BC62CF, T_FLOAT),
+    "cost": (0x5011B1A4, T_INT),
+    "time": (0xCA4CE4C8, T_FLOAT),
+}
 
 # Every GameObject's root property table is 127 slots of 12 bytes, verified on
 # all 505 records: slot 1 always points at 0x5F4, the byte just past the table.
@@ -103,10 +115,17 @@ def scan(payload: bytes):
         yield key, typ, off
 
 
-def scalar(payload: bytes, key: int):
-    """First value stored under `key`, decoded by its type tag."""
+def scalar(payload: bytes, key: int, want: int | None = None):
+    """First value stored under `key`, decoded by its type tag.
+
+    `want` restricts the match to one type tag: the same hash can appear with a
+    different type in another module, and a property is only meaningful at the
+    type the object actually uses.
+    """
     for k, typ, off in scan(payload):
         if k != key:
+            continue
+        if want is not None and typ != want:
             continue
         if typ == T_INT:
             return struct.unpack_from("<i", payload, off)[0]
@@ -114,6 +133,15 @@ def scalar(payload: bytes, key: int):
             return round(struct.unpack_from("<f", payload, off)[0], 3)
         return None
     return None
+
+
+def stats(payload: bytes):
+    """(hp, cost, time) for one object, any field left unset comes back None."""
+    out = []
+    for field in ("hp", "cost", "time"):
+        key, typ = PROP[field]
+        out.append(scalar(payload, key, typ))
+    return tuple(out)
 
 
 def dump(name: str, payload: bytes):
@@ -154,7 +182,8 @@ def main():
     ap.add_argument("--bin", default=os.path.join(base, "..", "static.bin.raw"))
     ap.add_argument("--prop", help="hex key hash to tabulate")
     ap.add_argument("--dump", help="print every property of one GameObject")
-    ap.add_argument("--csv", help="write type,hp,cost to this file")
+    ap.add_argument("--csv", help="write type,hp,cost,time to this file")
+    ap.add_argument("--stats", help="write the tab-separated table the app reads")
     args = ap.parse_args()
 
     objs = load(args.manifest, args.bin)
@@ -175,21 +204,26 @@ def main():
                 print("%-38s %s" % (name, v))
         return
 
-    rows = []
-    for name in sorted(objs):
-        hp = scalar(objs[name], PROP["hp"])
-        cost = scalar(objs[name], PROP["cost"])
-        rows.append((name, hp, cost))
-    print("%-40s %6s %6s" % ("object", "hp", "cost"))
-    for name, hp, cost in rows:
-        print("%-40s %6s %6s" % (name, "-" if hp is None else hp,
-                                 "-" if cost is None else cost))
+    rows = [(name,) + stats(objs[name]) for name in sorted(objs)]
+    print("%-40s %6s %6s %6s" % ("object", "hp", "cost", "time"))
+    for name, hp, cost, time in rows:
+        print("%-40s %6s %6s %6s" % (name, *["-" if v is None else v
+                                              for v in (hp, cost, time)]))
     if args.csv:
         with open(args.csv, "w", encoding="utf-8") as fh:
-            fh.write("type,hp,cost\n")
-            for name, hp, cost in rows:
-                fh.write("%s,%s,%s\n" % (name, hp or 0, cost or 0))
+            fh.write("type,hp,cost,time\n")
+            for name, hp, cost, time in rows:
+                fh.write("%s,%s,%s,%s\n" % (name, hp or 0, cost or 0, time or 0))
         print("wrote %s" % args.csv, file=sys.stderr)
+    if args.stats:
+        # The app looks types up by the lowercased name the model pack carries,
+        # so lowercasing here keeps that lookup to one hash map probe.
+        with open(args.stats, "w", encoding="utf-8") as fh:
+            fh.write("# type\thp\tcost\ttime  (seconds; the Soviet yard's 0 is real)\n")
+            for name, hp, cost, time in rows:
+                fh.write("%s\t%g\t%g\t%g\n" % (name.lower(), hp or 0, cost or 0,
+                                               time or 0))
+        print("wrote %s" % args.stats, file=sys.stderr)
 
 
 if __name__ == "__main__":

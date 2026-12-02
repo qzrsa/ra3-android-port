@@ -27,6 +27,8 @@ public class TerrainViewerActivity extends Activity {
     public static final String EXTRA_MAPNAME = "mapname";
     public static final String EXTRA_TERRAINBIG = "terrainbig";
     public static final String EXTRA_MODELPACK = "modelpack";
+    /** Object stats table written by tools/object_defs.py --stats. */
+    public static final String EXTRA_GAMEDATA = "gamedata";
     /** Optional object type name; the camera drops onto the first placement of it. */
     public static final String EXTRA_FOCUS = "focus";
     /**
@@ -77,6 +79,15 @@ public class TerrainViewerActivity extends Activity {
             modelPack = getExternalFilesDir(null) + "/tutorial.pak";
         }
         final String finalModelPack = modelPack;
+        // Health / cost / build time from the compiled GameObject payloads.
+        // Missing is not fatal: the scene still renders, the selection line just
+        // stops showing numbers.
+        String gameData = getIntent().getStringExtra(EXTRA_GAMEDATA);
+        if (gameData == null || gameData.isEmpty()) {
+            gameData = getExternalFilesDir(null) + "/gamedata.txt";
+        }
+        final int statCount = com.qzrsa.ra3port.GameData.load(gameData);
+        Log.i(TAG, "gamedata rows: " + statCount + " (" + gameData + ")");
         final String focusType = getIntent().getStringExtra(EXTRA_FOCUS);
         final float focusDistance = getIntent().getFloatExtra("dist", 0f);
         final float focusPitch = getIntent().getFloatExtra("pitch", -1f);
@@ -412,7 +423,9 @@ public class TerrainViewerActivity extends Activity {
 
     private void applyInfo() {
         final String picked = pickedInfo;
-        info.setText(baseInfo + (picked.isEmpty() ? "" : "\n选中: " + picked)
+        // The unit paths already open with 选中/框选, so prefixing "选中: " made
+        // the line read "选中: 选中 #1155 ...".
+        info.setText(baseInfo + (picked.isEmpty() ? "" : "\n" + picked)
                 + "\n" + renderer.getStatus());
     }
 

@@ -5,6 +5,8 @@ import android.opengl.Matrix;
 import android.util.Log;
 import android.opengl.GLSurfaceView;
 
+import com.qzrsa.ra3port.GameData;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -78,6 +80,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final int FLOATS_PER_VERTEX = 12;    // pos3 + color4 + uv2 + normal3
     private static final int STRIDE = FLOATS_PER_VERTEX * 4;
     private static final int BOX_VERTS = 8;
+
+    /** Cap on how many health bars a box selection may draw. */
+    private static final int MAX_HP_BARS = 48;
     private static final int BOX_INDICES = 36;
     private static final float WORLD_SCALE = 10.0f;
     /**
@@ -220,6 +225,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private ShortBuffer boxIndices;
     private FloatBuffer waterQuad;
     private FloatBuffer selection;
+
+    // Health bars over the selected units. Rebuilt only when the selection or
+    // the camera yaw changes, since the quads are billboarded by hand.
+    private FloatBuffer hpBars;
     private int boxIndexCount;
     private int[] rowCount;
     private int viewportWidth = 1;
@@ -1151,6 +1160,73 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         selection.put(quad).position(0);
     }
 
+    /**
+     * Draws a billboarded health bar over every selected unit.
+     *
+     * <p>Two quads per unit: a dark trough and a green fill the width of the
+     * unit's current share of MaxHealth. Nothing damages units yet, so every
+     * bar reads full - what it shows is that the decoded health table reached
+     * the renderer, and which units are under command.
+     *
+     * <p>Built per frame like {@link #drawUnitMarkers()}: a patrolling unit
+     * moves, and the bar is only ~0.02 world units wide, so it has to follow
+     * {@code modelScale} and the live instance position rather than be baked
+     * once per selection. The horizontal axis is the camera's right vector.
+     */
+    private void drawHpBars() {
+        if (selectedCount == 0 || unitMove == null || modelScale <= 0f) return;
+        final int count = Math.min(selectedCount, MAX_HP_BARS);
+        final int maxVerts = count * 12;
+        if (hpBars == null || hpBars.capacity() < maxVerts * FLOATS_PER_VERTEX) {
+            hpBars = ByteBuffer.allocateDirect(maxVerts * FLOATS_PER_VERTEX * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+        hpBars.clear();
+        final float rx = -(float) Math.cos(yaw);
+        final float rz = (float) Math.sin(yaw);
+        int written = 0;
+        for (int j = 0; j < count; ++j) {
+            final int i = selectedList[j];
+            final int o = i * 5;
+            final String name = unitTypeName(i);
+            if (GameData.hp(name) <= 0f) continue;
+            final float cx = instanceData[o + 1];
+            final float cz = instanceData[o + 3];
+            final float half = modelPass.radiusOf((int) instanceData[o]) * modelScale;
+            final float cy = instanceData[o + 2] + half * 2.5f;
+            final float hw = Math.max(half * 1.15f, 8f * modelScale);
+            final float hh = Math.max(half * 0.22f, 2.4f * modelScale);
+            // The trough is larger than the fill so the bar keeps a visible
+            // frame even at full health, where the fill covers it.
+            putBarQuad(cx, cy, cz, rx, rz, hw * 1.08f, hh * 1.7f, 0f, 0f, 0f, 0.6f);
+            putBarQuad(cx, cy, cz, rx, rz, hw, hh, 0.30f, 0.90f, 0.35f, 1f);
+            written += 12;
+        }
+        if (written == 0) return;
+        hpBars.position(0);
+        GLES20.glUniform1f(texturedHandle, 0f);
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glDepthMask(false);
+        bindVertexLayout(hpBars, 0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, written);
+        GLES20.glDepthMask(true);
+        GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    /** One billboarded quad, centred on (cx, cy, cz), spanning {@code rx}/{@code rz}. */
+    private void putBarQuad(float cx, float cy, float cz, float rx, float rz,
+                            float hw, float hh, float r, float g, float b, float a) {
+        final float[] side = {-hw, hw, hw, -hw, hw, -hw};
+        final float[] up = {-hh, -hh, hh, -hh, hh, hh};
+        for (int v = 0; v < 6; ++v) {
+            hpBars.put(cx + rx * side[v]).put(cy + up[v]).put(cz + rz * side[v]);
+            hpBars.put(r).put(g).put(b).put(a);
+            hpBars.put(0f).put(0f);
+            hpBars.put(0f).put(1f).put(0f);
+        }
+    }
+
     /** Append one vertex: position, white tint, atlas UV and height-field normal. */
     private void emit(FloatBuffer out, short[] h, int w, int ht,
                              int min, float span, int gx, int gy, float u, float v) {
@@ -1496,13 +1572,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public String getUnitSelectionInfo() {
         if (selectedCount == 0) return "";
         if (selectedCount == 1) {
-            return String.format(Locale.US, "选中 #%d %s", selectedList[0],
-                    unitTypeName(selectedList[0]));
+            final String type = unitTypeName(selectedList[0]);
+            return String.format(Locale.US, "选中 #%d %s%s", selectedList[0], type,
+                    unitStats(type));
         }
         final java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
+        float totalHp = 0f;
         for (int j = 0; j < selectedCount; ++j) {
             final String name = unitTypeName(selectedList[j]);
             counts.put(name, counts.containsKey(name) ? counts.get(name) + 1 : 1);
+            totalHp += GameData.hp(name);
         }
         final StringBuilder sb = new StringBuilder();
         sb.append("框选 ").append(selectedCount).append(" 个：");
@@ -1513,6 +1592,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             sb.append(e.getKey()).append('×').append(e.getValue());
         }
         if (counts.size() > 3) sb.append("…");
+        if (totalHp > 0f) {
+            sb.append(String.format(Locale.US, "（总 HP %.0f）", totalHp));
+        }
+        return sb.toString();
+    }
+
+    /** Health / cost / build time, appended to a type name when it is known. */
+    private String unitStats(String type) {
+        if (!GameData.known(type)) return "";
+        final float hp = GameData.hp(type);
+        final float cost = GameData.cost(type);
+        final float time = GameData.buildTime(type);
+        final StringBuilder sb = new StringBuilder();
+        if (hp > 0f) sb.append(String.format(Locale.US, " · HP %.0f", hp));
+        if (cost > 0f) sb.append(String.format(Locale.US, " · $%.0f", cost));
+        if (time > 0f) sb.append(String.format(Locale.US, " · %.0fs", time));
         return sb.toString();
     }
 
@@ -1619,7 +1714,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (unit >= 0) {
             setSingleSelection(unit);
             Log.i("ra3port", "order: selected instance " + unit + " (" + unitTypeName(unit) + ")");
-            return String.format(Locale.US, "选中 #%d %s", unit, unitTypeName(unit));
+            final String type = unitTypeName(unit);
+            return String.format(Locale.US, "选中 #%d %s%s", unit, type,
+                    unitStats(type));
         }
         if (selectedCount == 0) return null;
         final float[] ground = groundPoint(screenX, screenY);
@@ -1809,6 +1906,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
             GLES20.glUniform1f(texturedHandle, 0f);
             drawUnitMarkers();
+            drawHpBars();
         }
         if (frameCount >= 120) {
             Log.i("ra3port", String.format(Locale.US,
@@ -1838,6 +1936,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             bindVertexLayout(selection, 0);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, BOX_VERTS);
         }
+
     }
 
     private void bindVertexLayout(FloatBuffer buffer, int offsetFloats) {
