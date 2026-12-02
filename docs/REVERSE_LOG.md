@@ -2361,3 +2361,22 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
   `order: group 1` 出路径、长按小幅拖动 `box select begin` 均正常；钳制后
   同样猛滑地图不再出界（docs/v46_pan_clamp.png）。双指旋转需两指输入，
   adb 无法模拟，留待真机手测。
+
+## V47：矿点采干下沉
+
+- V45 遗留的表现缺口：矿点储量（`oreReserve`，$10000）采干后 AI 会跳过，
+  但矿晶网格还杵在原地——矿车来回空跑（logcat 里成排的 `banked $0`），
+  玩家看不出矿没了。
+- 实现：`buildObjects` 处理 orenode 记录时记下 `pendingOreNode`，其静态实例
+  入队时把「节点→实例」映射存进 `oreNodeInstance`；`HARV_MINING` 里储量
+  减到 ≤0 时调 `sinkOreNode(node)`，`oreSunk` 保证只沉一次，实例 Y -= 0.5
+  沉到地形之下（静态实例的 Y 只有 buildObjects 和这里写，一次下沉即生效）。
+  网格缺失的矿点（占位盒路径）不影响——映射保持 -1 直接跳过。
+- 实机验证（tutorial_aicommander_smith 图，双矿车 $100/s）：$10000 储量
+  ~110 秒采干，logcat `ore node 0 depleted, mesh sunk` 准点出现，余额
+  $10000→$20000 封顶后矿车不再空跑（下沉后的循环里矿点被 nearestOre
+  排除）。截图 docs/v47_ore_before/after.png（验证期间模拟器被实体触控，
+  相机非默认视角，A/B 以日志为准）。
+- 调试插曲：adb `install -r` 在 `MSYS_NO_PATHCONV=1` 下用 `/d/...` 本地路径
+  会静默 stat 失败（管道 tail 吃掉了报错还返回 0），设备上一直跑着旧 APK——
+  本地路径必须写 Windows 格式 `D:\...`。以后装机统一 `D:\` 路径。

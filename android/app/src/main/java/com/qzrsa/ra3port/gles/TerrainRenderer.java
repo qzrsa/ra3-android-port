@@ -759,6 +759,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float[] size = new float[3];
         final float[] rgb = new float[3];
         final float[] instData = new float[list.length * 5];
+        // oreInst[node] = static instance index carrying that node's mesh;
+        // trimmed to the real node count after the loop.
+        final int[] oreInst = new int[list.length];
+        java.util.Arrays.fill(oreInst, -1);
+        int pendingOreNode = -1;
         int instCount = 0;
         int kept = 0;
         for (String record : list) {
@@ -784,10 +789,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final String lt = type.toLowerCase(Locale.US);
             if (lt.contains("orenode")) {
                 oreNodes.add(new float[]{px, pz});
-            } else if (lt.contains("refinery") && !lt.contains("collapse")
+                pendingOreNode = oreNodes.size() - 1;
+            } else {
+                pendingOreNode = -1;
+                if (lt.contains("refinery") && !lt.contains("collapse")
                     && !lt.contains("platform") && !lt.contains("hint")
                     && !lt.contains("egg")) {
-                refineries.add(new float[]{px, pz});
+                    refineries.add(new float[]{px, pz});
+                }
             }
             final float base = mapY(h[gy * w + gx] & 0xffff) - 0.002f;
 
@@ -807,6 +816,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     instData[io + 2] = base;
                     instData[io + 3] = pz;
                     instData[io + 4] = modelYaw;
+                    if (pendingOreNode >= 0
+                            && pendingOreNode < oreInst.length) {
+                        oreInst[pendingOreNode] = instCount;
+                    }
                     ++instCount;
                 }
                 continue;
@@ -965,6 +978,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // Every node starts full; a rebuilt map resets the reserves with it.
         oreReserve = new float[oreNodes.size()];
         java.util.Arrays.fill(oreReserve, ORE_NODE_VALUE);
+        oreNodeInstance = java.util.Arrays.copyOf(oreInst, oreNodes.size());
+        oreSunk = new boolean[oreNodes.size()];
         if (!oreNodes.isEmpty() || !refineries.isEmpty()) {
             Log.i("ra3port", "economy: " + oreNodes.size() + " ore nodes, "
                     + refineries.size() + " refineries");
@@ -1473,6 +1488,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final java.util.List<float[]> oreNodes = new java.util.ArrayList<>();
     private final java.util.List<float[]> refineries = new java.util.ArrayList<>();
     private float[] oreReserve;        // remaining $ per ore node, parallel to oreNodes
+    private int[] oreNodeInstance;     // static instance index of each ore node, -1 = no mesh
+    private boolean[] oreSunk;         // a dry node's mesh is sunk below the terrain once
     private byte[] unitHarvState;      // HARV_* per miner instance, -1 = not a miner
     private float[] unitHarvLoad;      // $ in the hold
     private int[] unitHarvNode;        // index into oreNodes while travelling/mining
@@ -2147,6 +2164,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                                 ORE_LOAD_MAX - unitHarvLoad[i]));
                 oreReserve[unitHarvNode[i]] -= take;
                 unitHarvLoad[i] += take;
+                if (oreReserve[unitHarvNode[i]] <= 0f) sinkOreNode(unitHarvNode[i]);
                 if (unitHarvLoad[i] >= ORE_LOAD_MAX - 1e-3f
                         || oreReserve[unitHarvNode[i]] <= 0f) {
                     final int ref = nearestOf(refineries, x, z);
@@ -2191,6 +2209,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (d < bestD) { bestD = d; best = i; }
         }
         return best;
+    }
+
+    /**
+     * A dry node drops its mesh below the terrain, the way the crystals are
+     * gone once the field is mined out. The instance Y is only written here
+     * and in buildObjects, so one sink sticks.
+     */
+    private void sinkOreNode(int node) {
+        if (oreSunk == null || node < 0 || node >= oreSunk.length || oreSunk[node]) return;
+        oreSunk[node] = true;
+        if (oreNodeInstance == null || node >= oreNodeInstance.length) return;
+        final int inst = oreNodeInstance[node];
+        final int o = inst * 5;
+        if (inst < 0 || instanceData == null || o + 4 >= instanceData.length) return;
+        instanceData[o + 2] -= 0.5f;
+        Log.i("ra3port", "ore node " + node + " depleted, mesh sunk");
     }
 
     /** Index of the nearest list entry to (x, z), or -1 when the list is empty. */
