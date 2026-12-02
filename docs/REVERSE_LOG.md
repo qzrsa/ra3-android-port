@@ -2477,3 +2477,18 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
   `VeterancyRank2..4_*`（军衔图标，经验系统直接可用）、`PowerIconAnim/
   RepairIconAnim`（电力/修理动画帧）、RadarViewBoxEdge（雷达框边）、
   stance/控制组小图标（图集 076/081/085）。
+
+## V52 血条原版风格 + 模型光照修正（18:17）
+
+**问题**：用户反馈血条不好看（绿黄红渐变），建筑模型贴图颜色不对（偏灰/洗白）。
+
+**根因**：
+- 血条：当前按血量变色（>60%绿、30-60%黄、<30%红），原版红警3始终是红条+白边框。
+- 模型光照：modelAmbient 过高（lift=0.44，env*0.5+0.44），ndl 下限 0.38，导致明暗范围仅 0.86~1.0，几乎全亮，颜色被洗白。
+
+**修复**：
+- `TerrainRenderer.drawHpBars()`：改为原版风格——白色边框(1,1,1,0.9) + 红色填充(0.88,0.12,0.12,1)，不随血量变色。
+- `TerrainRenderer.setEnvironment()`：modelAmbient lift 0.44→0.22、系数 0.5→0.35；modelDiffuse 0.92→0.95。
+- `ModelPass` 顶点着色器：ndl 下限 0.38→0.15，拉开明暗对比。
+
+**验证**：实机截图 `docs/v52_hp.png`——像素采样显示蓝/青色系饱和（R=100 G=155 B=217 vs 之前 R=70 G=72 B=38），血条红色 R=245 G=77 B=19 正确。

@@ -124,8 +124,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile float[] diffuse = {1.0f, 1.0f, 1.0f};
     private volatile float[] lightDir = {0.5f, 0.4f, -0.75f};
     /** Model lighting is lifted off the map's terrain ambient; see setEnvironment. */
-    private float[] modelAmbient = {0.46f, 0.47f, 0.50f};
-    private float[] modelDiffuse = {0.92f, 0.92f, 0.90f};
+    private float[] modelAmbient = {0.28f, 0.29f, 0.30f};
+    private float[] modelDiffuse = {0.95f, 0.95f, 0.92f};
     private volatile boolean waterEnabled;
     private volatile float waterHeight;
     /** Water surface in heightmap units, -1 when the map has no visible water. */
@@ -423,15 +423,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         float len = (float) Math.sqrt(env[6] * env[6] + env[7] * env[7] + env[8] * env[8]);
         if (len < 1e-4f) len = 1f;
         this.lightDir = new float[]{env[6] / len, env[7] / len, env[8] / len};
-        // The map's ambient is a terrain value (0.14 on the tutorial map), and a
-        // unit sheet averages 75/255, so terrain lighting renders every model at
-        // roughly a third of the brightness it was painted with - which is what
-        // reads as "the colours are wrong". Models get their own floor instead of
-        // the terrain's, and keep the sun direction so shading still matches.
-        final float lift = 0.44f;
-        this.modelAmbient = new float[]{env[0] * 0.5f + lift, env[1] * 0.5f + lift,
-                env[2] * 0.5f + lift * 1.08f};
-        this.modelDiffuse = new float[]{0.92f, 0.92f, 0.90f};
+        // Models get their own ambient floor instead of the terrain's, so
+        // colours stay saturated. Lower ambient + higher diffuse = more contrast.
+        final float lift = 0.22f;
+        this.modelAmbient = new float[]{env[0] * 0.35f + lift, env[1] * 0.35f + lift,
+                env[2] * 0.35f + lift * 1.05f};
+        this.modelDiffuse = new float[]{0.95f, 0.95f, 0.92f};
         this.waterEnabled = waterOverride != null ? waterOverride : env[9] > 0.5f;
         this.waterHeight = env[10];
         if (env.length >= 13) {
@@ -1370,16 +1367,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float hw = Math.min(Math.max(half * 1.15f, 8f * modelScale), 0.022f);
             final float hh = Math.min(Math.max(half * 0.22f, 2.4f * modelScale), 0.009f);
             final float frac = Math.max(0f, Math.min(1f, unitHp[i] / unitHpMax[i]));
-            // The trough is larger than the fill so the bar keeps a visible
-            // frame even at full health, where the fill covers it.
-            putBarQuad(cx, cy, cz, rx, rz, hw * 1.08f, hh * 1.7f, 0f, 0f, 0f, 0.6f);
+            // Original RA3 style: white border + red fill, always red regardless of HP.
+            // The trough (border) is slightly larger than the fill so the border is
+            // visible even at full health. The fill shrinks from the centre outward.
+            putBarQuad(cx, cy, cz, rx, rz, hw * 1.12f, hh * 1.8f, 1f, 1f, 1f, 0.9f);
             final float fill = hw * frac;
             final float shift = fill - hw;
-            final float cr = frac > 0.6f ? 0.30f : frac > 0.3f ? 0.85f : 0.85f;
-            final float cg = frac > 0.6f ? 0.90f : frac > 0.3f ? 0.70f : 0.22f;
-            final float cb = frac > 0.6f ? 0.35f : 0.15f;
             putBarQuad(cx + rx * shift, cy, cz + rz * shift, rx, rz,
-                    fill, hh, cr, cg, cb, 1f);
+                    fill, hh, 0.88f, 0.12f, 0.12f, 1f);
             written += 12;
         }
         if (written == 0) return;

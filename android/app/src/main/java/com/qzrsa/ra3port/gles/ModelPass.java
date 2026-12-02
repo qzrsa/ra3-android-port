@@ -41,7 +41,7 @@ public final class ModelPass {
             + "varying vec2 vUv;\n"
             + "void main() {\n"
             + "    vUv = vec2(aUv.x, 1.0 - aUv.y);\n"
-            + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.38);\n"
+            + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.15);\n"
             + "    vLight = uAmbient + uDiffuse * ndl;\n"
             + "    gl_Position = uMvp * vec4(aPos, 1.0);\n"
             + "}\n";
