@@ -2314,3 +2314,28 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
   高爆/狙击 2.2s、火箭/电击/音波 2.5s、鱼雷 3.0s、默认 1.5s。步枪连发与
   坦克炮节奏感自此分开。
 - `TerrainRenderer` 两处冷却赋值改走 `cadence(w)`。战斗图冒烟测试无崩溃。
+
+## V45：资金系统（采矿经济闭环）
+
+- `Economy` 单例共享资金池：UI（BuildBar）花钱、渲染器（矿车 AI）赚钱，
+  synchronized 读写；BuildBar 的私有余额字段删除，余额条 500ms 轮询刷新。
+- 矿车 AI（五状态循环）：`HARV_IDLE→TO_ORE→MINING→TO_REF→(入账)→IDLE`。
+  找有储量的最近矿点→单段直线航路→$50/s 采矿至 $500 满载→去最近精炼厂→
+  入账 `Economy`。矿点储量 $10000（gamedata 值）会耗尽，干枯后跳过。
+- 地标收集：`buildObjects` 直接从地图 ObjectsList 按 `orenode`/`refinery`
+  （排除 collapse/platform/hint/egg）收集世界坐标，网格缺失不影响 AI；
+  玩家新建的精炼厂在 `spawnUnit` 里追加为卸货点。
+- **资产补齐**：教程模型包没有矿车/矿点网格。`native_probe modelpack`
+  三处升级：①extra-stem 支持 `TypeOverride:stem` 语法（包条目名对齐
+  GameObject 类型名，app 侧 equalsIgnoreCase 才能命中）；②动画候选表加
+  `_wmov`/`_wlk`（日本矿车 `JUHARVESTER_WMOV`，前轮履带车没有 `_mova`）；
+  ③贴图别名 `nborenode1→nborenode`（矿点网格带编号、贴图不带）。
+  `tools/build_map_pack.sh` 增加 extra-stem 透传（第 7+ 参数）。
+  重打 tutorial.pak：40 条目（+SovietMiner/AlliedMiner/JapanMiner/OreNode），
+  矿车带 IDLA+MOVA 双剪辑可走可停。
+- **关键 bug**：矿车分支在 updateUnits 里 `continue` 绕过了共享寻路行走代码，
+  路径永远不推进——矿车站原地卡死在 TO_ORE。补 `walkStep()`（复刻行走腿：
+  snap 到路径点、推进 head、按 atan2(dx,-dz) 转向），TO_ORE/TO_REF 状态改走它。
+- 实机（tutorial_aicommander 图，1 矿点 1 精炼厂）：`--es fight sovietminer,
+  alliedminer` 双车采矿，logcat 计 8 次 `banked $500`，UI 余额 $10000→$14000
+  实时增长（docs/v45_economy.png）；MOVA/IDLA 剪辑随往返正确切换。

@@ -1771,6 +1771,8 @@ int main(int argc, char** argv) {
                     {"jbconstructionyard", "gb_conyard01"},
                     {"abconstructionyard", "gb_conyard01"},
                     {"sbconstructionyard", "gb_conyard01"},
+                    // The ore node mesh is numbered, its sheet is not.
+                    {"nborenode1", "nborenode"},
                 };
                 auto ai = aliases.find(base);
                 if (ai != aliases.end()) {
@@ -1834,7 +1836,8 @@ int main(int argc, char** argv) {
                                                 base + "_idla", base + "_idlb", base + "_bida",
                                                 base + "_aida", base + "_door", base + "_dooropen",
                                                 base + "_mova", base + "_movb", base + "_wlka",
-                                                base + "_runa", base + "_atka", base + "_atkb",
+                                                base + "_runa", base + "_wmov", base + "_wlk",
+                                                base + "_atka", base + "_atkb",
                                                 base + "_gag", base + "_upgrade", base,
                                                 base + "_walk", base + "_idle"}) {
                     auto ai = anim_by_name.find(want);
@@ -1977,9 +1980,19 @@ int main(int argc, char** argv) {
                 while (begin <= spec.size()) {
                     size_t comma = spec.find(',', begin);
                     if (comma == std::string::npos) comma = spec.size();
-                    const std::string stem = lower(spec.substr(begin, comma - begin));
+                    std::string item = spec.substr(begin, comma - begin);
                     begin = comma + 1;
-                    if (stem.empty()) continue;
+                    if (item.empty()) continue;
+                    // "TypeOverride:stem[=ANIM]" pins the pack entry name to the
+                    // GameObject type - the extra-stem entries below default to
+                    // the mesh stem, which the app's type lookup never matches.
+                    std::string type_override;
+                    const size_t colon = item.find(':');
+                    if (colon != std::string::npos) {
+                        type_override = item.substr(0, colon);
+                        item = item.substr(colon + 1);
+                    }
+                    const std::string stem = lower(item);
                     // "stem=ANIMNAME" pins the clip instead of guessing it.
                     std::string want_anim;
                     std::string mesh_stem = stem;
@@ -1994,7 +2007,7 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     Packed entry;
-                    entry.type = mesh_stem;
+                    entry.type = type_override.empty() ? mesh_stem : type_override;
                     entry.mesh_record = mi->second;
                     const int hier = hier_for(mesh_stem);
                     if (hier >= 0) {

@@ -6,6 +6,7 @@ import android.opengl.Matrix;
 import android.util.Log;
 import android.opengl.GLSurfaceView;
 
+import com.qzrsa.ra3port.Economy;
 import com.qzrsa.ra3port.GameData;
 import com.qzrsa.ra3port.WeaponData;
 
@@ -722,6 +723,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     private void buildObjects(short[] h, int w, int ht, int min, float span) {
         final String[] list = objects;
+        // A rebuild (model pack arriving late) re-runs this; start the economy
+        // landmarks over so they don't double up.
+        oreNodes.clear();
+        refineries.clear();
         if (list == null || list.length == 0) {
             objectNames = new String[0];
             objectWorld = new float[0];
@@ -762,6 +767,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final int gy = Math.max(0, Math.min(ht - 1, (int) (oy / WORLD_SCALE)));
             final float px = mapX(gx + 0.5f, w, ht);
             final float pz = mapZ(gy + 0.5f, w, ht);
+            // Economy landmarks come straight from the map object list - a node
+            // whose mesh is missing must still be a mine the AI can walk to.
+            final String lt = type.toLowerCase(Locale.US);
+            if (lt.contains("orenode")) {
+                oreNodes.add(new float[]{px, pz});
+            } else if (lt.contains("refinery") && !lt.contains("collapse")
+                    && !lt.contains("platform") && !lt.contains("hint")
+                    && !lt.contains("egg")) {
+                refineries.add(new float[]{px, pz});
+            }
             final float base = mapY(h[gy * w + gx] & 0xffff) - 0.002f;
 
             final int model = modelIndexFor(type);
@@ -935,6 +950,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         instanceData = java.util.Arrays.copyOf(instData, instCount * 5);
         instanceCount = instCount;
         modelScale = cell / WORLD_SCALE;
+        // Every node starts full; a rebuilt map resets the reserves with it.
+        oreReserve = new float[oreNodes.size()];
+        java.util.Arrays.fill(oreReserve, ORE_NODE_VALUE);
+        if (!oreNodes.isEmpty() || !refineries.isEmpty()) {
+            Log.i("ra3port", "economy: " + oreNodes.size() + " ore nodes, "
+                    + refineries.size() + " refineries");
+        }
         if (DEBUG_INSTANCES) {
             for (int i = 0; i + 4 < instCount * 5 && i < 40 * 5; i += 5) {
                 final int m = (int) instData[i];
@@ -1425,6 +1447,24 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private byte[] unitTeam;           // 0 Allied, 1 Soviet, 2 Japan, -1 neutral
     private float[] unitCool;          // seconds until the next shot
     private boolean[] unitDead;
+
+    // --- economy ---------------------------------------------------------------
+    // Harvesters earn the money the build bar spends. Map-placed OreNode
+    // objects are finite mines ($10000 each, the value gamedata gives them);
+    // refinery objects are the dump sites. Miner units run a five-state loop:
+    // seek ore -> travel -> mine -> travel back -> dump into Economy.
+    private static final float ORE_MINE_RATE = 50f;  // $ per second at a node
+    private static final float ORE_LOAD_MAX = 500f;  // a full hold
+    private static final float ORE_NODE_VALUE = 10000f;
+    private static final int HARV_IDLE = 0, HARV_TO_ORE = 1, HARV_MINING = 2,
+            HARV_TO_REF = 3;
+    private final java.util.List<float[]> oreNodes = new java.util.ArrayList<>();
+    private final java.util.List<float[]> refineries = new java.util.ArrayList<>();
+    private float[] oreReserve;        // remaining $ per ore node, parallel to oreNodes
+    private byte[] unitHarvState;      // HARV_* per miner instance, -1 = not a miner
+    private float[] unitHarvLoad;      // $ in the hold
+    private int[] unitHarvNode;        // index into oreNodes while travelling/mining
+    private float[] unitHarvHold;      // time accumulator for mining ticks
     private float combatClock;
     private boolean combatOn = true;
     private int kills;
@@ -1543,10 +1583,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitCool = new float[n];
         unitDead = new boolean[n];
         unitTarget = new int[n];
+        unitHarvState = new byte[n];
+        unitHarvLoad = new float[n];
+        unitHarvNode = new int[n];
+        unitHarvHold = new float[n];
         kills = 0;
         tracerCount = 0;
         for (int i = 0; i < n; ++i) {
             resetCombatSlot(i);
+            unitHarvState[i] = (byte) (isMinerType(unitTypeName(i)) ? HARV_IDLE : -1);
         }
         int armed = 0;
         for (int i = 0; i < n; ++i) {
@@ -1927,6 +1972,23 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitTarget = java.util.Arrays.copyOf(unitTarget == null ? new int[0] : unitTarget, old + 1);
         resetCombatSlot(old);
         if (team >= 0) unitTeam[old] = (byte) team;
+        // Economy state grows with the instance array. A built refinery joins
+        // the dump-site list; a miner starts the harvest loop immediately.
+        unitHarvState = java.util.Arrays.copyOf(
+                unitHarvState == null ? new byte[0] : unitHarvState, old + 1);
+        unitHarvLoad = java.util.Arrays.copyOf(
+                unitHarvLoad == null ? new float[0] : unitHarvLoad, old + 1);
+        unitHarvNode = java.util.Arrays.copyOf(
+                unitHarvNode == null ? new int[0] : unitHarvNode, old + 1);
+        unitHarvHold = java.util.Arrays.copyOf(
+                unitHarvHold == null ? new float[0] : unitHarvHold, old + 1);
+        final String lower = type.toLowerCase(Locale.US);
+        if (lower.contains("refinery") && !lower.contains("collapse")) {
+            refineries.add(new float[]{x, z});
+            Log.i("ra3port", "economy: refinery built at "
+                    + String.format(Locale.US, "%.3f,%.3f", x, z));
+        }
+        unitHarvState[old] = (byte) (isMinerType(type) ? HARV_IDLE : -1);
         final WeaponData.Weapon w = WeaponData.weapon(type);
         ++spawnCounter;
         lastSpawn = type;
@@ -1987,6 +2049,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (unitsPatrol) unitClock += dt;
         for (int i = 0; i < instanceCount; ++i) {
             if (!unitMove[i]) continue;
+            // Miners run the harvest loop instead of wandering; their income
+            // is what makes the build bar's balance move.
+            if (unitHarvState != null && i < unitHarvState.length
+                    && unitHarvState[i] >= 0) {
+                updateHarvester(i, dt);
+                continue;
+            }
             final int o = i * 5;
             final int head = unitPathHead[i];
             if (head < unitPathCount[i]) {
@@ -2024,6 +2093,144 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // (-sin a, cos a) is yaw = a - pi.
             instanceData[o + 4] = (float) (a - Math.PI);
         }
+    }
+
+    /**
+     * Harvester state machine. Idle miners look for the nearest node with ore
+     * left, walk to it (a single straight-line waypoint - the walker already
+     * handles the leg and snaps onto its end), hold there while the load fills
+     * at {@link #ORE_MINE_RATE}, then carry {@link #ORE_LOAD_MAX} to the
+     * nearest refinery and bank it in {@link Economy}. Nodes deplete: a dry
+     * node is skipped and mining stops early when the reserve runs out.
+     */
+    private void updateHarvester(int i, float dt) {
+        if (unitDead != null && i < unitDead.length && unitDead[i]) return;
+        final int o = i * 5;
+        final float x = instanceData[o + 1];
+        final float z = instanceData[o + 3];
+        switch (unitHarvState[i]) {
+            case HARV_IDLE: {
+                final int node = nearestOre(x, z);
+                if (node < 0) return;   // no ore on the map: stand still
+                unitHarvNode[i] = node;
+                final float[] p = oreNodes.get(node);
+                setHarvPath(i, p[0], p[1]);
+                unitHarvState[i] = HARV_TO_ORE;
+                Log.i("ra3port", "harvester " + i + " -> ore node " + node);
+                return;
+            }
+            case HARV_TO_ORE: {
+                // The branch in updateUnits skips the shared walker, so the
+                // harvest loop advances its own legs.
+                if (walkStep(i, dt)) unitHarvState[i] = HARV_MINING;
+                return;
+            }
+            case HARV_MINING: {
+                if (unitHarvNode[i] >= oreReserve.length) {
+                    unitHarvState[i] = HARV_IDLE;
+                    return;
+                }
+                final float take = Math.min(ORE_MINE_RATE * dt,
+                        Math.min(oreReserve[unitHarvNode[i]],
+                                ORE_LOAD_MAX - unitHarvLoad[i]));
+                oreReserve[unitHarvNode[i]] -= take;
+                unitHarvLoad[i] += take;
+                if (unitHarvLoad[i] >= ORE_LOAD_MAX - 1e-3f
+                        || oreReserve[unitHarvNode[i]] <= 0f) {
+                    final int ref = nearestOf(refineries, x, z);
+                    if (ref < 0) return;   // nothing to dump into yet: hold
+                    final float[] p = refineries.get(ref);
+                    setHarvPath(i, p[0], p[1]);
+                    unitHarvState[i] = HARV_TO_REF;
+                }
+                return;
+            }
+            case HARV_TO_REF: {
+                if (walkStep(i, dt)) {
+                    final int banked = Math.round(unitHarvLoad[i]);
+                    Economy.add(banked);
+                    unitHarvLoad[i] = 0f;
+                    unitHarvState[i] = HARV_IDLE;
+                    Log.i("ra3port", "harvester " + i + " banked $" + banked
+                            + " (balance " + Economy.get() + ")");
+                }
+                return;
+            }
+            default:
+                return;
+        }
+    }
+
+    /** A miner is any unit whose type name carries the miner keyword. */
+    private static boolean isMinerType(String type) {
+        return type != null && type.toLowerCase(Locale.US).contains("miner");
+    }
+
+    /** Nearest ore node that still holds ore, or -1 when all nodes are dry. */
+    private int nearestOre(float x, float z) {
+        int best = -1;
+        float bestD = Float.MAX_VALUE;
+        for (int i = 0; i < oreNodes.size(); ++i) {
+            if (oreReserve == null || i >= oreReserve.length || oreReserve[i] <= 0f) {
+                continue;
+            }
+            final float[] p = oreNodes.get(i);
+            final float d = (p[0] - x) * (p[0] - x) + (p[1] - z) * (p[1] - z);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    /** Index of the nearest list entry to (x, z), or -1 when the list is empty. */
+    private int nearestOf(java.util.List<float[]> list, float x, float z) {
+        int best = -1;
+        float bestD = Float.MAX_VALUE;
+        for (int i = 0; i < list.size(); ++i) {
+            final float[] p = list.get(i);
+            final float d = (p[0] - x) * (p[0] - x) + (p[1] - z) * (p[1] - z);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    /** Replaces a unit's queue with one straight-line leg. */
+    private void setHarvPath(int unit, float x, float z) {
+        clearPath(unit);
+        appendWaypoint(unit, x, z);
+    }
+
+    /** Straight-line arrival: the walker snaps onto the last waypoint. */
+    private boolean pathDone(int unit) {
+        return unitPathCount[unit] == 0 || unitPathHead[unit] >= unitPathCount[unit];
+    }
+
+    /**
+     * Advances a unit one straight-line leg of its waypoint queue, mirroring
+     * the walker in {@link #updateUnits} (which the harvester branch skips).
+     *
+     * @return true when the queue is exhausted (the unit stands on its target)
+     */
+    private boolean walkStep(int unit, float dt) {
+        final int head = unitPathHead[unit];
+        if (head >= unitPathCount[unit]) return true;
+        final int o = unit * 5;
+        final int pi = unit * MAX_PATH_POINTS + head;
+        final float dx = unitPathX[pi] - instanceData[o + 1];
+        final float dz = unitPathZ[pi] - instanceData[o + 3];
+        final float d = (float) Math.sqrt(dx * dx + dz * dz);
+        final float step = UNIT_SPEED * dt;
+        if (d <= step || d < 1e-4f) {
+            instanceData[o + 1] = unitPathX[pi];
+            instanceData[o + 3] = unitPathZ[pi];
+            unitPathHead[unit] = head + 1;
+            return unitPathHead[unit] >= unitPathCount[unit];
+        }
+        instanceData[o + 1] += dx / d * step;
+        instanceData[o + 3] += dz / d * step;
+        // Same heading convention as updateUnits: forward is -Z before the
+        // draw() rotation, so (dx, dz) maps to atan2(dx, -dz).
+        instanceData[o + 4] = (float) Math.atan2(dx, -dz);
+        return false;
     }
 
     /**

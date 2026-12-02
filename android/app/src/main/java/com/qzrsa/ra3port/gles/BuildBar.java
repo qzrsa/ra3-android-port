@@ -15,6 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import com.qzrsa.ra3port.Economy;
 import com.qzrsa.ra3port.GameData;
 
 import org.json.JSONObject;
@@ -37,13 +38,13 @@ import java.util.Map;
  *
  * <p>Production runs one item at a time. When the timer expires the type is
  * handed to {@link TerrainRenderer#requestSpawn(String, int)}, which stands a real
- * mesh on the map next to the camera target. There is no ore economy yet, so
- * credits start at a fixed balance and are only ever spent.
+ * mesh on the map next to the camera target. Credits live in {@link Economy}:
+ * the balance starts fixed and only grows when a miner banks a load at a
+ * refinery (the harvest loop runs in the renderer).
  */
 public class BuildBar extends LinearLayout {
     private static final String[] SIDES = {"allied", "soviet", "japan"};
     private static final String[] SIDE_LABELS = {"盟军", "苏联", "帝国"};
-    private static final int START_CREDITS = 10000;
     private static final int TICK_MS = 100;
 
     // RA3 sidebar palette: near-black steel, a warm gold hairline for
@@ -70,7 +71,6 @@ public class BuildBar extends LinearLayout {
     private final LinearLayout tabs;
 
     private String side = SIDES[0];
-    private int credits = START_CREDITS;
     private String producing;
     private float produceTotal;
     private float produceLeft;
@@ -95,6 +95,15 @@ public class BuildBar extends LinearLayout {
                         nameOf(producing), produceLeft));
             }
             handler.postDelayed(this, TICK_MS);
+        }
+    };
+
+    /** Keeps the balance live: harvesters bank their loads from the GL thread. */
+    private final Runnable creditTick = new Runnable() {
+        @Override
+        public void run() {
+            creditsText.setText("$" + Economy.get());
+            handler.postDelayed(this, 500);
         }
     };
 
@@ -152,6 +161,7 @@ public class BuildBar extends LinearLayout {
 
         buildTabs();
         rebuild();
+        handler.post(creditTick);
     }
 
     /** Side id of the active tab as the renderer's team index. */
@@ -252,7 +262,7 @@ public class BuildBar extends LinearLayout {
     }
 
     private void rebuild() {
-        creditsText.setText("$" + credits);
+        creditsText.setText("$" + Economy.get());
         items.removeAllViews();
         final List<GameData.Row> list = GameData.buildList(side);
         for (GameData.Row row : list) {
@@ -289,7 +299,7 @@ public class BuildBar extends LinearLayout {
         // Three lines: two for a long name such as "Anti Infantry Infantry",
         // one for the price. Two clipped the price off the tall names.
         label.setLines(3);
-        final boolean affordable = row.cost <= credits;
+        final boolean affordable = row.cost <= Economy.get();
         label.setTextColor(affordable ? 0xffe8e2d0 : 0xff7a8086);
         b.addView(label, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
@@ -329,17 +339,16 @@ public class BuildBar extends LinearLayout {
             status.setText("已在生产 " + nameOf(producing));
             return;
         }
-        if (row.cost > credits) {
+        if (!Economy.spend((int) row.cost)) {
             status.setText("资金不足：" + nameOf(row.type) + " 需要 $" + (int) row.cost);
             return;
         }
-        credits -= (int) row.cost;
         producing = row.type;
         // A zero BuildTime is real data (the Soviet yard deploys instead of
         // being built); use one second so the queue still shows something.
         produceTotal = Math.max(1f, row.time);
         produceLeft = produceTotal;
-        creditsText.setText("$" + credits);
+        creditsText.setText("$" + Economy.get());
         status.setText("开工 " + nameOf(row.type));
         handler.postDelayed(tick, TICK_MS);
         rebuild();

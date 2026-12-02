@@ -23,7 +23,7 @@
 # every prop carries a diffuse sheet.
 set -euo pipefail
 
-if [ $# -lt 5 ] || [ $# -gt 6 ]; then
+if [ $# -lt 5 ]; then
     sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
@@ -34,6 +34,10 @@ MAPBIG=$3
 MAPENTRY=$4
 OUT=$5
 WBDATA=${6-}
+# Extra modelpack stems (SovietMiner:suharvester_skn ...) ride on $7+.
+shift 5
+if [ -n "$WBDATA" ]; then shift; fi   # drop the WBDATA positional
+EXTRA_STEMS="$@"
 
 # The map archive usually lives next to the game data, but a trimmed map .big
 # kept elsewhere is common while iterating. Accept an absolute path instead of
@@ -51,7 +55,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 echo "== 1/4 resolve types from $MAPENTRY"
 "$PROBE" modelpack "$DATA/$STATIC" 'data\static.manifest' 'data\static.bin' \
-    "$MAPPATH" "$MAPENTRY" "$WORK/raw.pak"
+    "$MAPPATH" "$MAPENTRY" "$WORK/raw.pak" $EXTRA_STEMS
 
 echo "== 2/4 attach clip sets"
 # anim_pack.py needs the decompressed streams; both are RefPack inside the .big.
