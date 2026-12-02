@@ -2162,3 +2162,18 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
 
 中途发现选中信息有两份拼串代码（`commandAt` 与 `getUnitSelectionInfo`），只改
 一份时另一份照旧——这次顺手统一都走 desc。
+
+## V41：横屏与 RA3 侧栏
+
+竖屏改横屏（`sensorLandscape`），深色 Material 主题，sticky-immersive 全屏——
+状态栏/导航栏常驻隐藏，GL surface 尺寸不变所以点击坐标永不漂移。
+
+解码文字墙（地形摘要/atlas/模型数）挪到 `--ez debug true` 后面；游戏外观下顶部
+只剩一条窄的半透明条，有选中/命令反馈才出现文字，金灰配色贴原作。
+
+`BuildBar` 换成 RA3 侧栏风：深钢渐变底 + 金色发丝描边，阵营页签是强调色牌
+（盟军蓝/苏联红/旭日暗红，选中金边），命令按钮是金边方牌、买不起时变暗，
+进度条与资金金色。
+
+实机：横屏下从新侧栏点「新兵训练营」扣 $500、金色计时走完、兵营上屏自动选中
+（截图 `docs/landscape-ra3-ui.png`）。
