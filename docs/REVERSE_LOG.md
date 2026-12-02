@@ -2339,3 +2339,25 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
 - 实机（tutorial_aicommander 图，1 矿点 1 精炼厂）：`--es fight sovietminer,
   alliedminer` 双车采矿，logcat 计 8 次 `banked $500`，UI 余额 $10000→$14000
   实时增长（docs/v45_economy.png）；MOVA/IDLA 剪辑随往返正确切换。
+
+## V46：触屏操控重构（手机 RTS 手势）
+
+- 用户指出操控不适合手机（提示文案里还有「右键」残留）。排查确认右键只存在于
+  `BuildBar` 交付文案，交互本身无右键，但手势布局是 PC 环绕相机的思路：
+  **单指拖动=旋转视角**，最频繁的「拖地图」反而要双指，别扭。
+- 手势重排（对齐主流手机 RTS）：单指拖动→**平移**；双指拖动→平移；
+  **双指旋转→旋转视角**（`TerrainRenderer.rotate(dyaw)`，原始弧度增量，
+  atan2 两指连线角度差、±π 归一化）；捏合缩放、单击选中/下令、长按拖动
+  框选、双击复位全部不变。ACTION_POINTER_UP 重锚定剩余手指的中点与角度，
+  防抬指跳变；捏合进行中（ScaleGestureDetector.isInProgress）跳过平移/旋转，
+  避免两种手势打架。
+- **平移边界钳制**：验证时发现一记猛滑能把整个地图甩出屏幕、只剩空洞
+  （只能双击复位救回）。`pan()` 加 targetX/Z ∈ ±0.98 钳制（场景即 -1..1），
+  相机钉在地图边缘。
+- 文案清理：BuildBar「右键拖动框选后点地面即可下令」→「长按拖动框选部队，
+  点地面移动 / 点敌人攻击」。
+- 实机验证（camp_s01 图）：小幅拖动前后截图对比为纯位移、建筑朝向不变
+  （docs/v46_c/d.png）；单击选中 #47 JapanAntiVehicleInfantry、点地面
+  `order: group 1` 出路径、长按小幅拖动 `box select begin` 均正常；钳制后
+  同样猛滑地图不再出界（docs/v46_pan_clamp.png）。双指旋转需两指输入，
+  adb 无法模拟，留待真机手测。

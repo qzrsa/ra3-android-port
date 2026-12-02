@@ -88,7 +88,7 @@ public class BuildBar extends LinearLayout {
                 // The delivery belongs to the tab it was ordered from, so a
                 // Soviet unit built from the Soviet tab fights Allied ones.
                 renderer.requestSpawn(done, teamOf(side));
-                status.setText("已交付 " + nameOf(done) + "，右键拖动框选后点地面即可下令");
+                status.setText("已交付 " + nameOf(done) + "，长按拖动框选部队，点地面移动 / 点敌人攻击");
             } else {
                 progress.setProgress((int) (100f * (1f - produceLeft / produceTotal)));
                 status.setText(String.format(Locale.US, "生产中 %s  %.1fs",

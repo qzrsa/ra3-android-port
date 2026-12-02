@@ -462,12 +462,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         pitch = Math.max(0.15f, Math.min(1.5f, pitch + dy * 0.006f));
     }
 
+    /**
+     * Two-finger twist: rotate the camera yaw by a raw radian delta, so the
+     * map turns with the fingers instead of with an arbitrary pixel scale.
+     */
+    public void rotate(float dyaw) {
+        yaw += dyaw;
+    }
+
     /** Pinch zoom: factor > 1 moves closer. */
     public void zoom(float factor) {
         distance = Math.max(0.6f, Math.min(9.0f, distance / factor));
     }
 
-    /** Two-finger drag: slide the map under the camera. */
+    /** Drag gesture: slide the map under the camera, clamped to the map. */
     public void pan(float dx, float dy) {
         final float speed = distance * 0.0016f;
         final float cy = (float) Math.cos(yaw);
@@ -475,6 +483,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // Right and forward are the camera's ground-plane axes.
         targetX -= (dx * cy + dy * sy) * speed;
         targetZ -= (-dx * sy + dy * cy) * speed;
+        // Without this clamp one hard swipe slides the whole map off screen
+        // and only a double-tap reset can recover; the scene spans -1..1.
+        targetX = Math.max(-0.98f, Math.min(0.98f, targetX));
+        targetZ = Math.max(-0.98f, Math.min(0.98f, targetZ));
     }
 
     /** Rebuilds the view matrix from the orbit state. */

@@ -20,8 +20,10 @@ import com.qzrsa.ra3port.NativeBridge;
 /**
  * Displays a native-decoded RA3 map as an interactive GLES scene: terrain mesh
  * with the real tile atlas, extruded object boxes, map lighting, fog and water.
- * One finger orbits, two fingers pan, pinch zooms, double tap resets the camera
- * and a single tap selects the object under the finger.
+ * Touch layout follows the mobile RTS convention: one finger slides the map,
+ * two fingers pan further, a pinch zooms, a two-finger twist orbits the camera,
+ * a tap selects or orders, a long-press drag box-selects and a double tap
+ * resets the camera.
  */
 public class TerrainViewerActivity extends Activity {
     public static final String EXTRA_BIGPATH = "bigpath";
@@ -64,6 +66,9 @@ public class TerrainViewerActivity extends Activity {
     private float boxX0;
     private float boxY0;
     private SelectionOverlay boxOverlay;
+    /** Two-finger twist tracking: the previous angle between the two pointers. */
+    private float lastTwistAngle;
+    private boolean twistValid;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -115,7 +120,7 @@ public class TerrainViewerActivity extends Activity {
         // wall only shows behind --ez debug true.
         debugHud = getIntent().getBooleanExtra("debug", false);
         title = new TextView(this);
-        title.setText("RA3 原生地形 / GLES 场景（单击选中·长按拖动框选·点地面追加路径·双击复位）");
+        title.setText("RA3 原生地形 / GLES 场景（单击选中·拖动平移·双指旋转/缩放·长按拖动框选·双击复位）");
         title.setTextColor(0xffc8a55a);
         title.setTextSize(12f);
         title.setPadding(12, 8, 12, 4);
@@ -235,6 +240,7 @@ public class TerrainViewerActivity extends Activity {
                     cancelBoxSelectStart();
                     boxSelecting = false;
                     multiTouch = false;
+                    twistValid = false;
                     lastX = event.getX();
                     lastY = event.getY();
                     downX = lastX;
@@ -271,6 +277,17 @@ public class TerrainViewerActivity extends Activity {
                     }
                     lastX = averageX(event);
                     lastY = averageY(event);
+                    lastTwistAngle = twoFingerAngle(event);
+                    twistValid = true;
+                    break;
+                case MotionEvent.ACTION_POINTER_UP:
+                    // A finger lifted: re-anchor the pan midpoint and the twist
+                    // angle on the remaining fingers so neither jumps.
+                    twistValid = event.getPointerCount() > 2;
+                    if (twistValid) lastTwistAngle = twoFingerAngle(event);
+                    final int stay = event.getActionIndex() == 0 ? 1 : 0;
+                    lastX = event.getX(stay);
+                    lastY = event.getY(stay);
                     break;
                 case MotionEvent.ACTION_UP:
                     cancelBoxSelectStart();
@@ -319,14 +336,29 @@ public class TerrainViewerActivity extends Activity {
                             + (moveY - downY) * (moveY - downY) > 12f * 12f) {
                         cancelBoxSelectStart();
                     }
-                    if (event.getPointerCount() >= 2 && !scaleDetector.isInProgress()) {
-                        final float ax = averageX(event);
-                        final float ay = averageY(event);
-                        renderer.pan(ax - lastX, ay - lastY);
-                        lastX = ax;
-                        lastY = ay;
-                    } else if (event.getPointerCount() == 1 && !scaleDetector.isInProgress()) {
-                        renderer.orbit(moveX - lastX, moveY - lastY);
+                    if (event.getPointerCount() >= 2) {
+                        if (!scaleDetector.isInProgress()) {
+                            // Two-finger drag still slides the map, and the
+                            // twist between the fingers orbits the camera.
+                            final float ax = averageX(event);
+                            final float ay = averageY(event);
+                            renderer.pan(ax - lastX, ay - lastY);
+                            if (twistValid) {
+                                final float angle = twoFingerAngle(event);
+                                float diff = angle - lastTwistAngle;
+                                while (diff > Math.PI) diff -= 2f * (float) Math.PI;
+                                while (diff < -Math.PI) diff += 2f * (float) Math.PI;
+                                renderer.rotate(diff);
+                                lastTwistAngle = angle;
+                            }
+                            lastX = ax;
+                            lastY = ay;
+                        }
+                    } else {
+                        // Mobile RTS convention: the most frequent gesture,
+                        // one-finger drag, slides the map - the orbit camera
+                        // moved behind a two-finger twist.
+                        renderer.pan(moveX - lastX, moveY - lastY);
                         lastX = moveX;
                         lastY = moveY;
                     }
@@ -526,6 +558,12 @@ public class TerrainViewerActivity extends Activity {
         float sum = 0f;
         for (int i = 0; i < event.getPointerCount(); ++i) sum += event.getY(i);
         return sum / Math.max(1, event.getPointerCount());
+    }
+
+    /** Angle of the line between the first two fingers, for the twist gesture. */
+    private static float twoFingerAngle(MotionEvent event) {
+        return (float) Math.atan2(event.getY(1) - event.getY(0),
+                event.getX(1) - event.getX(0));
     }
 
     private void cancelBoxSelectStart() {
