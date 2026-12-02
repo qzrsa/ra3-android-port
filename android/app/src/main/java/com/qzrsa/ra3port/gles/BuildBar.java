@@ -9,10 +9,10 @@ import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.qzrsa.ra3port.Economy;
@@ -28,7 +28,11 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * The build sidebar, driven entirely by the decoded object table.
+ * The build sidebar, driven entirely by the decoded object table - laid out
+ * like the retail RA3 right-hand sidebar: the minimap lives above (owned by
+ * the activity), then a command row (sell / credits / power glyphs and the
+ * live balance), the faction tabs, a two-column build grid, and the faction
+ * plate with the production progress at the bottom.
  *
  * <p>Every button is one {@code GameObject} that carries a
  * {@code LogicCommand:Command_Construct<Type>} record, so the list is the
@@ -37,10 +41,10 @@ import java.util.Map;
  * {@code docs/OBJECT_DEFS.md}; side and kind come from the type name.
  *
  * <p>Production runs one item at a time. When the timer expires the type is
- * handed to {@link TerrainRenderer#requestSpawn(String, int)}, which stands a real
- * mesh on the map next to the camera target. Credits live in {@link Economy}:
- * the balance starts fixed and only grows when a miner banks a load at a
- * refinery (the harvest loop runs in the renderer).
+ * handed to {@link TerrainRenderer#requestSpawn(String, int)}, which stands a
+ * real mesh on the map next to the camera target. Credits live in
+ * {@link Economy}: the balance starts fixed and only grows when a miner banks
+ * a load at a refinery (the harvest loop runs in the renderer).
  */
 public class BuildBar extends LinearLayout {
     private static final String[] SIDES = {"allied", "soviet", "japan"};
@@ -69,6 +73,7 @@ public class BuildBar extends LinearLayout {
     private final TextView status;
     private final ProgressBar progress;
     private final LinearLayout tabs;
+    private final TextView emblem;
 
     private String side = SIDES[0];
     private String producing;
@@ -88,10 +93,10 @@ public class BuildBar extends LinearLayout {
                 // The delivery belongs to the tab it was ordered from, so a
                 // Soviet unit built from the Soviet tab fights Allied ones.
                 renderer.requestSpawn(done, teamOf(side));
-                status.setText("已交付 " + nameOf(done) + "，长按拖动框选部队，点地面移动 / 点敌人攻击");
+                status.setText("已交付 " + nameOf(done));
             } else {
                 progress.setProgress((int) (100f * (1f - produceLeft / produceTotal)));
-                status.setText(String.format(Locale.US, "生产中 %s  %.1fs",
+                status.setText(String.format(Locale.US, "生产中 %s %.1fs",
                         nameOf(producing), produceLeft));
             }
             handler.postDelayed(this, TICK_MS);
@@ -112,56 +117,79 @@ public class BuildBar extends LinearLayout {
         this.renderer = renderer;
         loadIcons(context);
         setOrientation(VERTICAL);
-        // RA3 sidebar look: dark steel plate, gold hairline rim. The gradient
-        // goes in via steelPlate() so the strip reads as one metal piece.
-        GradientDrawable steel = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xF21C2229, 0xF00E1216});
-        steel.setStroke(1, GOLD);
-        setBackground(steel);
-        setPadding(dp(10), dp(5), dp(10), dp(6));
+        // The steel plate itself is drawn by the activity's sidebar wrapper;
+        // this view just fills it top to bottom.
+        setPadding(dp(8), dp(6), dp(8), dp(6));
 
-        final LinearLayout head = new LinearLayout(context);
-        head.setOrientation(HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        tabs = new LinearLayout(context);
-        tabs.setOrientation(HORIZONTAL);
-        head.addView(tabs, new LinearLayout.LayoutParams(0,
-                LayoutParams.WRAP_CONTENT, 1f));
+        // Command row under the minimap, like the retail sidebar: the sell,
+        // funds and power glyphs (decorative) with the live balance at right.
+        final LinearLayout funds = new LinearLayout(context);
+        funds.setOrientation(HORIZONTAL);
+        funds.setGravity(Gravity.CENTER_VERTICAL);
+        funds.addView(glyph("✖", 0xFFC43B3B));
+        funds.addView(glyph("$", 0xFFFFD873));
+        funds.addView(glyph("⚡", 0xFF8FB8E8));
+        final View spacer = new View(context);
+        funds.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         creditsText = new TextView(context);
         creditsText.setTextColor(GOLD_TEXT);
-        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        creditsText.setPadding(dp(10), 0, 0, 0);
-        head.addView(creditsText);
-        addView(head, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        funds.addView(creditsText);
+        addView(funds, new LayoutParams(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT));
 
-        final HorizontalScrollView scroll = new HorizontalScrollView(context);
-        scroll.setHorizontalScrollBarEnabled(false);
+        tabs = new LinearLayout(context);
+        tabs.setOrientation(HORIZONTAL);
+        addView(tabs, new LayoutParams(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT));
+
+        // The build grid scrolls vertically: the sidebar is one phone-height
+        // column, so only a couple of rows show at a time.
+        final ScrollView scroll = new ScrollView(context);
+        scroll.setVerticalScrollBarEnabled(false);
         items = new LinearLayout(context);
-        items.setOrientation(HORIZONTAL);
-        scroll.addView(items, new HorizontalScrollView.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, dp(88)));
+        items.setOrientation(VERTICAL);
+        scroll.addView(items, new ScrollView.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        final LinearLayout foot = new LinearLayout(context);
-        foot.setOrientation(HORIZONTAL);
-        foot.setGravity(Gravity.CENTER_VERTICAL);
-        progress = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
+        // Faction plate at the sidebar's foot, mirroring the retail emblem
+        // panel that sits in the bottom-right corner.
+        emblem = new TextView(context);
+        emblem.setGravity(Gravity.CENTER);
+        emblem.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        emblem.setTypeface(null, android.graphics.Typeface.BOLD);
+        emblem.setPadding(dp(4), dp(5), dp(4), dp(5));
+        addView(emblem, new LayoutParams(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT));
+
+        progress = new ProgressBar(context, null,
+                android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
         progress.getProgressDrawable().setColorFilter(GOLD,
                 android.graphics.PorterDuff.Mode.SRC_IN);
-        foot.addView(progress, new LinearLayout.LayoutParams(0, dp(10), 1f));
+        addView(progress, new LayoutParams(LayoutParams.MATCH_PARENT, dp(8)));
+
         status = new TextView(context);
         status.setTextColor(0xffd9cdb0);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        status.setPadding(dp(8), 0, 0, 0);
-        foot.addView(status, new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        addView(foot, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        status.setMaxLines(2);
+        addView(status, new LayoutParams(LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT));
 
         buildTabs();
         rebuild();
         handler.post(creditTick);
+    }
+
+    /** One glyph cell of the command row. */
+    private TextView glyph(String s, int color) {
+        final TextView t = new TextView(getContext());
+        t.setText(s);
+        t.setTextColor(color);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        t.setPadding(dp(5), 0, dp(5), 0);
+        return t;
     }
 
     /** Side id of the active tab as the renderer's team index. */
@@ -208,6 +236,10 @@ public class BuildBar extends LinearLayout {
         return out.toString("UTF-8");
     }
 
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
     /** The official icon tile for a type, or null when unmapped. */
     private static Bitmap iconOf(String type) {
         if (iconSheet == null) return null;
@@ -217,28 +249,26 @@ public class BuildBar extends LinearLayout {
                 cr[0] * TILE_PX, cr[1] * TILE_PX, TILE_PX, TILE_PX);
     }
 
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
-    }
-
     private void buildTabs() {
+        int active = 0;
         tabs.removeAllViews();
         for (int i = 0; i < SIDES.length; ++i) {
             final String id = SIDES[i];
             final int accent = SIDE_ACCENT[i];
-            final boolean active = id.equals(side);
+            final boolean isActive = id.equals(side);
+            if (isActive) active = i;
             final TextView tab = new TextView(getContext());
             tab.setText(SIDE_LABELS[i]);
-            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(14), dp(4), dp(14), dp(4));
-            tab.setTextColor(active ? INK : GOLD_TEXT);
+            tab.setPadding(dp(10), dp(3), dp(10), dp(3));
+            tab.setTextColor(isActive ? INK : GOLD_TEXT);
             // Active tab: the faction accent plate with a gold rim; idle tabs
             // sit recessed into the steel with a thin gold hairline.
             final GradientDrawable d = new GradientDrawable();
             d.setCornerRadius(dp(3));
-            d.setColor(active ? accent : STEEL_LIGHT);
-            d.setStroke(active ? 2 : 1, active ? GOLD : 0x66C8A55A);
+            d.setColor(isActive ? accent : STEEL_LIGHT);
+            d.setStroke(isActive ? 2 : 1, isActive ? GOLD : 0x66C8A55A);
             tab.setBackground(d);
             tab.setOnClickListener(v -> {
                 if (id.equals(side)) return;
@@ -247,32 +277,39 @@ public class BuildBar extends LinearLayout {
                 rebuild();
             });
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(8);
+                    0, LayoutParams.WRAP_CONTENT, 1f);
+            lp.rightMargin = dp(4);
             tabs.addView(tab, lp);
         }
-    }
-
-    private GradientDrawable plate(int color, int radiusDp) {
-        final GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(dp(radiusDp));
-        d.setStroke(1, 0x60ffffff);
-        return d;
+        // The emblem plate echoes the active faction's colour, like the
+        // retail bottom-right panel swapping sides.
+        emblem.setText(SIDE_LABELS[active]);
+        emblem.setTextColor(GOLD_TEXT);
+        final GradientDrawable plate = new GradientDrawable();
+        plate.setCornerRadius(dp(4));
+        plate.setColor(0x33000000);
+        plate.setStroke(2, SIDE_ACCENT[active]);
+        emblem.setBackground(plate);
     }
 
     private void rebuild() {
         creditsText.setText("$" + Economy.get());
         items.removeAllViews();
         final List<GameData.Row> list = GameData.buildList(side);
-        for (GameData.Row row : list) {
-            items.addView(makeButton(row));
+        // Two build tiles per row inside the phone-width sidebar.
+        for (int i = 0; i < list.size(); i += 2) {
+            final LinearLayout row = new LinearLayout(getContext());
+            row.setOrientation(HORIZONTAL);
+            row.addView(makeButton(list.get(i)));
+            if (i + 1 < list.size()) row.addView(makeButton(list.get(i + 1)));
+            items.addView(row, new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         }
         if (list.isEmpty()) {
             final TextView empty = new TextView(getContext());
             empty.setText("（数值表未载入，无法列出可建造项）");
             empty.setTextColor(0xffff8080);
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
             items.addView(empty);
         }
     }
@@ -288,17 +325,18 @@ public class BuildBar extends LinearLayout {
         if (icon != null) {
             final ImageView iv = new ImageView(getContext());
             iv.setImageBitmap(icon);
-            b.addView(iv, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            b.addView(iv, new LinearLayout.LayoutParams(dp(34), dp(34)));
         }
 
         final TextView label = new TextView(getContext());
-        label.setText(String.format(Locale.US, "%s\n$%d · %.0fs",
+        label.setText(String.format(Locale.US, "%s\n$%d·%.0fs",
                 nameOf(row.type), (int) row.cost, row.time));
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
         label.setGravity(Gravity.CENTER);
-        // Three lines: two for a long name such as "Anti Infantry Infantry",
-        // one for the price. Two clipped the price off the tall names.
-        label.setLines(3);
+        // Two lines: name over price; long names ellipsize instead of
+        // pushing the price off the tile.
+        label.setLines(2);
+        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         final boolean affordable = row.cost <= Economy.get();
         label.setTextColor(affordable ? 0xffe8e2d0 : 0xff7a8086);
         b.addView(label, new LinearLayout.LayoutParams(
@@ -328,8 +366,8 @@ public class BuildBar extends LinearLayout {
             return true;
         });
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                dp(88), LayoutParams.MATCH_PARENT);
-        lp.rightMargin = dp(6);
+                dp(70), LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(4);
         b.setLayoutParams(lp);
         return b;
     }
@@ -340,7 +378,7 @@ public class BuildBar extends LinearLayout {
             return;
         }
         if (!Economy.spend((int) row.cost)) {
-            status.setText("资金不足：" + nameOf(row.type) + " 需要 $" + (int) row.cost);
+            status.setText("资金不足 " + nameOf(row.type));
             return;
         }
         producing = row.type;

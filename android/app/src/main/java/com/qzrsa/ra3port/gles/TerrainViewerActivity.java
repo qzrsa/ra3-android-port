@@ -209,22 +209,65 @@ public class TerrainViewerActivity extends Activity {
         panel.addView(info);
         root.addView(panel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        // The build sidebar reads the same decoded table as the stats line, so a
-        // button exists only if the game itself has a Command_Construct for it.
-        buildBar = new BuildBar(this, renderer);
-        final FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        barParams.gravity = Gravity.BOTTOM;
-        root.addView(buildBar, barParams);
-        // RA3 layout: the minimap sits at the top of the right sidebar. Tap or
-        // drag it to slide the camera across the map.
+        // RA3 layout: one right-hand sidebar column - minimap on top, the
+        // build bar below it, exactly the retail sidebar's stacking order.
         minimap = new MinimapView(this);
-        final FrameLayout.LayoutParams mapParams = new FrameLayout.LayoutParams(
-                dp(148), dp(148));
-        mapParams.gravity = Gravity.TOP | Gravity.END;
-        mapParams.topMargin = dp(58);
-        mapParams.rightMargin = dp(6);
-        root.addView(minimap, mapParams);
+        buildBar = new BuildBar(this, renderer);
+        final LinearLayout sidebar = new LinearLayout(this);
+        sidebar.setOrientation(LinearLayout.VERTICAL);
+        final android.graphics.drawable.GradientDrawable steel =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0xF21C2229, 0xF00E1216});
+        steel.setStroke(1, 0xFFC8A55A);
+        sidebar.setBackground(steel);
+        sidebar.addView(minimap, new LinearLayout.LayoutParams(dp(150), dp(150)));
+        sidebar.addView(buildBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        final FrameLayout.LayoutParams sidebarParams = new FrameLayout.LayoutParams(
+                dp(166), ViewGroup.LayoutParams.MATCH_PARENT);
+        sidebarParams.gravity = Gravity.END;
+        sidebarParams.topMargin = dp(50);
+        sidebarParams.bottomMargin = dp(8);
+        root.addView(sidebar, sidebarParams);
+        // Bottom-left: the veteran rank meter (RA3's bottom-left gauge).
+        // Decorative placeholder until the experience system lands.
+        final LinearLayout rank = new LinearLayout(this);
+        rank.setOrientation(LinearLayout.HORIZONTAL);
+        rank.setGravity(Gravity.CENTER_VERTICAL);
+        rank.setBackgroundColor(0xF21C2229);
+        rank.setPadding(dp(6), dp(4), dp(6), dp(4));
+        final TextView level = new TextView(this);
+        level.setText("1");
+        level.setGravity(Gravity.CENTER);
+        level.setTextColor(0xFFFFD873);
+        level.setTextSize(14f);
+        level.setTypeface(null, android.graphics.Typeface.BOLD);
+        final android.graphics.drawable.GradientDrawable ring =
+                new android.graphics.drawable.GradientDrawable();
+        ring.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        ring.setColor(0x33181114);
+        ring.setStroke(2, 0xFFC8A55A);
+        level.setBackground(ring);
+        rank.addView(level, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        final android.widget.ProgressBar xp =
+                new android.widget.ProgressBar(this, null,
+                        android.R.attr.progressBarStyleHorizontal);
+        xp.setMax(100);
+        xp.setProgress(0);
+        xp.getProgressDrawable().setColorFilter(0xFFFFD873,
+                android.graphics.PorterDuff.Mode.SRC_IN);
+        final LinearLayout.LayoutParams xpParams = new LinearLayout.LayoutParams(
+                dp(110), dp(10));
+        xpParams.leftMargin = dp(6);
+        rank.addView(xp, xpParams);
+        final FrameLayout.LayoutParams rankParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rankParams.gravity = Gravity.BOTTOM | Gravity.START;
+        rankParams.leftMargin = dp(6);
+        rankParams.bottomMargin = dp(6);
+        root.addView(rank, rankParams);
         setContentView(root);
         // RA3 is a fullscreen game: hide the status and navigation bars and
         // keep them hidden; the sticky-immersive flag reapplies after each
