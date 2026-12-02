@@ -1665,6 +1665,13 @@ int main(int argc, char** argv) {
                     bases.insert(bases.begin(), "sbconyard");
                 } else if (t == "japanconstructionyard") {
                     bases.insert(bases.begin(), "jbconyard");
+                } else if (t == "sovietcommandotech1") {
+                    // The mission-spawned Soviet commando is the generic
+                    // "SUCommando" rig; its type name shares no prefix.
+                    bases.insert(bases.begin(), "sucommando_skn");
+                } else if (t.compare(0, 19, "sovietsupportbomber") == 0) {
+                    // SovietSupportBomber_S07 variants all fly SUBomberAircraft.
+                    bases.insert(bases.begin(), "subomberaircraft_skn");
                 } else if (t.size() > 9 &&
                            (t.compare(t.size() - 9, 9, "wallpiece") == 0 ||
                             t.find("wallsegmentpiece") != std::string::npos)) {

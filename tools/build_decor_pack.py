@@ -25,12 +25,81 @@ import argparse
 import struct
 import sys
 
-from anim_pack import PackEntry, read_pack
+from anim_pack import PackEntry, read_pack, write_pack
 
 TAG_TEXTURE = 0x21E727DA
 TAG_MESH = 0xC2B1A262
 TAG_HIER = 0x61D7EA40
 NON_COLOR = ("_nrm", "_spm", "_srm", "_elec", "_col")
+
+# Container parts that must not be drawn:
+#   *contact_point  - placement helpers baked next to walls, invisible in game
+#   *fill           - the "damaged / under construction" body, a near duplicate
+#                     of the CIV skin sitting in the same box
+#   night_glow      - emissive window overlay, would double-render every pane
+SKIP_PART = ("contact_point", "fill", "night_glow")
+
+# Props whose map name is the city's sidewalk slab. RA3 ships six segment
+# meshes; the map names its own (StPetersburgSidewalk01, HavanaSidewalk04 ...)
+# and no GameObject record ties the two together, so the city prefix is the
+# only handle: St Petersburg build, Havana build, Santa Monica (Allied), Cannes.
+SIDEWALK_BY_CITY = (
+    ("stpetersburg", "st_sidewalksegment01"),
+    ("havana", "hb_sidewalksegment01"),
+    ("santamonic", "am_sidewalksegment01"),
+    ("cannes", "th_sidewalksegment01"),
+)
+SIDEWALK_FALLBACK = "st_sidewalksegment01"
+
+# Map-type city prefixes. The WorldBuilder names scenery per city, and the
+# texture family uses a two letter code: St Petersburg -> ST, Havana -> HV,
+# Santa Monica -> AM, Cannes -> TH.
+CITY_CODE = (
+    ("stpetersburg", "st"),
+    ("leningrad", "st"),
+    ("havana", "hv"),
+    ("santamonic", "am"),
+    ("cannes", "th"),
+)
+
+# Street furniture has no sheet of its own; the city paints all of it out of a
+# shared props atlas. Anything in this list falls back to `<city>_props01`.
+PROP_NOUNS = {
+    "mailbox", "trashcan", "bench", "light", "sign", "busstop", "vendorcart",
+    "hydrant", "treegrate", "phone", "kiosk", "newspaper", "planter", "table",
+    "chainbarrier", "barrier", "crate", "barrel",
+}
+
+# Greenery and rocks repeat across cities with the same noun, so a texture from
+# another city's set is a better stand-in than a flat colour.
+SHARED_NOUNS = {"tree", "bush", "plant", "grass", "rocks", "smallrocks", "flower",
+                "flowers", "shrub", "sidewalk"}
+
+# Noun rewrites that the asset team spelled differently between the object and
+# the sheet it uses.
+NOUN_ALIAS = {
+    "shuttlebuilding": "shuttle",
+    "seawallpiece": "wallpiece",
+    # ST_WALL01..08 are the fortress' stone walls; the only St Petersburg wall
+    # sheet is ST_WallPiece01, which is what the pieces are painted with.
+    "wall": "wallpiece",
+    "smallrocks": "rocks",
+}
+
+
+def split_name(name: str):
+    """('st', 'statue', 4) for 'ST_STATUE04' - city code, noun, trailing index."""
+    low = name.lower()
+    parts = [p for p in low.replace("-", "_").split("_") if p]
+    if not parts:
+        return "", "", 0
+    code = parts[0]
+    rest = "".join(parts[1:])
+    digits = ""
+    while rest and rest[-1].isdigit():
+        digits = rest[-1] + digits
+        rest = rest[:-1]
+    return code, rest, int(digits) if digits else 0
 
 
 def read_records(manifest_path: str):
@@ -120,6 +189,70 @@ def read_payload(fh, bin_file_offset: int, record_offset: int, size: int):
     return blob
 
 
+def build_texture_index(records):
+    """(name -> record) plus (city code, noun) -> [names] for fuzzy lookups."""
+    by_low = {}
+    by_noun = {}
+    for type_hash, name, offset, size in records:
+        low = name.lower()
+        if not low.startswith("texture:") or type_hash != TAG_TEXTURE:
+            continue
+        stem = name[8:]
+        if stem.lower().endswith(NON_COLOR):
+            continue
+        by_low[stem.lower()] = (type_hash, offset, size)
+        code, noun, _idx = split_name(stem)
+        by_noun.setdefault((code, noun), []).append(stem.lower())
+    for names in by_noun.values():
+        names.sort()
+    return by_low, by_noun
+
+
+def pick_texture(key: str, tex_by_low, tex_by_noun) -> str:
+    """Best diffuse sheet for a map object type, or "" when nothing fits.
+
+    Order matters: an exact sheet always wins, then the same city's sheet for
+    the same noun (`ST_STATUE04` -> `ST_Statue01`, every street segment shares
+    `ST_StreetSegment03`), then the city's shared props atlas (`ST_Props01`),
+    and finally - only for greenery and rocks - any city's sheet with that
+    noun, because a Havana bush beats a flat green cube.
+    """
+    key = key.lower()
+    for suffix in ("", "_d", "01", "_01", "02", "_02", "03"):
+        name = key + suffix
+        if name in tex_by_low:
+            return name
+    if "sidewalk" in key:
+        code = next((c for city, c in CITY_CODE if key.startswith(city)), "")
+        for n in range(1, 7):
+            if code:
+                name = "%s_sidewalk%02d" % (code, n)
+                if name in tex_by_low:
+                    return name
+        # No sheet for this city's slabs; any city's paving beats flat grey.
+        for n in range(1, 7):
+            for fallback in ("st_sidewalk%02d" % n, "cs_sidewalk%02d" % n,
+                             "fi_sidewalk%02d" % n):
+                if fallback in tex_by_low:
+                    return fallback
+    code, noun, _idx = split_name(key)
+    for candidate in (noun, NOUN_ALIAS.get(noun, noun)):
+        same_city = tex_by_noun.get((code, candidate))
+        if same_city:
+            return same_city[0]
+    noun = NOUN_ALIAS.get(noun, noun)
+    if noun in PROP_NOUNS:
+        for sheet in ("props01", "props02", "sovietprops01"):
+            name = "%s_%s" % (code, sheet)
+            if name in tex_by_low:
+                return name
+    if noun in SHARED_NOUNS:
+        for (other, other_noun) in sorted(tex_by_noun):
+            if other_noun == noun:
+                return tex_by_noun[(other, other_noun)][0]
+    return ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--wb-big", required=True, help="WBData.big / WBData_12.big")
@@ -127,13 +260,16 @@ def main() -> int:
     ap.add_argument("--object-list", required=True, help="native_probe objectlist output")
     ap.add_argument("--base", help="optional existing RA3MPK05 pack to extend")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--verbose", action="store_true", help="print every sheet choice")
     args = ap.parse_args()
 
     records = read_records(args.manifest)
     by_name = {}
     for type_hash, name, offset, size in records:
         by_name.setdefault(name.lower(), (type_hash, offset, size))
-    print(f"manifest: {len(records)} records, {len(by_name)} names", flush=True)
+    tex_by_low, tex_by_noun = build_texture_index(records)
+    print(f"manifest: {len(records)} records, {len(by_name)} names, "
+          f"{len(tex_by_low)} diffuse sheets", flush=True)
 
     bin_offset, bin_size = big_entry_offset(args.wb_big, "data\\worldbuilder.bin")
     print(f"worldbuilder.bin at {bin_offset}, {bin_size} bytes", flush=True)
@@ -151,62 +287,101 @@ def main() -> int:
         print(f"base pack: {len(entries)} entries", flush=True)
     existing = {e.kind.lower() for e in entries}
 
+    all_names = list(by_name)
+    part_prefix = {}
+    for name in all_names:
+        if not name.startswith("w3dmesh:"):
+            continue
+        dot = name.find(".", 8)
+        if dot > 0:
+            part_prefix.setdefault(name[8:dot], []).append(name)
+
+    def parts_for(stem: str):
+        """Container parts of `stem`, minus helpers, in a stable order."""
+        chosen = []
+        for name in sorted(part_prefix.get(stem, [])):
+            part = name.split(".", 1)[1]
+            if any(word in part for word in SKIP_PART):
+                continue
+            chosen.append(name)
+        return chosen
+
+    def resolve(key: str):
+        """(list of mesh record names, texture stem) for a map object type."""
+        single = by_name.get("w3dmesh:" + key)
+        if single:
+            return ["w3dmesh:" + key], key
+        parts = parts_for(key)
+        if parts:
+            return parts, key
+        # Map types such as ST_building05_01 are skins of the base container;
+        # the suffix picks the diffuse sheet, not another mesh.
+        for tail in ("_01", "_02", "_03", "_04", "_05"):
+            if key.endswith(tail):
+                base = key[: -len(tail)]
+                parts = parts_for(base)
+                if parts:
+                    return parts, key
+                if by_name.get("w3dmesh:" + base):
+                    return ["w3dmesh:" + base], key
+        if "sidewalk" in key:
+            for city, segment in SIDEWALK_BY_CITY:
+                if key.startswith(city) and by_name.get("w3dmesh:" + segment):
+                    return ["w3dmesh:" + segment], key
+            if by_name.get("w3dmesh:" + SIDEWALK_FALLBACK):
+                return ["w3dmesh:" + SIDEWALK_FALLBACK], key
+        return [], key
+
     added = 0
     with_textures = 0
+    multi_part = 0
     unresolved = []
     with open(args.wb_big, "rb") as fh:
         for name in names:
             key = name.lower()
             if key in existing:
                 continue
-            mesh = by_name.get("w3dmesh:" + key)
-            if not mesh:
+            mesh_names, tex_key = resolve(key)
+            if not mesh_names:
                 unresolved.append(name)
                 continue
-            mesh_blob = read_payload(fh, bin_offset, mesh[1], mesh[2])
+            meshes = []
+            for mesh_name in mesh_names:
+                rec = by_name.get(mesh_name)
+                if not rec:
+                    continue
+                meshes.append(read_payload(fh, bin_offset, rec[1], rec[2]))
+            if not meshes:
+                unresolved.append(name)
+                continue
+            if len(meshes) > 1:
+                multi_part += 1
             tex_blob = b""
             hier_blob = b""
-            for suffix in ("", "_d", "01", "02"):
-                tex = by_name.get("texture:" + key + suffix)
-                if tex and tex[0] == TAG_TEXTURE and not key.endswith(NON_COLOR):
-                    tex_blob = read_payload(fh, bin_offset, tex[1], tex[2])
-                    with_textures += 1
-                    break
+            tex_name = pick_texture(tex_key, tex_by_low, tex_by_noun)
+            if tex_name:
+                rec = tex_by_low[tex_name]
+                tex_blob = read_payload(fh, bin_offset, rec[1], rec[2])
+                with_textures += 1
+                if args.verbose and tex_name.lower() != tex_key:
+                    print(f"  sheet {name} <- {tex_name}", flush=True)
             for candidate in (key + "_skl", key):
                 hier = by_name.get("w3dhierarchy:" + candidate)
                 if hier and hier[0] == TAG_HIER:
-                    hier_blob = read_payload(fh, bin_offset, hier[1], hier[2])
+                    if len(meshes) == 1:
+                        hier_blob = read_payload(fh, bin_offset, hier[1], hier[2])
                     break
-            entries.append(PackEntry(name, mesh_blob, tex_blob, hier_blob, []))
+            entries.append(PackEntry(name, meshes, tex_blob, hier_blob, []))
             existing.add(key)
             added += 1
 
-    with open(args.out, "wb") as fh:
-        fh.write(b"RA3MPK05")
-        fh.write(struct.pack("<I", len(entries)))
-        for entry in entries:
-            kind = entry.kind.encode("latin1")
-            fh.write(struct.pack("<H", len(kind)))
-            fh.write(kind)
-            fh.write(struct.pack("<III", len(entry.mesh), len(entry.tex), len(entry.hier)))
-            fh.write(struct.pack("<H", len(entry.clips)))
-            for clip_name, blob in entry.clips:
-                encoded = clip_name.encode("latin1")
-                fh.write(struct.pack("<IH", len(blob), len(encoded)))
-                fh.write(encoded)
-        for entry in entries:
-            fh.write(entry.mesh)
-            fh.write(entry.tex)
-            fh.write(entry.hier)
-            for _, blob in entry.clips:
-                fh.write(blob)
+    write_pack(args.out, entries)
 
-    print(f"wrote {args.out}: {len(entries)} entries, +{added} decorations, "
-          f"{with_textures} with texture, {len(unresolved)} unresolved", flush=True)
-    for name in unresolved[:12]:
+    print(f"wrote {args.out}: {len(entries)} entries, +{added} decorations "
+          f"({multi_part} multi-part), {with_textures} with texture, "
+          f"{len(unresolved)} unresolved", flush=True)
+    for name in unresolved:
         print(f"  no worldbuilder mesh: {name}", flush=True)
-    if len(unresolved) > 12:
-        print(f"  ... and {len(unresolved) - 12} more", flush=True)
     return 0
 
 

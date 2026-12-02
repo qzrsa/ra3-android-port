@@ -18,8 +18,9 @@
 #       s01_anim.pak
 #
 # The pack is what the app loads through `--es modelpack`. A pack built for one
-# map carries only that map's object types, which is what keeps it small: the
-# campaign level here needs 18 types / 7 MB against the 36-type tutorial pack.
+# map carries only that map's object types: the Leningrad campaign level needs
+# 144 types (20 units/buildings + 124 WorldBuilder props) and about 59 MB once
+# every prop carries a diffuse sheet.
 set -euo pipefail
 
 if [ $# -lt 5 ] || [ $# -gt 6 ]; then
@@ -34,6 +35,14 @@ MAPENTRY=$4
 OUT=$5
 WBDATA=${6-}
 
+# The map archive usually lives next to the game data, but a trimmed map .big
+# kept elsewhere is common while iterating. Accept an absolute path instead of
+# gluing it onto $DATA.
+case "$MAPBIG" in
+    /*|[A-Za-z]:[\/]*) MAPPATH="$MAPBIG" ;;
+    *) MAPPATH="$DATA/$MAPBIG" ;;
+esac
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PROBE="$ROOT/native/native_probe.exe"
 [ -x "$PROBE" ] || PROBE="$ROOT/native/native_probe"
@@ -42,7 +51,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 echo "== 1/4 resolve types from $MAPENTRY"
 "$PROBE" modelpack "$DATA/$STATIC" 'data\static.manifest' 'data\static.bin' \
-    "$DATA/$MAPBIG" "$MAPENTRY" "$WORK/raw.pak"
+    "$MAPPATH" "$MAPENTRY" "$WORK/raw.pak"
 
 echo "== 2/4 attach clip sets"
 # anim_pack.py needs the decompressed streams; both are RefPack inside the .big.
@@ -56,7 +65,7 @@ python3 "$ROOT/tools/anim_pack.py" \
 
 if [ -n "$WBDATA" ]; then
     echo "== 3/4 add WorldBuilder scenery from $WBDATA"
-    "$PROBE" objectlist "$DATA/$MAPBIG" "$MAPENTRY" > "$WORK/objects.txt"
+    "$PROBE" objectlist "$MAPPATH" "$MAPENTRY" > "$WORK/objects.txt"
     "$PROBE" stream "$DATA/$WBDATA" 'data\worldbuilder.manifest' \
         "$WORK/wb.manifest" >/dev/null
     python3 "$ROOT/tools/build_decor_pack.py" \

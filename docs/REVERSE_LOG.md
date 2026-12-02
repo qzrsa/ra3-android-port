@@ -1698,3 +1698,40 @@ ap_miragetree01             -> 无 Texture: 记录（伪装树纯色网格）
 雕像与街道分段。33–41 fps / skin 15 us，无 FATAL；V28 框选 2 个单位、
 两次路径追加回归通过。对比图 `docs/decor-scenery.png`。余下 58 个类型是
 环境音、waypoint 或确实无资产的类型，继续跳过。
+
+## V32 — 容器子网格、贴图回填与人行道（2026-12-02）
+
+V31 余下的 58 个类型并不都是「无资产」。逐条对 `worldbuilder` 清单后分成三类：
+
+- **容器**：`ST_Building01`、`ST_Hotel_01`、`ST_LENINGRADHERMITAGE0x`、
+  `ST_LENINGRADMISSILEBASE_0x`、`ST_LeningradFortressWall_0x`、`OD_APARTMENTS01`、
+  `YU_ShuttleBus01`（33 个部件）等 40 种，网格是 `W3DMesh:<名字>.<部件>`
+  而不是 `W3DMesh:<名字>`，早先按整名查找自然落空。
+- **变体**：`ST_building05_01/_02` 只是 `ST_building05` 换一张皮肤，名字后缀
+  指的是贴图不是网格。
+- **人行道**：`StPetersburgSidewalk01`、`HavanaSidewalk04` 等 8 种在清单里
+  没有任何同名记录，只有 6 个 `*_SIDEWALKSEGMENT*` 网格，按城市前缀取用。
+
+包格式升到 `RA3MPK06`：条目头从「一个 mesh 长度」改成「部件数 + 各部件长度」，
+JNI 侧 `parse_entry_mesh()` 把各部件顶点拼进同一缓冲、索引按顶点数偏移，
+骨架只作用于蒙皮部件。实测部件坐标已在容器空间（公交车身 x −12..7、车门在
+x≈0、侧窗 x=7.7），无需逐部件矩阵。`*FILL*`（施工/破损壳）、`*contact_point*`
+（定位辅助）、`*night_glow*`（发光窗叠加）三类部件丢弃，避免同一体积画两遍。
+
+贴图回填从 12/124 提到 122/124，用的是四级匹配：同名 → 同城市同名词
+（`ST_STATUE04`→`ST_Statue01`、22 段街道共用 `ST_StreetSegment03`）→
+同城市共享道具图集（`ST_Props01`）→ 跨城市同名词（仅植被/岩石）。
+只留两个无贴图：`AP_MIRAGETREE01`（资产本就没有）与 `HV_FOUNTAIN01`（无喷泉图）。
+
+另外两处渲染修正：
+
+- `ModelPass` 改为逐模型 alpha 裁剪：透明占比 2%–90% 的图集按 cutout 处理，
+  颜色向透明区扩散但保留 alpha，城墙拱洞、栏杆、树叶因此是真镂空而不是黑块；
+  角色图集仍走原来的「填满 alpha」路径，否则士兵会变成筛子。
+- `tools/build_map_pack.sh` 支持绝对路径的地图 `.big`，不必先拷进 Data 目录。
+
+**实机。** `192.168.11.111:5555`：模型包 99→144 类型 / 177,229 面 / 59 MB，
+加载 1.5 s，30–33 fps / skin 15–16 us，无 FATAL；V28 框选 2 个单位、两次
+路径追加回归通过。对比图 `docs/decor-textures.png`、街景 `docs/decor-street.png`。
+余下 13 个类型确认无网格：导航目标、7 个环境音、`CampaignSequencer`，以及
+3 个 `Road:` 贴地标线（属地形贴花，不是网格）。

@@ -485,3 +485,46 @@ Rocketeer / Trooper / Conscript / Commando / Spy` 结尾（或含 `commando`
 skin 15 us，无 FATAL，V28 框选与两段路径回归通过（框选 2 个单位、两次追加）。
 剩下 58 个类型仍无网格：环境音、waypoint、导航目标，以及少数确实无资产的
 人行道/别墅建筑，保持跳过是正确的。
+
+## 10. 容器、部件与人行道（V32）
+
+RA3 的建筑与街景是「容器 + 部件」结构：`ST_Building01` 对应一个
+`W3DContainer`，真正的几何是 `W3DMesh:ST_BUILDING01.NEWSKIN_CIV01` 与
+`W3DMesh:ST_BUILDING01.NEWSKIN_FILL01` 这类带点号的记录。V31 之前按整名
+查找，40 种容器型装饰物因此全部落空，场景里只剩树和雕像。
+
+包格式 `RA3MPK06` 的条目头变成「部件数 + 各部件长度」，其余布局照旧：
+
+```
+u16 kind_len, kind, u16 part_count, u32 part_len[part_count],
+u32 tex_len, u32 hier_len, u16 clip_count, [u32 size, u16 name_len, name]...
+```
+
+JNI 的 `parse_entry_mesh()` 逐部件解析、累加顶点、索引整体偏移，因此下游只看到
+一个网格。部件坐标本来就是容器空间（`YU_ShuttleBus01` 车身 x −12..7，车门
+x≈0，侧窗 x=7.7），不需要逐部件矩阵；只有蒙皮部件才需要骨架，先 `bake_rest_pose`
+再拼接。
+
+挑选部件时丢掉三类：`*FILL*` 是施工/破损的替身壳，和外墙占同一体积；
+`*contact_point*` 是城墙摆位辅助体；`*night_glow*` 是窗户发光叠加面。
+
+贴图按四级匹配回填，从 12/124 提到 122/124：
+
+1. 同名（含 `_d` / `_01` 变体）；
+2. 同城市代码 + 同名词，任意编号——22 段街道都用 `ST_StreetSegment03`，
+   4 座雕像都用 `ST_Statue01`，三座冬宫都用 `ST_LeningradHermitage`；
+3. 同城市的共享道具图集 `ST_Props01`（邮箱、垃圾桶、路灯、长椅）；
+4. 跨城市同名词，只对植被与岩石开放（哈瓦那的灌木好过一块纯绿方块）。
+
+人行道单独处理：地图里的 `StPetersburgSidewalk01`、`HavanaSidewalk04` 在清单里
+没有同名网格，只有 6 个 `*_SIDEWALKSEGMENT*`，按城市前缀取（ST/HB/AM/TH），
+贴图取该城市的 `*_Sidewalk0x`，这就是 1,900 多个实例的街道边线。
+
+**Alpha。** 之前的 `fillTransparent()` 会把透明像素的 alpha 也写成 255，这在
+角色图集上是必需的（约八成 UV 落在空区），但用在城墙、栏杆、树叶上就把镂空
+糊成黑块。现在按图集统计透明占比：2%–90% 的图集按 cutout 处理，颜色向透明区
+扩散但保留 alpha，着色器 `discard` 掉；角色图集仍走填满路径。逐模型的开关放在
+`modelAlphaTest[]`，绘制时逐模型上传 `uAlphaTest`。
+
+实测：模型包 144 类型 / 177,229 面 / 59 MB，加载 1.5 s，30–33 fps、
+skin 15 us；对比图 `docs/decor-textures.png` 与街景 `docs/decor-street.png`。

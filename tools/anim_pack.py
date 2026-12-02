@@ -107,25 +107,49 @@ def read_records(manifest_path: str):
 
 
 class PackEntry:
-    __slots__ = ("kind", "mesh", "tex", "hier", "clips")
+    """One object type: N mesh parts, one diffuse sheet, optional skeleton.
+
+    RA3 splits a building or vehicle into a `W3DContainer` plus one `W3DMesh`
+    record per part (`ST_BUILDING01.NEWSKIN_CIV01`, ...). Units collapse to a
+    single part, scenery props often have two or three, and the shuttle bus has
+    33. Parts share the container's model space - their bounding boxes already
+    sit side by side - so the renderer can concatenate them without applying
+    any per-part transform.
+    """
+
+    __slots__ = ("kind", "meshes", "tex", "hier", "clips")
 
     def __init__(self, kind, mesh, tex, hier, clips):
         self.kind = kind
-        self.mesh = mesh
+        self.meshes = list(mesh) if isinstance(mesh, (list, tuple)) else [mesh]
         self.tex = tex
         self.hier = hier
         self.clips = clips          # [(name, blob)]
 
+    @property
+    def mesh(self):
+        """First part; keeps the single-part callers unchanged."""
+        return self.meshes[0] if self.meshes else b""
+
+    @property
+    def mesh_bytes(self):
+        return sum(len(m) for m in self.meshes)
+
 
 def read_pack(path: str):
-    """Parse a model pack. Handles every format the runtime still accepts."""
+    """Parse a model pack. Handles every format the runtime still accepts.
+
+    RA3MPK06 adds a part list per entry (multi-mesh containers); the older
+    formats describe exactly one mesh, which is read as a single part.
+    """
     data = open(path, "rb").read()
     magic = data[:8].decode("latin1")
-    if magic not in ("RA3MPK02", "RA3MPK03", "RA3MPK04", "RA3MPK05"):
+    if magic not in ("RA3MPK02", "RA3MPK03", "RA3MPK04", "RA3MPK05", "RA3MPK06"):
         raise SystemExit(f"{path}: unknown pack magic {magic!r}")
+    v6 = magic == "RA3MPK06"
     v3 = magic in ("RA3MPK03", "RA3MPK04", "RA3MPK05")
     v4 = magic in ("RA3MPK04", "RA3MPK05")
-    v5 = magic == "RA3MPK05"
+    v5 = magic in ("RA3MPK05", "RA3MPK06")
     field_bytes = 16 if v3 else 12
     count = struct.unpack_from("<I", data, 8)[0]
     pos = 12
@@ -135,12 +159,22 @@ def read_pack(path: str):
         pos += 2
         kind = data[pos:pos + name_len].decode("latin1")
         pos += name_len
-        mesh_size, tex_size, hier_size = struct.unpack_from("<III", data, pos)
+        if v6:
+            part_count = struct.unpack_from("<H", data, pos)[0]
+            pos += 2
+            part_sizes = list(struct.unpack_from("<%dI" % part_count, data, pos))
+            pos += 4 * part_count
+            tex_size, hier_size = struct.unpack_from("<II", data, pos)
+            pos += 8
+            mesh_sizes = part_sizes
+        else:
+            mesh_size, tex_size, hier_size = struct.unpack_from("<III", data, pos)
+            mesh_sizes = [mesh_size]
         anim_size = 0
         clip = ""
         clip_specs = []
         if v5:
-            pos += 12
+            pos += 0 if v6 else 12
             clip_count = struct.unpack_from("<H", data, pos)[0]
             pos += 2
             for _ in range(clip_count):
@@ -158,13 +192,15 @@ def read_pack(path: str):
                 pos += clip_len
         else:
             pos += field_bytes
-        heads.append((kind, mesh_size, tex_size, hier_size, anim_size, clip, clip_specs))
+        heads.append((kind, mesh_sizes, tex_size, hier_size, anim_size, clip, clip_specs))
 
     entries = []
-    for kind, mesh_size, tex_size, hier_size, anim_size, clip, clip_specs in heads:
+    for kind, mesh_sizes, tex_size, hier_size, anim_size, clip, clip_specs in heads:
         at = pos
-        mesh = data[at:at + mesh_size]
-        at += mesh_size
+        meshes = []
+        for size in mesh_sizes:
+            meshes.append(data[at:at + size])
+            at += size
         tex = data[at:at + tex_size]
         at += tex_size
         hier = data[at:at + hier_size]
@@ -178,8 +214,35 @@ def read_pack(path: str):
             clips.append((clip, data[at:at + anim_size]))
             at += anim_size
         pos = at
-        entries.append(PackEntry(kind, mesh, tex, hier, clips))
+        entries.append(PackEntry(kind, meshes, tex, hier, clips))
     return magic, entries
+
+
+def write_pack(path: str, entries) -> None:
+    """Write RA3MPK06: entries carry a part list instead of one mesh blob."""
+    with open(path, "wb") as fh:
+        fh.write(b"RA3MPK06")
+        fh.write(struct.pack("<I", len(entries)))
+        for entry in entries:
+            kind = entry.kind.encode("latin1")
+            fh.write(struct.pack("<H", len(kind)))
+            fh.write(kind)
+            fh.write(struct.pack("<H", len(entry.meshes)))
+            for mesh in entry.meshes:
+                fh.write(struct.pack("<I", len(mesh)))
+            fh.write(struct.pack("<II", len(entry.tex), len(entry.hier)))
+            fh.write(struct.pack("<H", len(entry.clips)))
+            for name, blob in entry.clips:
+                encoded = name.encode("latin1")
+                fh.write(struct.pack("<IH", len(blob), len(encoded)))
+                fh.write(encoded)
+        for entry in entries:
+            for mesh in entry.meshes:
+                fh.write(mesh)
+            fh.write(entry.tex)
+            fh.write(entry.hier)
+            for _, blob in entry.clips:
+                fh.write(blob)
 
 
 def strip_skin(stem: str) -> str:
@@ -195,7 +258,7 @@ def main() -> int:
     ap.add_argument("--static-bin", required=True, help="decompressed data\\static.bin")
     ap.add_argument("--manifest", required=True, help="decompressed data\\static.manifest")
     ap.add_argument("--pack", required=True, help="model pack to upgrade")
-    ap.add_argument("--out", required=True, help="RA3MPK05 pack to write")
+    ap.add_argument("--out", required=True, help="RA3MPK06 pack to write")
     args = ap.parse_args()
 
     print("reading manifest ...", flush=True)
@@ -248,27 +311,10 @@ def main() -> int:
                 missing.append(f"{entry.kind} <- {stem} (no clip)")
         out.append(PackEntry(entry.kind, entry.mesh, entry.tex, entry.hier, clips))
 
-    with open(args.out, "wb") as fh:
-        # RA3MPK05 carries a clip table per entry: the runtime needs both the
-        # blobs and their names to tell a one-shot build from a looping idle.
-        fh.write(b"RA3MPK05")
-        fh.write(struct.pack("<I", len(out)))
-        for entry in out:
-            kind = entry.kind.encode("latin1")
-            fh.write(struct.pack("<H", len(kind)))
-            fh.write(kind)
-            fh.write(struct.pack("<III", len(entry.mesh), len(entry.tex), len(entry.hier)))
-            fh.write(struct.pack("<H", len(entry.clips)))
-            for name, blob in entry.clips:
-                encoded = name.encode("latin1")
-                fh.write(struct.pack("<IH", len(blob), len(encoded)))
-                fh.write(encoded)
-        for entry in out:
-            fh.write(entry.mesh)
-            fh.write(entry.tex)
-            fh.write(entry.hier)
-            for _, blob in entry.clips:
-                fh.write(blob)
+    # RA3MPK06 carries a clip table per entry plus the part list: the runtime
+    # needs both the blobs and their names to tell a one-shot build from a
+    # looping idle, and needs the parts to keep a container in one piece.
+    write_pack(args.out, out)
 
     clips_total = sum(len(e.clips) for e in out)
     print(f"wrote {args.out}: {len(out)} entries, {attached} animated, "

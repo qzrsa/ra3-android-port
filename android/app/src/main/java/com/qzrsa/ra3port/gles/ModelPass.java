@@ -87,6 +87,8 @@ public final class ModelPass {
     private int uTexture = -1;
     private int uTextured = -1;
     private int uAlphaTest = -1;
+    /** 1 = discard texels with alpha < 0.5 for this model (cutout sheets). */
+    private float[] modelAlphaTest;
     private int uTint = -1;
     private int uVoid = -1;
     private int uMono = -1;
@@ -261,6 +263,79 @@ public final class ModelPass {
         if (cur != rgba) System.arraycopy(cur, 0, rgba, 0, rgba.length);
     }
 
+    /**
+     * Spreads colour into the transparent texels but leaves alpha alone, for
+     * cutout sheets (walls with arch openings, fences, foliage): the RGB gutter
+     * keeps mip filtering from pulling black into the edges, while alpha=0 is
+     * still there for the shader to discard. Filling alpha the way characters
+     * need would paint those openings solid.
+     */
+    private static void fillTransparentKeepAlpha(byte[] rgba, int w, int h) {
+        final int n = w * h;
+        boolean[] have = new boolean[n];
+        for (int i = 0; i < n; ++i) have[i] = (rgba[i * 4 + 3] & 0xff) >= 8;
+        byte[] cur = rgba;
+        byte[] next = new byte[rgba.length];
+        boolean[] nextHave = new boolean[n];
+        boolean[] have2;
+        for (int pass = 0; pass < 8; ++pass) {
+            boolean changed = false;
+            System.arraycopy(cur, 0, next, 0, cur.length);
+            System.arraycopy(have, 0, nextHave, 0, n);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    final int cell = y * w + x;
+                    if (have[cell]) continue;
+                    int r = 0, g = 0, b = 0, count = 0;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        final int yy = y + dy;
+                        if (yy < 0 || yy >= h) continue;
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            final int xx = x + dx;
+                            if (xx < 0 || xx >= w) continue;
+                            final int nb = yy * w + xx;
+                            if (!have[nb]) continue;
+                            final int q = nb * 4;
+                            r += cur[q] & 0xff;
+                            g += cur[q + 1] & 0xff;
+                            b += cur[q + 2] & 0xff;
+                            ++count;
+                        }
+                    }
+                    if (count == 0) continue;
+                    final int o = cell * 4;
+                    next[o] = (byte) (r / count);
+                    next[o + 1] = (byte) (g / count);
+                    next[o + 2] = (byte) (b / count);
+                    // alpha stays 0 on purpose: this texel is a hole.
+                    nextHave[cell] = true;
+                    changed = true;
+                }
+            }
+            final byte[] swapBytes = cur;
+            cur = next;
+            next = swapBytes;
+            final boolean[] swapHave = have;
+            // `have`/`nextHave` are separate arrays, so the swap is real.
+            System.arraycopy(nextHave, 0, swapHave, 0, n);
+            have2 = swapHave;
+            have = nextHave;
+            nextHave = have2;
+            if (!changed) break;
+        }
+        if (cur != rgba) System.arraycopy(cur, 0, rgba, 0, rgba.length);
+    }
+
+    /** Fraction of texels whose alpha is (nearly) zero. */
+    private static float transparentFraction(byte[] rgba) {
+        int clear = 0;
+        final int texels = rgba.length / 4;
+        for (int i = 0; i < texels; ++i) {
+            if ((rgba[i * 4 + 3] & 0xff) < 8) ++clear;
+        }
+        return texels == 0 ? 0f : (float) clear / texels;
+    }
+
     private int modelCount;
     private FloatBuffer[] buffers;
     private ByteBuffer[] rawBuffers;   // same memory as buffers, addressable by JNI
@@ -344,6 +419,7 @@ public final class ModelPass {
         java.util.Arrays.fill(modelTint, 1f);
         modelMono = new float[modelCount];
         modelVoid = new float[modelCount * 3];
+        modelAlphaTest = new float[modelCount];
         java.util.Arrays.fill(modelVoid, 0.52f);
         animatedModels = 0;
         // Slot buffers are sized from the instance list at draw time, which is
@@ -435,7 +511,19 @@ public final class ModelPass {
                 modelVoid[i * 3] = voidScratch[0];
                 modelVoid[i * 3 + 1] = voidScratch[1];
                 modelVoid[i * 3 + 2] = voidScratch[2];
-                fillTransparent(texPixels[i], texSize[i][0], texSize[i][1]);
+                // Scenery sheets punch holes (arch openings, railings, leaves)
+                // by alpha, so those must keep their alpha and be discarded in
+                // the shader. Character sheets go the other way - a fifth of
+                // their UVs sit in the empty gutter, so filling it in is what
+                // keeps a soldier from turning into a sieve.
+                final float clear = transparentFraction(texPixels[i]);
+                final boolean cutout = modelMono[i] < 0.5f && clear > 0.02f && clear < 0.9f;
+                modelAlphaTest[i] = cutout ? 1f : 0f;
+                if (cutout) {
+                    fillTransparentKeepAlpha(texPixels[i], texSize[i][0], texSize[i][1]);
+                } else {
+                    fillTransparent(texPixels[i], texSize[i][0], texSize[i][1]);
+                }
                 final ByteBuffer pixels = ByteBuffer.allocateDirect(texPixels[i].length)
                         .order(ByteOrder.nativeOrder());
                 pixels.put(texPixels[i]).position(0);
@@ -822,6 +910,8 @@ public final class ModelPass {
 
             if (textureIds[model] != 0) {
                 GLES20.glUniform1f(uTextured, 1f);
+                GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null
+                        ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
                 if (modelTint != null) {
                     GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
@@ -834,6 +924,7 @@ public final class ModelPass {
                 }
             } else {
                 GLES20.glUniform1f(uTextured, 0f);
+                GLES20.glUniform1f(uAlphaTest, 0f);
             }
 
             vb.position(0);

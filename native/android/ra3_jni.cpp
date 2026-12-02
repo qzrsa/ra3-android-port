@@ -554,9 +554,14 @@ struct PackClip {
 
 struct PackEntry {
     std::string type;
-    uint32_t mesh_off = 0, mesh_size = 0;
+    uint32_t mesh_off = 0, mesh_size = 0;   // first part; scenery adds more
     uint32_t tex_off = 0, tex_size = 0;
     uint32_t hier_off = 0, hier_size = 0;
+    // RA3MPK06 lists every container part. Units leave this at one entry, a
+    // building carries its CIV skin (fill/night skins are stripped by the
+    // packer), and YU_ShuttleBus01 has 33.
+    std::vector<uint32_t> part_off;
+    std::vector<uint32_t> part_size;
     std::vector<PackClip> clips;
 };
 
@@ -573,7 +578,8 @@ const PackData* load_pack(const std::string& path) {
     PackData* pack = new PackData();
     pack->data = read_file(path);
     const std::vector<uint8_t>& d = pack->data;
-    const bool v5 = d.size() >= 12 && std::memcmp(d.data(), "RA3MPK05", 8) == 0;
+    const bool v6 = d.size() >= 12 && std::memcmp(d.data(), "RA3MPK06", 8) == 0;
+    const bool v5 = v6 || (d.size() >= 12 && std::memcmp(d.data(), "RA3MPK05", 8) == 0);
     const bool v4 = v5 || (d.size() >= 12 && std::memcmp(d.data(), "RA3MPK04", 8) == 0);
     const bool newer = v4 || (d.size() >= 12 && std::memcmp(d.data(), "RA3MPK03", 8) == 0);
     const bool older = d.size() >= 12 && std::memcmp(d.data(), "RA3MPK02", 8) == 0;
@@ -598,12 +604,30 @@ const PackData* load_pack(const std::string& path) {
         pos += name_len;
         PackEntry& entry = pack->entries[i];
         uint32_t anim_size = 0;
-        std::memcpy(&entry.mesh_size, d.data() + pos, 4);
-        std::memcpy(&entry.tex_size, d.data() + pos + 4, 4);
-        std::memcpy(&entry.hier_size, d.data() + pos + 8, 4);
+        if (v6) {
+            if (pos + 2 > d.size()) { good = false; break; }
+            uint16_t part_count = 0;
+            std::memcpy(&part_count, d.data() + pos, 2);
+            pos += 2;
+            if (part_count == 0 || pos + 4u * part_count + 8 > d.size()) { good = false; break; }
+            entry.part_size.resize(part_count);
+            for (uint16_t p = 0; p < part_count; ++p) {
+                std::memcpy(&entry.part_size[p], d.data() + pos + 4u * p, 4);
+            }
+            pos += 4u * part_count;
+            std::memcpy(&entry.tex_size, d.data() + pos, 4);
+            std::memcpy(&entry.hier_size, d.data() + pos + 4, 4);
+            pos += 8;
+            entry.mesh_size = entry.part_size[0];
+        } else {
+            std::memcpy(&entry.mesh_size, d.data() + pos, 4);
+            std::memcpy(&entry.tex_size, d.data() + pos + 4, 4);
+            std::memcpy(&entry.hier_size, d.data() + pos + 8, 4);
+            entry.part_size.assign(1, entry.mesh_size);
+        }
         if (v5) {
             // v5 has no single anim slot: the clip table follows the sizes.
-            pos += 12;
+            if (!v6) pos += 12;
             if (pos + 2 > d.size()) { good = false; break; }
             uint16_t clip_count = 0;
             std::memcpy(&clip_count, d.data() + pos, 2);
@@ -649,11 +673,17 @@ const PackData* load_pack(const std::string& path) {
     }
     for (uint32_t i = 0; i < count && good; ++i) {
         PackEntry& e = pack->entries[i];
-        size_t need = static_cast<size_t>(e.mesh_size) + e.tex_size + e.hier_size;
+        size_t mesh_total = 0;
+        for (uint32_t size : e.part_size) mesh_total += size;
+        size_t need = mesh_total + e.tex_size + e.hier_size;
         for (const PackClip& c : e.clips) need += c.size;
         if (pos + need > d.size()) { good = false; break; }
+        e.part_off.resize(e.part_size.size());
         e.mesh_off = static_cast<uint32_t>(pos);
-        pos += e.mesh_size;
+        for (size_t p = 0; p < e.part_size.size(); ++p) {
+            e.part_off[p] = static_cast<uint32_t>(pos);
+            pos += e.part_size[p];
+        }
         e.tex_off = static_cast<uint32_t>(pos);
         pos += e.tex_size;
         e.hier_off = static_cast<uint32_t>(pos);
@@ -678,6 +708,68 @@ std::vector<uint8_t> blob(const PackData& pack, uint32_t off, uint32_t size) {
     return std::vector<uint8_t>(pack.data.begin() + off, pack.data.begin() + end);
 }
 
+// RA3 splits a building or prop into a W3DContainer plus one W3DMesh per part
+// (`ST_BUILDING01.NEWSKIN_CIV01`, `YU_SHUTTLEBUS01.BUS_BODY`, ...). The parts
+// are authored in the container's own space - the bus body spans x -12..7 and
+// its doors sit at x 0 - so they can be concatenated with a vertex offset and
+// no per-part matrix. Everything downstream then sees one mesh, which keeps the
+// single-mesh path untouched for units.
+ra3::W3dMesh parse_entry_mesh(const PackData& pack, const PackEntry& entry,
+                              const ra3::W3dHierarchy* hierarchy) {
+    ra3::W3dMesh merged;
+    const size_t parts = entry.part_off.empty() ? 1 : entry.part_off.size();
+    bool first_part = true;
+    for (size_t p = 0; p < parts; ++p) {
+        const uint32_t off = entry.part_off.empty() ? entry.mesh_off : entry.part_off[p];
+        const uint32_t size = entry.part_off.empty() ? entry.mesh_size : entry.part_size[p];
+        ra3::W3dMesh part = ra3::parse_w3d_mesh(blob(pack, off, size));
+        if (!part.ok) continue;
+        if (hierarchy != nullptr && !part.skins.empty()) ra3::bake_rest_pose(*hierarchy, part);
+        if (first_part) {
+            merged.ok = true;
+            merged.mesh_count = 0;
+            merged.header_size = part.header_size;
+            merged.stride = part.stride;
+            merged.declaration = part.declaration;
+            merged.shader = part.shader;
+            merged.params = part.params;
+            for (int i = 0; i < 3; ++i) {
+                merged.bbox_min[i] = part.bbox_min[i];
+                merged.bbox_max[i] = part.bbox_max[i];
+            }
+            merged.radius = part.radius;
+            merged.data_min[0] = 1e30f; merged.data_min[1] = 1e30f; merged.data_min[2] = 1e30f;
+            merged.data_max[0] = -1e30f; merged.data_max[1] = -1e30f; merged.data_max[2] = -1e30f;
+            first_part = false;
+        } else {
+            for (int i = 0; i < 3; ++i) {
+                merged.bbox_min[i] = std::min(merged.bbox_min[i], part.bbox_min[i]);
+                merged.bbox_max[i] = std::max(merged.bbox_max[i], part.bbox_max[i]);
+            }
+        }
+        const uint32_t base_vertex = static_cast<uint32_t>(merged.vertices.size());
+        merged.vertices.insert(merged.vertices.end(), part.vertices.begin(), part.vertices.end());
+        if (!part.skins.empty()) {
+            merged.skins.insert(merged.skins.end(), part.skins.begin(), part.skins.end());
+        } else if (!merged.skins.empty()) {
+            merged.skins.resize(merged.vertices.size());
+        }
+        for (uint32_t index : part.indices) merged.indices.push_back(index + base_vertex);
+        merged.triangle_count += part.triangle_count;
+        for (size_t i = 0; i < part.vertices.size(); ++i) {
+            const auto& v = part.vertices[i];
+            const float pos[3] = {v.px, v.py, v.pz};
+            for (int k = 0; k < 3; ++k) {
+                if (pos[k] < merged.data_min[k]) merged.data_min[k] = pos[k];
+                if (pos[k] > merged.data_max[k]) merged.data_max[k] = pos[k];
+            }
+        }
+    }
+    merged.vertex_count = static_cast<uint32_t>(merged.vertices.size());
+    if (merged.vertices.empty()) merged.ok = false;
+    return merged;
+}
+
 // Parsing a building costs a few hundred milliseconds; posing one frame does
 // not. Models are kept around so the render loop only pays for the skinning.
 struct CachedModel {
@@ -699,6 +791,13 @@ CachedModel* cached_model(const std::string& path, int index) {
         return nullptr;
     }
     const PackEntry& entry = pack->entries[index];
+    if (entry.clips.empty()) {
+        // Scenery carries no clip and may be a 30-part container; building a
+        // skinned model for it would parse hundreds of kilobytes per prop for
+        // nothing. Units always have at least one clip.
+        g_models[key] = nullptr;
+        return nullptr;
+    }
     CachedModel* slot = new CachedModel();
     std::vector<std::vector<uint8_t>> clip_payloads;
     std::vector<std::string> clip_names;
@@ -788,19 +887,20 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackMesh(JNIEnv* env, jclass, jst
         return result;
     }
     const PackEntry& entry = pack->entries[index];
-    ra3::W3dMesh mesh = ra3::parse_w3d_mesh(blob(*pack, entry.mesh_off, entry.mesh_size));
-    if (!mesh.ok) return result;
-
     // Skinned parts arrive in their bone's local frame. Baking the rest pose
     // here is what makes the airfield's wall modules meet instead of piling up
     // on the origin; the animation pass redoes this per frame from the same
-    // bind pose.
-    size_t baked = 0;
+    // bind pose. Static container parts are already in model space, so the
+    // hierarchy only matters for the skinned ones - and merges them afterwards.
+    ra3::W3dHierarchy hierarchy;
+    bool have_hierarchy = false;
     if (entry.hier_size > 0) {
-        const ra3::W3dHierarchy hierarchy =
-                ra3::parse_w3d_hierarchy(blob(*pack, entry.hier_off, entry.hier_size));
-        if (hierarchy.ok) baked = ra3::bake_rest_pose(hierarchy, mesh);
+        hierarchy = ra3::parse_w3d_hierarchy(blob(*pack, entry.hier_off, entry.hier_size));
+        have_hierarchy = hierarchy.ok;
     }
+    ra3::W3dMesh mesh = parse_entry_mesh(*pack, entry, have_hierarchy ? &hierarchy : nullptr);
+    if (!mesh.ok) return result;
+    const size_t baked = have_hierarchy ? mesh.skins.size() : 0;
 
     const jsize vertex_count = static_cast<jsize>(mesh.vertices.size());
     std::vector<float> packed(static_cast<size_t>(vertex_count) * 8);
