@@ -33,6 +33,11 @@ public final class Rank {
         xp = 0;
     }
 
+    /** Restores banked experience (see {@link Save}). */
+    public static synchronized void set(int amount) {
+        xp = Math.max(0, amount);
+    }
+
     public static synchronized int xp() {
         return xp;
     }

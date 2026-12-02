@@ -18,6 +18,7 @@ import android.widget.TextView;
 import com.qzrsa.ra3port.Economy;
 import com.qzrsa.ra3port.NativeBridge;
 import com.qzrsa.ra3port.Rank;
+import com.qzrsa.ra3port.Save;
 
 /**
  * Displays a native-decoded RA3 map as an interactive GLES scene: terrain mesh
@@ -241,6 +242,11 @@ public class TerrainViewerActivity extends Activity {
             finish();
             return;
         }
+        // The commander's ledger survives process death; read it before
+        // the HUD is built, so the balance and the corner gauge come up
+        // already correct.
+        Save.bind(this);
+        Save.restore();
         mapName = mapName.replace('/', '\\');
         String terrainBig = getIntent().getStringExtra(EXTRA_TERRAINBIG);
         if (terrainBig == null || terrainBig.isEmpty()) {
@@ -934,6 +940,11 @@ public class TerrainViewerActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        Save.persist();
+        super.onPause();
+    }
+
     protected void onDestroy() {
         hud.removeCallbacksAndMessages(null);
         if (buildBar != null) buildBar.dispose();

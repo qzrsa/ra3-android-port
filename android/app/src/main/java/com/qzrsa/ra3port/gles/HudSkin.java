@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
@@ -194,6 +195,128 @@ final class HudSkin {
             stripes(c, p, 0, 0, w, 2.2f * d, d);
         }
         return new BitmapDrawable(null, bmp);
+    }
+
+    /**
+     * The retail "sell structure" button: an olive drab raised plate with four
+     * crimson arrows driving inward and a pinprick of red in the middle.
+     *
+     * <p>Drawn rather than sampled because the only copy of this artwork in the
+     * packaged atlases is a 31x32 thumbnail (atlas 001 at 3,36), and blowing
+     * that up to command-row size turns the arrowheads into a soft red smear -
+     * the arrows sit right on the plate edge and the dark seam between them
+     * thickens into a cross. The retail proportions are measured off the
+     * reference screenshot: the arrow cluster spans about 70% of the plate,
+     * leaving a clear ring of green, and the centre pin is roughly a tenth.
+     */
+    static BitmapDrawable sellButton(int sizePx, float density) {
+        final int s = Math.max(8, sizePx);
+        final float d = density;
+        final Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(bmp);
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final float rOut = s * 0.18f;
+
+        // 1. Body: lit olive at the top, weathered into shadow at the foot.
+        final RectF box = new RectF(0, 0, s, s);
+        p.setShader(new LinearGradient(0, 0, 0, s,
+                new int[]{0xFFB7BB92, 0xFF7E8254, 0xFF44472C},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(box, rOut, rOut, p);
+        p.setShader(null);
+
+        // 2. Rim: a thin lit hairline with a dark seam under it.
+        final float rim = Math.max(1.5f, 0.030f * s);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1.5f, rim * 0.60f));
+        p.setColor(0xC8CACDAE);
+        c.drawRoundRect(new RectF(rim * 0.5f, rim * 0.5f,
+                s - rim * 0.5f, s - rim * 0.5f), rOut, rOut, p);
+        p.setColor(0xD22A2C1C);
+        c.drawRoundRect(new RectF(rim, rim, s - rim, s - rim),
+                rOut * 0.86f, rOut * 0.86f, p);
+        p.setStyle(Paint.Style.FILL);
+
+        // 3. Inner face, slightly darker than the rim so the plate reads raised.
+        final float ins = s * 0.085f;
+        final RectF face = new RectF(ins, ins, s - ins, s - ins);
+        p.setColor(0xFF545838);
+        c.drawRoundRect(face, s * 0.125f, s * 0.125f, p);
+        p.setShader(new LinearGradient(0, ins, 0, ins + s * 0.26f,
+                new int[]{0x55000000, 0x00000000}, null, Shader.TileMode.CLAMP));
+        c.drawRoundRect(face, s * 0.125f, s * 0.125f, p);
+        p.setShader(null);
+
+        // 4. Four arrows converging on the centre.
+        final float cx = s * 0.5f;
+        final float cy = s * 0.5f;
+        // The retail glyph is a big arrowhead with a forked tail, not an
+        // arrow on a shaft: tip close to the centre pin, barbs reaching almost
+        // to the rim, and a deep V cut into the back edge.
+        final float r0 = s * 0.098f;
+        final float headLen = s * 0.220f;
+        final float headHalf = s * 0.175f;
+        final float shaftLen = s * 0.068f;
+        final float shaftHalf =  s * 0.078f;
+        // The tail is forked, but only just: a deep V turns the arrow into a
+        // pair of thin hooks instead of the retail's solid winged head.
+        final float notch = r0 + headLen + shaftLen * 0.45f;
+        final float[] dirs = {225f, 315f, 135f, 45f};
+        for (float deg : dirs) {
+            final double a = Math.toRadians(deg);
+            final float ux = (float) Math.cos(a);
+            final float uy = (float) Math.sin(a);
+            final float px = -uy;
+            final float py = ux;
+            final Path path = barbedArrow(cx, cy, ux, uy, px, py, r0,
+                    headLen, headHalf, shaftLen, shaftHalf, notch);
+            // Dark cut line, then the crimson fill, then a lit upper edge - the
+            // retail arrow is bevelled, and at 22dp that bevel is what keeps it
+            // from reading as a flat sticker.
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1f, 0.016f * s));
+            p.setColor(0xFF240503);
+            c.drawPath(path, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFD62210);
+            c.drawPath(path, p);
+            c.save();
+            c.scale(0.62f, 0.62f, cx, cy);
+            p.setColor(0xFFF03C1C);
+            c.drawPath(path, p);
+            c.restore();
+        }
+
+        // 5. The centre pin.
+        final float q = s * 0.048f;
+        p.setColor(0xFFC01807);
+        c.drawRoundRect(new RectF(cx - q, cy - q, cx + q, cy + q),
+                q * 0.35f, q * 0.35f, p);
+
+        return new BitmapDrawable(null, bmp);
+    }
+
+    /**
+     * One arrow, pointing along {@code (ux,uy)} from the centre: a wide head
+     * on a short shaft, with a shallow V bitten out of the tail.
+     */
+    private static Path barbedArrow(float cx, float cy, float ux, float uy,
+                                    float px, float py, float r0, float headLen,
+                                    float headHalf, float shaftLen,
+                                    float shaftHalf, float notch) {
+        final float hb = r0 + headLen;              // head / shaft shoulder
+        final float tail = r0 + headLen + shaftLen; // tail corners
+        final Path path = new Path();
+        path.moveTo(cx + ux * r0, cy + uy * r0);
+        path.lineTo(cx + ux * hb + px * headHalf, cy + uy * hb + py * headHalf);
+        path.lineTo(cx + ux * hb + px * shaftHalf, cy + uy * hb + py * shaftHalf);
+        path.lineTo(cx + ux * tail + px * shaftHalf, cy + uy * tail + py * shaftHalf);
+        path.lineTo(cx + ux * notch, cy + uy * notch);
+        path.lineTo(cx + ux * tail - px * shaftHalf, cy + uy * tail - py * shaftHalf);
+        path.lineTo(cx + ux * hb - px * shaftHalf, cy + uy * hb - py * shaftHalf);
+        path.lineTo(cx + ux * hb - px * headHalf, cy + uy * hb - py * headHalf);
+        path.close();
+        return path;
     }
 
     /** Flat fill matching the well / plate behind a label. */

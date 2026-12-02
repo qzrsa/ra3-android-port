@@ -25,6 +25,11 @@ public final class Economy {
         credits += amount;
     }
 
+    /** Restores a stored balance (see {@link Save}). */
+    public static synchronized void set(int amount) {
+        credits = Math.max(0, amount);
+    }
+
     /** @return false when the balance cannot cover the cost. */
     public static synchronized boolean spend(int amount) {
         if (amount > credits) return false;

@@ -72,6 +72,8 @@ public class BuildBar extends LinearLayout {
     private int powerProvided;
     private int powerConsumed;
     private int lastPowerProvided = -1;
+    /** Credits-tick counter, throttling the ledger write to ~5s. */
+    private int saveTicks;
     private int lastPowerConsumed = -1;
 
     private String side = SIDES[0];
@@ -164,6 +166,13 @@ public class BuildBar extends LinearLayout {
                             + "  japan " + j[1] + "/" + j[0]);
                 }
             }
+            // Write the ledger through every few seconds: a kill or a finished
+            // build must survive the app being killed from the recents list,
+            // which is the common exit path on a phone and skips onPause.
+            if (++saveTicks >= 10) {
+                saveTicks = 0;
+                com.qzrsa.ra3port.Save.persist();
+            }
             handler.postDelayed(this, 500);
         }
     };
@@ -184,7 +193,7 @@ public class BuildBar extends LinearLayout {
         cmd.setGravity(Gravity.CENTER_VERTICAL);
         cmd.setPadding(dp(4), dp(2), dp(3), dp(2));
         cmd.addView(hudIcon("wrench"));
-        cmd.addView(hudIcon("sellX"));
+        cmd.addView(sellIcon());
         cmd.addView(hudIcon("funds"));
         // Balance: the retail readout is bare digits on the plate, not a
         // prefixed coin line, and the $ glyph to its left already says it.
@@ -266,6 +275,25 @@ public class BuildBar extends LinearLayout {
         lp.width = (int) (track.getWidth() * Math.max(0f, Math.min(1f, frac)));
         lp.height = dp(4);
         progressFill.setLayoutParams(lp);
+    }
+
+    /**
+     * The sell button, painted at command-row resolution.
+     *
+     * <p>Not taken from the atlas: the only copy is a 31x32 thumbnail, and at
+     * 22dp that is a 2x blow-up in which the arrowheads smear into the plate
+     * edge. {@link HudSkin#sellButton} redraws the same artwork vector-crisp.
+     */
+    private View sellIcon() {
+        final ImageView iv = new ImageView(getContext());
+        final int px = dp(22);
+        iv.setImageDrawable(HudSkin.sellButton(px,
+                getResources().getDisplayMetrics().density));
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px, px);
+        lp.rightMargin = dp(2);
+        iv.setLayoutParams(lp);
+        return iv;
     }
 
     /** One command-row glyph from the retail skin, or a text fallback. */
