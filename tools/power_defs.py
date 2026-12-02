@@ -54,17 +54,24 @@ OFF_RADIUS = 0x34
 
 # role key in AbilityBar -> retail SpecialPowerTemplate
 ROLES = {
+    # Allied protocol tree
     "paradrop": "SpecialPowerAirPower",
     "precision": "SpecialPowerPrecisionStrike",
     "cryo": "SpecialPowerCryoSatelliteLvl1",
-    "chrono": "SpecialPowerChronosphereObjectSelect",
+    "chronorift": "SpecialPowerChronoRiftSelectLvl1",
+    "particle": "SpecialPowerParticleCannon",
+    # Soviet protocol tree
     "orbital": "SpecialPowerOrbitalRefuse_Rank1",
-    "ironcurtain": "SpecialPowerIronCurtain",
     "magnetic": "SpecialPowerMagneticSatelliteLvl1",
+    "singularity": "SpecialPowerMagneticSingularity",
+    "desolator": "SpecialPower_DesolatorBomb_Level1",
+    "ironcurtain": "SpecialPowerIronCurtain",
     "vacuum": "SpecialPowerVacuumBomb",
+    # Imperial protocol tree
     "balloon": "SpecialPowerJapanBalloonAttack_L1",
     "final": "SpecialPowerFinalSquadron_L1",
     "emperor": "SpecialPowerJapanEmperorsResolve_L1",
+    "psionic": "SpecialPowerTelekineticProjectorDevice",
     "nano": "SpecialPowerNanoSwarmHive",
 }
 

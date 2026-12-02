@@ -1559,6 +1559,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private float[] unitShield;        // seconds of invulnerability left
     private boolean[] unitDead;
 
+    // --- commander-power fields ----------------------------------------------
+    // A desolator bomb is the only power whose effect outlives the cast: the
+    // patch stays on the ground and keeps burning whatever walks through it.
+    // Four is plenty - a player can only keep a couple charged at once - and a
+    // fixed ring means no allocation inside the combat tick.
+    private static final int MAX_ZONES = 4;
+    private final float[] zoneX = new float[MAX_ZONES];
+    private final float[] zoneZ = new float[MAX_ZONES];
+    private final float[] zoneR = new float[MAX_ZONES];
+    private final float[] zoneDps = new float[MAX_ZONES];
+    private final float[] zoneLeft = new float[MAX_ZONES];
+    private final byte[] zoneTeam = new byte[MAX_ZONES];
+    private int zoneCount;
+
     // --- economy ---------------------------------------------------------------
     // Harvesters earn the money the build bar spends. Map-placed OreNode
     // objects are finite mines ($10000 each, the value gamedata gives them);
@@ -1808,7 +1822,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return groundPoint(screenX, screenY);
     }
 
-    /** Ticks the freeze and shield clocks down. */
+    /** Ticks the freeze and shield clocks down, and burns any live fields. */
     private void decayPowerTimers(float dt) {
         if (unitStun != null) {
             for (int i = 0; i < unitStun.length; ++i) {
@@ -1821,6 +1835,43 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     unitShield[i] = Math.max(0f, unitShield[i] - dt);
                 }
             }
+        }
+        tickZones(dt);
+    }
+
+    /**
+     * Applies one tick of every radiation field. Damage per second rather than
+     * per shot is what makes a desolator bomb a different weapon from a
+     * strike: a column that walks through keeps paying, one that stops short
+     * pays nothing.
+     */
+    private void tickZones(float dt) {
+        if (zoneCount == 0 || unitHp == null) return;
+        for (int z = 0; z < zoneCount; ++z) {
+            if (zoneLeft[z] <= 0f) continue;
+            zoneLeft[z] -= dt;
+            final float r2 = zoneR[z] * zoneR[z];
+            final float dmg = zoneDps[z] * dt;
+            for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
+                if (unitDead[i] || unitHp[i] <= 0f) continue;
+                if (unitTeam[i] < 0 || unitTeam[i] == zoneTeam[z]) continue;
+                final float dx = instanceData[i * 5 + 1] - zoneX[z];
+                final float dz = instanceData[i * 5 + 3] - zoneZ[z];
+                if (dx * dx + dz * dz > r2) continue;
+                applyDamage(i, dmg, zoneTeam[z]);
+            }
+        }
+        // A spent field frees its slot; the ring is tiny and reused.
+        for (int z = zoneCount - 1; z >= 0; --z) {
+            if (zoneLeft[z] > 0f) continue;
+            final int last = zoneCount - 1;
+            zoneX[z] = zoneX[last];
+            zoneZ[z] = zoneZ[last];
+            zoneR[z] = zoneR[last];
+            zoneDps[z] = zoneDps[last];
+            zoneLeft[z] = zoneLeft[last];
+            zoneTeam[z] = zoneTeam[last];
+            --zoneCount;
         }
     }
 
@@ -1922,6 +1973,131 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    /**
+     * Chrono rift: moves the current selection to a point.
+     *
+     * <p>Retail splits this into a select cast and a teleport cast (the
+     * {@code ChronoRiftSelect*} / {@code ChronoRiftTeleport*} template pair);
+     * a phone has no hover, so the selection the player already made is the
+     * first half. Structures stay put - they are in the selection for the sell
+     * and repair keys, and a barracks should not jump.
+     *
+     * @return how many units actually moved
+     */
+    public int warpSelectedTo(float x, float z) {
+        if (selectedCount <= 0 || selectedList == null || unitHp == null) return 0;
+        final int team = com.qzrsa.ra3port.Player.team();
+        int moved = 0;
+        for (int s = 0; s < selectedCount; ++s) {
+            final int i = selectedList[s];
+            if (i < 0 || i >= instanceCount) continue;
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] != team) continue;
+            if (structureType(unitTypeName(i))) continue;
+            // Arrive in a small ring so a squad does not land on one point.
+            final double a = moved * 0.7854;
+            final float ring = moved == 0 ? 0f : 0.02f;
+            final float nx = x + (float) Math.cos(a) * ring;
+            final float nz = z + (float) Math.sin(a) * ring;
+            final int o = i * 5;
+            instanceData[o + 1] = nx;
+            instanceData[o + 2] = groundY(nx, nz) + SPAWN_LIFT;
+            instanceData[o + 3] = nz;
+            // The route they were walking belongs to where they used to be.
+            if (unitPathCount != null && i < unitPathCount.length) {
+                unitPathCount[i] = 0;
+                unitPathHead[i] = 0;
+            }
+            if (unitHome != null && i * 2 + 1 < unitHome.length) {
+                unitHome[i * 2] = nx;
+                unitHome[i * 2 + 1] = nz;
+            }
+            ++moved;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "power warp %.3f,%.3f -> %d units", x, z, moved));
+        return moved;
+    }
+
+    /**
+     * Magnetic singularity: drags hostile units toward {@code x,z}, then hits
+     * them. The pull is relative (each unit keeps a third of its distance) so
+     * a tight group stays tight and a wide one closes up, which is what makes
+     * the follow-up shot worth aiming.
+     */
+    public int pullAt(float x, float z, float radius, float damage, int byTeam) {
+        int hits = 0;
+        if (unitHp == null) return 0;
+        final float r2 = radius * radius;
+        for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+            final int o = i * 5;
+            final float dx = instanceData[o + 1] - x;
+            final float dz = instanceData[o + 3] - z;
+            if (dx * dx + dz * dz > r2) continue;
+            final float nx = x + dx * 0.34f;
+            final float nz = z + dz * 0.34f;
+            instanceData[o + 1] = nx;
+            instanceData[o + 2] = groundY(nx, nz) + SPAWN_LIFT;
+            instanceData[o + 3] = nz;
+            if (unitPathCount != null && i < unitPathCount.length) {
+                unitPathCount[i] = 0;
+                unitPathHead[i] = 0;
+            }
+            applyDamage(i, damage, byTeam);
+            ++hits;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "power pull %.3f,%.3f r %.3f -> %d units", x, z, radius, hits));
+        return hits;
+    }
+
+    /**
+     * Desolator bomb: leaves a field on the ground that burns hostiles for
+     * {@code seconds}. Returns the number caught by the first tick, which is
+     * what the status line reports.
+     */
+    public int irradiateAt(float x, float z, float radius, float dps,
+                           float seconds, int byTeam) {
+        if (zoneCount >= MAX_ZONES) {
+            // Oldest field gives way; a fifth cast is a corner case, not a
+            // reason to grow an array inside the combat loop.
+            for (int i = 1; i < zoneCount; ++i) {
+                zoneX[i - 1] = zoneX[i];
+                zoneZ[i - 1] = zoneZ[i];
+                zoneR[i - 1] = zoneR[i];
+                zoneDps[i - 1] = zoneDps[i];
+                zoneLeft[i - 1] = zoneLeft[i];
+                zoneTeam[i - 1] = zoneTeam[i];
+            }
+            --zoneCount;
+        }
+        final int slot = zoneCount++;
+        zoneX[slot] = x;
+        zoneZ[slot] = z;
+        zoneR[slot] = radius;
+        zoneDps[slot] = dps;
+        zoneLeft[slot] = seconds;
+        zoneTeam[slot] = (byte) byTeam;
+        int hits = 0;
+        if (unitHp != null) {
+            final float r2 = radius * radius;
+            for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
+                if (unitDead[i] || unitHp[i] <= 0f) continue;
+                if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+                final float dx = instanceData[i * 5 + 1] - x;
+                final float dz = instanceData[i * 5 + 3] - z;
+                if (dx * dx + dz * dz > r2) continue;
+                ++hits;
+            }
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "power field %.3f,%.3f r %.3f %.0f dps %.0fs -> %d units",
+                x, z, radius, dps, seconds, hits));
+        return hits;
+    }
+
     // ---- command keys ------------------------------------------------------
     //
     // The repair and sell keys at the foot of the sidebar act on whatever is
@@ -1942,6 +2118,53 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static boolean structureType(String type) {
         final GameData.Row row = GameData.row(type);
         return row != null && "structure".equals(row.kind);
+    }
+
+    /**
+     * True when {@code team} still has a live structure of this type standing.
+     *
+     * <p>This is the retail gate on the commander strip: five of the sixteen
+     * powers are the click of a superweapon building (Proton Collider, Iron
+     * Curtain, Vacuum Imploder, Psionic Decimator, Nanoswarm Hive), so they
+     * stay dark until the building exists and go dark again the moment it is
+     * sold or shelled flat.
+     * Reading it live rather than latching an "unlocked" flag is deliberate -
+     * the sell key would otherwise leave a power usable forever.
+     *
+     * @param type lower-case type id as it appears in the data table
+     * @param team allegiance to check, or a negative value for any team
+     */
+    public boolean ownsStructure(String type, int team) {
+        if (type == null || unitHp == null || unitDead == null) return false;
+        final String want = type.toLowerCase(Locale.US);
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (team >= 0 && unitTeam != null && unitTeam[i] != team) continue;
+            // Pack names keep the retail casing ("AlliedBarracks") while the
+            // data table is all lower case, so this has to fold case.
+            if (want.equalsIgnoreCase(unitTypeName(i))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * How many of the selected units a chrono rift could actually move: live,
+     * ours, and not a structure. The rift asks this before spending its
+     * recharge, so an empty order costs nothing.
+     */
+    public int selectedMobileCount() {
+        if (selectedCount <= 0 || selectedList == null || unitHp == null) return 0;
+        final int team = com.qzrsa.ra3port.Player.team();
+        int n = 0;
+        for (int s = 0; s < selectedCount; ++s) {
+            final int i = selectedList[s];
+            if (i < 0 || i >= instanceCount) continue;
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] != team) continue;
+            if (structureType(unitTypeName(i))) continue;
+            ++n;
+        }
+        return n;
     }
 
     /** Team index of the current selection, or -1 when nothing is selected. */
@@ -2321,17 +2544,25 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /**
      * Queues a delivery owned by {@code team} (0 Allied, 1 Soviet, 2 Japan).
      * Units of different sides fight automatically once armed.
+     *
+     * <p>This is the paid path - the sidebar spends the credits when the order
+     * starts, so a delivery the model pack cannot draw has to hand them back.
+     * The trailing "p" marks the queue entry as a purchase.
      */
     public void requestSpawn(String type, int team) {
         if (type == null || type.isEmpty()) return;
         synchronized (pendingSpawns) {
-            pendingSpawns.add(team + "|" + type.toLowerCase(Locale.US));
+            pendingSpawns.add(team + "p|" + type.toLowerCase(Locale.US));
         }
     }
 
-    /** Queues a delivery whose side is taken from its type name. */
+    /** Queues a delivery whose side is taken from its type name. Debug only,
+     * so nothing was paid and nothing is refunded on a missing mesh. */
     public void requestSpawnAuto(String type) {
-        requestSpawn(type, teamOf(type));
+        if (type == null || type.isEmpty()) return;
+        synchronized (pendingSpawns) {
+            pendingSpawns.add(teamOf(type) + "|" + type.toLowerCase(Locale.US));
+        }
     }
 
     /** Type of the most recent delivery, shown in the status line. */
@@ -2353,25 +2584,30 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (entry == null) return;
             final String[] parts = entry.split("\\|", 4);
             if (parts.length < 2) {
-                spawnUnit(entry, -1);
+                spawnUnit(entry, -1, Float.NaN, Float.NaN, false);
                 continue;
             }
+            String head = parts[0];
+            // "0p" is a purchase: the credits are already spent, so a missing
+            // mesh has to be refunded rather than swallowed.
+            final boolean paid = head.endsWith("p");
+            if (paid) head = head.substring(0, head.length() - 1);
             int team = -1;
             try {
-                team = Integer.parseInt(parts[0]);
+                team = Integer.parseInt(head);
             } catch (NumberFormatException ignored) {
                 team = -1;
             }
             if (parts.length >= 4) {
                 try {
                     spawnUnit(parts[1], team,
-                            Float.parseFloat(parts[2]), Float.parseFloat(parts[3]));
+                            Float.parseFloat(parts[2]), Float.parseFloat(parts[3]), paid);
                     continue;
                 } catch (NumberFormatException ignored) {
                     // fall through to the camera-centred drop
                 }
             }
-            spawnUnit(parts[1], team);
+            spawnUnit(parts[1], team, Float.NaN, Float.NaN, paid);
         }
     }
 
@@ -2384,17 +2620,26 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * map's own object list, so a build order has to extend them rather than
      * reuse a slot.
      */
-    private void spawnUnit(String type, int team) {
-        spawnUnit(type, team, Float.NaN, Float.NaN);
-    }
-
-    /** @param ox landing point, {@code NaN} to drop on the camera target. */
-    private void spawnUnit(String type, int team, float ox, float oz) {
+    /**
+     * @param ox   landing point, {@code NaN} to drop on the camera target
+     * @param paid true for a sidebar order, so a missing mesh can be refunded
+     */
+    private void spawnUnit(String type, int team, float ox, float oz, boolean paid) {
         if (instanceData == null || modelPass == null || !modelPass.ready()) return;
         final int model = modelIndexForIgnoreCase(type);
         if (model < 0) {
-            status = "单位模型缺失: " + type;
-            Log.w("ra3port", "spawn: no mesh for " + type);
+            // The pack for this map does not carry the mesh (a tutorial pack
+            // has no superweapon, say). Refund rather than bank the credits:
+            // the order silently vanishing is the worst of the three options,
+            // and it is what used to happen to a $3000 structure.
+            final int cost = paid ? Math.round(GameData.cost(type)) : 0;
+            if (cost > 0 && team == com.qzrsa.ra3port.Player.team()) {
+                com.qzrsa.ra3port.Economy.add(cost);
+                status = "本图缺少模型，已退款: " + type;
+            } else {
+                status = "单位模型缺失: " + type;
+            }
+            Log.w("ra3port", "spawn: no mesh for " + type + " (refunded " + cost + ")");
             return;
         }
         final float angle = spawnCounter * 2.399f;
@@ -2468,10 +2713,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final WeaponData.Weapon w = WeaponData.weapon(type);
         ++spawnCounter;
         lastSpawn = type;
-        Log.i("ra3port", "spawn " + type + " model=" + model + " at "
+        Log.i("ra3port", "spawn " + type + " model=" + model + " team=" + team + " at "
                 + String.format(Locale.US, "%.3f,%.3f,%.3f", x, y, z)
                 + (w == null ? " (unarmed)" : String.format(Locale.US,
                         " (dmg %.0f %s, range %.0f)", w.damage, w.typeName, w.range))
+                + (paid ? " (paid)" : "")
                 + " (instances " + instanceCount + ")");
     }
 

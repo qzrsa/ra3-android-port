@@ -79,16 +79,32 @@ public class BuildBar extends LinearLayout {
     private int saveTicks;
     private int lastPowerConsumed = -1;
 
-    private String side = SIDES[0];
+    /** Open tab. Starts on the player's own faction, which is also where the
+     * campaign would put you; the other two are one tap away. */
+    private String side = com.qzrsa.ra3port.Player.side();
     private String producing;
     private float produceTotal;
     private float produceLeft;
     private SideListener sideListener;
+    private PlayerListener playerListener;
 
     /** Notified when the open faction changes, so the emblem plate in the
      * bottom-right corner can follow the sidebar the way the retail one does. */
     public interface SideListener {
         void onSideChanged(String id, int index, String label);
+    }
+
+    /**
+     * Notified when the player's own faction changes (a long press on a tab).
+     * That is a different event from opening a tab: the tabs are pages of the
+     * shop, this is a change of allegiance.
+     */
+    public interface PlayerListener {
+        void onPlayerSideChanged(String id, String label);
+    }
+
+    public void setPlayerListener(PlayerListener l) {
+        playerListener = l;
     }
 
     /** Hands the power gauge over so the bar follows the standing base. */
@@ -123,9 +139,11 @@ public class BuildBar extends LinearLayout {
                 producing = null;
                 produceLeft = 0f;
                 setProgress(0f);
-                // The delivery belongs to the tab it was ordered from, so a
-                // Soviet unit built from the Soviet tab fights Allied ones.
-                renderer.requestSpawn(done, teamOf(side));
+                // Everything you order is yours: the tab picks a roster, not an
+                // allegiance. Before V64 this read "teamOf(side)", so browsing
+                // the Soviet page produced a Soviet army that shot back at your
+                // own base.
+                renderer.requestSpawn(done, com.qzrsa.ra3port.Player.team());
                 // Every finished item is experience for the commander, priced
                 // the same way the retail rank bar fills.
                 Rank.add(20 + (int) (GameData.cost(done) / 20f));
@@ -153,7 +171,7 @@ public class BuildBar extends LinearLayout {
             creditsText.setText(String.format(Locale.US, "%d", Economy.get()));
             // The grid is read here rather than on the GL thread: it only has
             // to be as fresh as the balance, and both feed the same plate.
-            final int[] grid = renderer.powerOf(teamOf(side));
+            final int[] grid = renderer.powerOf(com.qzrsa.ra3port.Player.team());
             if (grid != null && grid.length >= 2) {
                 powerProvided = grid[0];
                 powerConsumed = grid[1];
@@ -320,12 +338,15 @@ public class BuildBar extends LinearLayout {
     private void onCommandKey(int glyph) {
         String line;
         switch (glyph) {
+            // Both keys are permission-checked against the player's own team,
+            // not the open tab: browsing the Soviet page must not let you sell
+            // an Allied building you happen to have selected.
             case HudSkin.GLYPH_WRENCH:
-                line = renderer.repairSelected(teamOf(side));
+                line = renderer.repairSelected(com.qzrsa.ra3port.Player.team());
                 if (line == null) line = "先点选一座本方建筑";
                 break;
             case HudSkin.GLYPH_DOLLAR:
-                line = renderer.sellSelected(teamOf(side));
+                line = renderer.sellSelected(com.qzrsa.ra3port.Player.team());
                 if (line == null) line = "先点选一座本方建筑";
                 break;
             default:
@@ -373,6 +394,7 @@ public class BuildBar extends LinearLayout {
             final String id = SIDES[i];
             final int accent = SIDE_ACCENT[i];
             final boolean active = id.equals(side);
+            final int index = i;
 
             final FrameLayout cell = new FrameLayout(getContext());
             cell.setBackground(HudSkin.button(dp(42), dp(24), getResources()
@@ -399,7 +421,42 @@ public class BuildBar extends LinearLayout {
                 cell.addView(rule, rp);
             }
 
-            final int index = i;
+            // Player-faction pip: a small gem in the faction colour at the top
+            // right of the tab. The open tab and the player's own faction are
+            // two different things now, so they need two different marks -
+            // the bottom rule says "you are shopping here", the pip says
+            // "this is your army".
+            if (id.equals(com.qzrsa.ra3port.Player.side())) {
+                final View pip = new View(getContext());
+                final GradientDrawable gem = new GradientDrawable();
+                gem.setShape(GradientDrawable.OVAL);
+                gem.setColor(accent);
+                gem.setStroke(Math.max(1, dp(1)), 0xFFF0D48A);
+                pip.setBackground(gem);
+                final FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(
+                        dp(6), dp(6));
+                pp.gravity = Gravity.TOP | Gravity.END;
+                pp.topMargin = dp(2);
+                pp.rightMargin = dp(3);
+                cell.addView(pip, pp);
+            }
+
+            // Long press: swear allegiance to this faction. The build tabs stay
+            // open to all three (a sandbox liberty this port keeps), but the
+            // commander strip, the credit permission and the superweapon gate
+            // all read Player from here on.
+            cell.setOnLongClickListener(v -> {
+                if (com.qzrsa.ra3port.Player.setSide(id)) {
+                    side = id;
+                    buildTabs();
+                    rebuild();
+                }
+                if (playerListener != null) {
+                    playerListener.onPlayerSideChanged(id, SIDE_LABELS[index]);
+                }
+                return true;
+            });
+
             cell.setOnClickListener(v -> {
                 if (id.equals(side)) return;
                 side = id;

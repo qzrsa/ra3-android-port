@@ -59,23 +59,29 @@ def png(w, h, rgba):
             + chunk(b"IEND", b""))
 
 
-# The twelve tiles the port actually ships: four commander powers per side.
-# Key -> retail record name (which is also the power it was drawn for).
+# The tiles the port actually ships.  The three protocol trees are not
+# parallel: the Allies and Soviets each carry a tier of building-click
+# superweapons, the Empire carries two of its own, and the counts differ
+# (5 / 6 / 5).  Key -> retail record name (the power it was drawn for).
 SELECT = {
     # Allied
     "paradrop":    "Paradrop2",          # paras over a supply crate
     "precision":   "PrecisionStrike",    # dive-bomber silhouette
     "cryo":        "CryoSatellite1",     # snowflake in orbit
-    "chrono":      "Chronosphere",       # sphere with shift arrows
+    "chronorift":  "ChronoRift1",        # torn ring with shift arrows
+    "particle":    "ParticleCannon",     # collider beam
     # Soviet
     "orbital":     "OrbitalRefuse1",     # burning debris pod
-    "ironcurtain": "IronCurtain",        # the red dome
     "magnetic":    "MagneticSatellite1", # lift arrows
+    "singularity": "MagneticSingularity",# collapsing gravity well
+    "desolator":   "DesolatorBomb1",     # green radiation bloom
+    "ironcurtain": "IronCurtain",        # the red dome
     "vacuum":      "VacuumBomb",         # implosion bloom
     # Japan
     "balloon":     "BalloonAttack1",     # falling balloon bombs
     "final":       "FinalSquadron1",     # kamikaze wing
     "emperor":     "EmperorRage1",       # oni mask
+    "psionic":     "Telekenetic",        # psionic decimator emitter
     "nano":        "Nanoswarm",          # nanite dome
 }
 

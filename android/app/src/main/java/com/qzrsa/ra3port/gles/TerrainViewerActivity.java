@@ -87,13 +87,14 @@ public class TerrainViewerActivity extends Activity {
     }
 
     /** Side index of the open tab, matching the renderer's team ids. */
+    /**
+     * Allegiance of the player, as the renderer's team index. This used to be
+     * "whichever build tab is open"; it is now the one faction the player
+     * swore to, so a power cast near a Soviet tab still lands on the player's
+     * own team.
+     */
     private int sideIndex() {
-        if (buildBar == null) return 0;
-        switch (buildBar.side()) {
-            case "soviet": return 1;
-            case "japan": return 2;
-            default: return 0;
-        }
+        return com.qzrsa.ra3port.Player.team();
     }
 
     /**
@@ -156,13 +157,31 @@ public class TerrainViewerActivity extends Activity {
         String paraUnit = null;
         if (p.kind == AbilityBar.KIND_DROP) {
             paraUnit = renderer.firstWithMesh(
-                    AbilityBar.paraCandidates(buildBar.side()));
+                    AbilityBar.paraCandidates(com.qzrsa.ra3port.Player.side()));
             if (paraUnit == null) {
                 abilityBar.clearArmed();
                 pickedInfo = "本图模型包没有可空降的步兵";
                 applyInfo();
                 return;
             }
+        }
+        // A rift with nothing selected would burn its recharge on an empty
+        // order, so it is refused before the timer starts, not after.
+        if (p.kind == AbilityBar.KIND_WARP && renderer.selectedMobileCount() == 0) {
+            abilityBar.clearArmed();
+            pickedInfo = p.name + "：先选中要传送的部队";
+            applyInfo();
+            return;
+        }
+        // Re-check the gates now that a target exists: the arming ring stays on
+        // while the player pans, and the superweapon may have been sold or
+        // shelled flat in between.
+        final String blocked = abilityBar.blockedReason(index);
+        if (blocked != null) {
+            abilityBar.clearArmed();
+            pickedInfo = blocked;
+            applyInfo();
+            return;
         }
         // Payment after the target checks: a mis-tap or a missing mesh must
         // not cost the player anything.
@@ -204,6 +223,23 @@ public class TerrainViewerActivity extends Activity {
                 final int n = renderer.shieldAt(ground[0], ground[1],
                         radius, p.seconds, side);
                 pickedInfo = p.name + " 护住 " + n + " 个单位";
+                break;
+            }
+            case AbilityBar.KIND_WARP: {
+                final int n = renderer.warpSelectedTo(ground[0], ground[1]);
+                pickedInfo = p.name + " 传送 " + n + " 个单位";
+                break;
+            }
+            case AbilityBar.KIND_PULL: {
+                final int n = renderer.pullAt(ground[0], ground[1],
+                        radius, p.amount, side);
+                pickedInfo = p.name + " 牵引 " + n + " 个目标";
+                break;
+            }
+            case AbilityBar.KIND_DOT: {
+                final int n = renderer.irradiateAt(ground[0], ground[1],
+                        radius, p.amount, p.seconds, side);
+                pickedInfo = p.name + " 污染 " + n + " 个目标";
                 break;
             }
             default: {
@@ -397,6 +433,15 @@ public class TerrainViewerActivity extends Activity {
         // so a test run can cast several powers without waiting on harvesters.
         final int bonus = getIntent().getIntExtra("credits", 0);
         if (bonus > 0) com.qzrsa.ra3port.Economy.set(bonus);
+        // Debug: `--es player soviet` starts the session as another faction.
+        // Must land before the sidebar is built - the tabs, the open page and
+        // the commander strip all read Player during construction.
+        final String startSide = getIntent().getStringExtra("player");
+        if (startSide != null && !startSide.isEmpty()) {
+            com.qzrsa.ra3port.Player.setSide(startSide);
+            android.util.Log.i("ra3port", "player side "
+                    + com.qzrsa.ra3port.Player.side() + " team " + sideIndex());
+        }
         // Debug: `--ei foes 3` drops three hostiles beside the first own
         // structure. Used to check the freeze and shield powers, which need
         // live targets; the tutorial map ships none.
@@ -623,13 +668,40 @@ public class TerrainViewerActivity extends Activity {
         // ---- Commander powers, as a strip on the left edge above the rank
         // gauge. Armed abilities wait for the next tap on the map.
         abilityBar = new AbilityBar(this);
-        abilityBar.setListener(index -> {
-            final AbilityBar.Power p = abilityBar.power(index);
-            pickedInfo = "选择目标：" + (p == null ? "技能" : p.name);
+        abilityBar.setListener(new AbilityBar.Listener() {
+            @Override
+            public void onArm(int index) {
+                final AbilityBar.Power p = abilityBar.power(index);
+                pickedInfo = "选择目标：" + (p == null ? "技能" : p.name);
+                applyInfo();
+            }
+
+            @Override
+            public void onRefused(String reason) {
+                pickedInfo = reason;
+                applyInfo();
+                // The status strip sits under the emulator's own stats overlay
+                // on the test rig, so the log is the readable copy of a
+                // refusal during verification.
+                android.util.Log.i("ra3port", "power refused: " + reason);
+            }
+        });
+        // The strip belongs to the player's faction, not to the open shop tab.
+        abilityBar.setSide(com.qzrsa.ra3port.Player.side());
+        // Superweapon gate: four powers are the click of a building, so the
+        // strip asks the world whether that building is standing for us.
+        abilityBar.setGate(renderer::ownsStructure);
+        buildBar.setPlayerListener((id, label) -> {
+            abilityBar.setSide(id);
+            pickedInfo = "玩家阵营：" + label;
             applyInfo();
         });
-        abilityBar.setSide(buildBar.side());
-        buildBar.setSideListener((id, index, label) -> abilityBar.setSide(id));
+        // Debug: `--es gatetype alliedbarracks` retargets the last power's
+        // superweapon gate at a building this map's pack can actually draw.
+        final String gateType = getIntent().getStringExtra("gatetype");
+        if (gateType != null && !gateType.isEmpty()) {
+            abilityBar.debugRequire(abilityBar.count() - 1, gateType);
+        }
         final FrameLayout.LayoutParams abLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

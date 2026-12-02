@@ -3125,3 +3125,105 @@ power strike -0.112,0.058  r 0.129 -> 0 hits      ← 真空弹 200m
 - **建筑/等级门槛**：原版里铁幕、真空弹、时空屏障、纳米虫群要先把对应超武造出来，
   其余是军衔解锁。现在十二个技能开局就能按（只受冷却限制）。要做这一步得先给
   "玩家阵营"一个明确归属——现在三家页签都能造东西，没有唯一身份。
+
+## V65 — 三条互不相同的协议树
+
+V61 起技能栏是"每阵营四条"，V63 换了真数值，但三家一直是四条平行的名字。这次按
+`PlayerPowerButtonTemplate` 的完整清单重排：**三棵树本来就不一样长**。
+
+### 清单从哪来
+
+41 条 `PlayerPowerButtonTemplate:ButtonPlayerPower*` 记录（40 字节，无字符串）只能
+给出名字，阵营归属靠命名前缀 + 与 `SpecialPowerTemplate` 的配对确认：
+
+| 阵营 | 协议 | 模板 | 冷却 | 半径 |
+|---|---|---|---|---|
+| 盟军 | 空降 | `AirPower` | 120s* | — |
+| | 精确打击 | `PrecisionStrike` | 120s | 50m |
+| | 冷冻卫星 | `CryoSatelliteLvl1` | 120s | 75m |
+| | 时空裂隙 | `ChronoRiftSelectLvl1` | 120s | 100m |
+| | 质子撞击炮 | `ParticleCannon` | 360s | 300m |
+| 苏联 | 轨道空降 | `OrbitalRefuse_Rank1` | 180s | 75m |
+| | 磁力卫星 | `MagneticSatelliteLvl1` | 120s | 50m |
+| | 磁力奇点 | `MagneticSingularity` | 120s | 200m |
+| | 辐射炸弹 | `_DesolatorBomb_Level1` | 180s | 150m |
+| | 铁幕 | `IronCurtain` | 180s | 100m |
+| | 真空弹 | `VacuumBomb` | 360s | 200m |
+| 帝国 | 气球炸弹 | `JapanBalloonAttack_L1` | 150s | 100m |
+| | 最终中队 | `FinalSquadron_L1` | 120s | 100m |
+| | 天皇之怒 | `JapanEmperorsResolve_L1` | 120s | 100m |
+| | 超能波毁灭装置 | `TelekineticProjectorDevice` | 360s | 300m |
+| | 纳米虫群 | `NanoSwarmHive` | 180s | 200m |
+
+\* `AirPower` 的 ReloadTime 是 0（战役直接给），仍沿用 120s 的闸门。
+
+三条新判据：
+
+- `TelekineticProjectorDevice` = **帝国的超能波毁灭装置**，不是苏联的东西。它带
+  `NAME:SuperweaponTimerTelekinetic`，和质子炮/真空弹/铁幕/纳米虫群同一族；
+- `ChronoRift*` 是"选目标 + 传送"两段（`ChronoRiftSelect` / `ChronoRiftTeleport`
+  成对出现），而 `Chronosphere*` 是另一个东西——旧的"时空屏障"其实是把超时空
+  传送仪当护盾用，删掉；
+- `_DesolatorBomb_*` 前缀带下划线，属于单位技能表却挂了玩家按钮，检索时不能只认
+  `SpecialPowerXxx` 不带下划线的写法。
+
+### 三种新效果
+
+原来五种（空降/打击/冰冻/护盾/修复）之外补了三种，每种只给一家用：
+
+| 效果 | 谁有 | 做法 |
+|---|---|---|
+| `KIND_WARP` | 盟军时空裂隙 | 把**当前选中**的己方地面单位搬到落点，环形排开；建筑不搬 |
+| `KIND_PULL` | 苏联磁力奇点 | 范围内敌军向圆心收拢到 34% 距离，再吃 60 伤害 |
+| `KIND_DOT` | 苏联辐射炸弹 | 地面留 12s 污染区，每帧按 `dps × dt` 扣血，走进去就掉 |
+
+`KIND_DOT` 需要一块持续存在的场，所以渲染器里加了 4 格的 `zone*` 环：`applyDamage`
+在 `decayPowerTimers` 里按秒结算，离开半径就不再挨打——这和"一次性打击"是两种手感。
+牵引伤害一开始写 180，实测把 150 血的步兵直接打死、看不出"被拉过来"，改成 60。
+
+### 超武闸门改成按建筑
+
+五条协议是建筑的点选技能，闸门直接读 `ownsStructure`：
+
+- 盟军 质子撞击炮 → `alliedsuperweapon`（$3000）
+- 苏联 铁幕 → `sovietsuperweaponadvanced`（$5000）、真空弹 → `sovietsuperweapon`
+- 帝国 超能波 → `japansuperweapon`、纳米虫群 → `japansuperweaponadvanced`
+
+锁着的按钮压暗到 0.26 alpha，底条从 `6:00` 换成 `需铁幕` 这种两字提示；点它会在
+状态行给出全名（`power refused: 需先建造 真空内爆弹`）。
+
+### 栏位不再固定四条
+
+三棵树是 5 / 6 / 5，所以 `AbilityBar` 一次建满 6 个格位，切换阵营时把多余的
+`GONE` 掉（间距写在 cell 的 `bottomMargin` 里，隐藏即不占位）。图标从 40dp 收到
+36dp，六条正好落在等级表上方。
+
+图标补了五枚：`ChronoRift1`、`ParticleCannon`、`MagneticSingularity`、
+`DesolatorBomb1`、`Telekenetic`（共 16 枚，4×4 一张图）。
+
+**V61 遗留的 `Ambush` 之迷**：它的记录写着 `(169,109)`，既不在 82 的 3×3 网格
+（1/85/169）也不在 106 的 2×2 网格里；把 43–48 六张图集同坐标全切出来看，那个位置
+是瞄准环和护盾罩三张覆盖图，不是技能图标。所以帝国这次只排四条协议 + 两条超武，
+不硬凑第五条。
+
+### 验证
+
+```
+power warp 0.182,-0.084 -> 1 units        ← 选中 1 名空降兵，瞬移到落点
+power pull -0.252,0.218 r 0.129 -> 6 units ← 六个敌兵收成一团（图）
+power field -0.266,0.170 r 0.097 45 dps 12s -> 5 units，9s 后全部倒地
+power refused: 需先建造 真空内爆弹         ← 点锁着的真空弹
+```
+
+闸门用 `--es gatetype alliedbarracks` 把最后一条的依赖改成本图能画的兵营：
+兵营一站，第五条从 `需质子炮` 变成 `6:00`。
+
+**验证图**：`docs/v65_allied_bars.png`（5 条，末条锁）、`docs/v65_soviet_bars.png`
+（6 条，两条锁）、`docs/v65_japan_bars.png`（5 条，两条锁）、`docs/v65_gate_bars.png`
+（解锁后 6:00）、`docs/v65_pull_before_c.png` / `v65_pull_after_c.png`（收拢前后）、
+`docs/v65_tiles.png`（16 枚图标）、`docs/v65_hud.png`（整屏）。
+
+### 还没做的
+
+- **军衔门槛**：非超武的协议在原版按军衔逐级解锁，这里仍是开局全开。
+- 帝国少了"伏击"，因为图标解不出来（见上）。
