@@ -1429,6 +1429,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private boolean combatOn = true;
     private int kills;
     private int shotsLogged;
+    /**
+     * Instance index each unit was told to attack, or -1 for "pick your own".
+     * A tap on an enemy writes this for the whole selection, which is what
+     * turns the sandbox from a spectator fight into something you can steer.
+     */
+    private int[] unitTarget;
     /** Active tracers: x0,y0,z0,x1,y1,z1,secondsLeft per shot. */
     private float[] tracers = new float[0];
     private int tracerCount;
@@ -1536,6 +1542,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitTeam = new byte[n];
         unitCool = new float[n];
         unitDead = new boolean[n];
+        unitTarget = new int[n];
         kills = 0;
         tracerCount = 0;
         for (int i = 0; i < n; ++i) {
@@ -1554,6 +1561,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHpMax[i] = hp;
         unitHp[i] = hp;
         unitTeam[i] = (byte) teamOf(name);
+        if (unitTarget != null && i < unitTarget.length) unitTarget[i] = -1;
         unitCool[i] = (float) (Math.random() * WeaponData.CADENCE);
     }
 
@@ -1617,15 +1625,41 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float az = instanceData[i * 5 + 3];
             int best = -1;
             float bestD2 = range * range;
-            for (int j = 0; j < n; ++j) {
-                if (j == i || unitDead[j] || unitHp[j] <= 0f) continue;
-                if (unitTeam[j] < 0 || unitTeam[j] == unitTeam[i]) continue;
-                final float dx = instanceData[j * 5 + 1] - ax;
-                final float dz = instanceData[j * 5 + 3] - az;
-                final float d2 = dx * dx + dz * dz;
-                if (d2 < bestD2) {
-                    bestD2 = d2;
-                    best = j;
+            final int order = unitTarget == null || i >= unitTarget.length
+                    ? -1 : unitTarget[i];
+            if (order >= 0) {
+                if (order >= n || unitDead[order] || unitHp[order] <= 0f) {
+                    unitTarget[i] = -1;          // target gone: back to auto
+                } else {
+                    final float dx = instanceData[order * 5 + 1] - ax;
+                    final float dz = instanceData[order * 5 + 3] - az;
+                    final float d2 = dx * dx + dz * dz;
+                    if (d2 <= range * range) {
+                        best = order;
+                        bestD2 = d2;
+                    } else {
+                        // Out of range: walk at it. Re-issuing the order every
+                        // combat tick is what makes the chase track a moving
+                        // target; a stale waypoint queue would keep marching to
+                        // where the enemy used to be.
+                        clearPath(i);
+                        appendWaypoint(i, instanceData[order * 5 + 1],
+                                instanceData[order * 5 + 3]);
+                        continue;
+                    }
+                }
+            }
+            if (best < 0) {
+                for (int j = 0; j < n; ++j) {
+                    if (j == i || unitDead[j] || unitHp[j] <= 0f) continue;
+                    if (unitTeam[j] < 0 || unitTeam[j] == unitTeam[i]) continue;
+                    final float dx = instanceData[j * 5 + 1] - ax;
+                    final float dz = instanceData[j * 5 + 3] - az;
+                    final float d2 = dx * dx + dz * dz;
+                    if (d2 < bestD2) {
+                        bestD2 = d2;
+                        best = j;
+                    }
                 }
             }
             if (best < 0) continue;
@@ -1890,6 +1924,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitTeam = java.util.Arrays.copyOf(unitTeam == null ? new byte[0] : unitTeam, old + 1);
         unitCool = java.util.Arrays.copyOf(unitCool == null ? new float[0] : unitCool, old + 1);
         unitDead = java.util.Arrays.copyOf(unitDead == null ? new boolean[0] : unitDead, old + 1);
+        unitTarget = java.util.Arrays.copyOf(unitTarget == null ? new int[0] : unitTarget, old + 1);
         resetCombatSlot(old);
         if (team >= 0) unitTeam[old] = (byte) team;
         final WeaponData.Weapon w = WeaponData.weapon(type);
@@ -1997,6 +2032,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * <p>Only instances that own a locomotion clip are candidates, so tapping a
      * building still goes through {@link #pickAt}.
      */
+    /**
+     * Anything that takes part in the fight can be clicked, not just units
+     * with a move clip: buildings and clip-less models (the Tsunami has no
+     * walk animation in this pack) would otherwise be unselectable. Moving is
+     * still gated on {@link #unitMove}, only selection is not.
+     */
+    private boolean selectable(int i) {
+        if (unitTeam == null || i >= unitTeam.length || unitTeam[i] < 0) return false;
+        return unitDead == null || i >= unitDead.length || !unitDead[i];
+    }
+
     private int pickUnitAt(float screenX, float screenY) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return -1;
@@ -2006,7 +2052,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         int best = -1;
         float bestDist = limit;
         for (int i = 0; i < instanceCount; ++i) {
-            if (!unitMove[i]) continue;
+            if (!selectable(i)) continue;
             final int o = i * 5;
             final float x = instanceData[o + 1];
             final float y = instanceData[o + 2];
@@ -2236,7 +2282,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         java.util.Arrays.fill(unitSelected, false);
         selectedCount = 0;
         for (int i = 0; i < instanceCount; ++i) {
-            if (!unitMove[i]) continue;
+            if (!selectable(i)) continue;
             final int o = i * 5;
             final float x = instanceData[o + 1], y = instanceData[o + 2], z = instanceData[o + 3];
             final float cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
@@ -2256,6 +2302,40 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return getUnitSelectionInfo();
     }
 
+    /** True when {@code unit} is not on the same side as anything selected. */
+    private boolean isEnemyOfSelection(int unit) {
+        if (unitTeam == null || unit >= unitTeam.length) return false;
+        for (int j = 0; j < selectedCount; ++j) {
+            final int sel = selectedList[j];
+            if (sel == unit || sel >= unitTeam.length) continue;
+            if (unitTeam[sel] != unitTeam[unit]) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Sends the whole selection at {@code target}. Armed units close to their
+     * own range and then fire; unarmed ones just walk there, which is the same
+     * thing the auto-acquire path does minus the shooting.
+     */
+    public String orderAttack(int target) {
+        if (target < 0 || target >= instanceCount || unitTarget == null) return null;
+        final String tgtType = unitTypeName(target);
+        int sent = 0;
+        for (int j = 0; j < selectedCount; ++j) {
+            final int sel = selectedList[j];
+            if (sel == target || sel >= unitTarget.length || unitDead[sel]) continue;
+            unitTarget[sel] = target;
+            ++sent;
+        }
+        if (sent == 0) return null;
+        final boolean armed = WeaponData.weapon(unitTypeName(selectedList[0])) != null;
+        Log.i("ra3port", String.format(Locale.US, "order: %d units attack %s (instance %d)",
+                sent, tgtType, target));
+        return String.format(Locale.US, "攻击 %s ×%d%s", GameData.display(tgtType), sent,
+                armed ? "" : "（无武器，仅接近）");
+    }
+
     /**
      * One tap, two meanings: on a unit it selects just that unit, anywhere else
      * it appends a formation waypoint to every selected unit. Returns a line for
@@ -2266,6 +2346,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         Log.i("ra3port", String.format(Locale.US, "tap %.0f,%.0f of %dx%d -> unit %d (group %d)",
                 screenX, screenY, viewportWidth, viewportHeight, unit, selectedCount));
         if (unit >= 0) {
+            // With units selected, a tap on the other side is an attack order,
+            // not a change of selection - otherwise a fight can only be watched.
+            if (selectedCount > 0 && isEnemyOfSelection(unit)) {
+                final String line = orderAttack(unit);
+                if (line != null) return line;
+            }
             setSingleSelection(unit);
             Log.i("ra3port", "order: selected instance " + unit + " (" + unitTypeName(unit) + ")");
             final String type = unitTypeName(unit);
@@ -2283,6 +2369,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final int rows = (int) Math.ceil(selectedCount / (float) cols);
         for (int j = 0; j < selectedCount; ++j) {
             final int sel = selectedList[j];
+            // A move order overrides "attack that one": the player asked for a
+            // position, so stop chasing whatever was clicked before.
+            if (unitTarget != null && sel < unitTarget.length) unitTarget[sel] = -1;
             final float col = j % cols - (cols - 1) * 0.5f;
             final float row = j / cols - (rows - 1) * 0.5f;
             appendWaypoint(sel,
