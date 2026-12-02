@@ -1656,6 +1656,25 @@ int main(int argc, char** argv) {
                     bases.push_back(t);
                 }
 
+                // Types whose art drops the tech suffix: SovietBaseDefenseAdvanced is
+                // drawn by SBBASEDEFENSE, and the *Tech1/2/3 variants of a vehicle
+                // often reuse the base body. Keep the original candidate first so a
+                // real Tech1 asset still wins.
+                {
+                    std::vector<std::string> expanded;
+                    for (const auto& b : bases) {
+                        expanded.push_back(b);
+                        for (const char* tail : {"advanced", "tech1", "tech2", "tech3"}) {
+                            const std::string s = tail;
+                            if (b.size() > s.size() + 2 &&
+                                b.compare(b.size() - s.size(), s.size(), s) == 0) {
+                                expanded.push_back(b.substr(0, b.size() - s.size()));
+                            }
+                        }
+                    }
+                    bases.swap(expanded);
+                }
+
                 // Art stems do not always follow the type name: the construction
                 // yard drops its "structi", and every wall piece shares one
                 // ABWALL/SBWALL/JBWALL mesh.

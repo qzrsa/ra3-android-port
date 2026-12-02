@@ -1877,3 +1877,12 @@ V32 的人行道映射、四级贴图回退全部是在列宁格勒一张图上�
 `HealCrate`/`VeterancyCrate`（只有碰撞盒与层级，没有可见网格），以及
 `SovietBaseDefenseAdvanced`（缺「去掉 Advanced 再试」的别名，资产叫
 `SBBASEDEFENSE.BASEDEFENSE`）与 `AlliedRadarDish`。
+
+另外给 `native_probe` 的资产换算加了一条通用规则：类型名以 `advanced`/`tech1`/
+`tech2`/`tech3` 结尾时，额外试一次去掉后缀的 stem（原候选仍排在最前，真存在的
+Tech1 资产照旧优先）。重编主机探针后戛纳的条目数保持 27 + 168 = 195，没有回归。
+
+`SovietBaseDefenseAdvanced` 仍然解不出来，但这次是**资产真的缺网格**：整份
+`static` 里只有 `Texture:SBBaseDefenseAdvanced`、`W3DCollisionBox:SBBASEDEFENSEADVANCED_COL`
+与层级，没有任何 `W3DMesh`（对比苏军另一个防御塔 `SBBASEDEFENSEGROUND_SKN` 是
+560 KB 的完整网格）。所以这条不是匹配问题，是缺件。
