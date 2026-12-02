@@ -68,7 +68,6 @@ public class TerrainViewerActivity extends Activity {
     private float boxY0;
     private SelectionOverlay boxOverlay;
     private MinimapView minimap;
-    private TextView emblem;
 
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -81,31 +80,10 @@ public class TerrainViewerActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setTextColor(HudSkin.BRASS_LIT);
         t.setTextSize(13f);
-        t.setBackground(HudSkin.button(dp(24), dp(24),
+        t.setBackground(HudSkin.button(dp(20), dp(20),
                 getResources().getDisplayMetrics().density, 0));
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
         return t;
-    }
-
-    /**
-     * Repaints the bottom-right emblem plate for the open faction: the retail
-     * plate is a red well with the faction mark on it, so the well takes the
-     * faction colour and the name stands in for the missing emblem art.
-     */
-    private void updateEmblem(String label, int index) {
-        if (emblem == null) return;
-        emblem.setText(label);
-        final int[] stops = index == 0
-                ? new int[]{0xFF2C62A8, 0xFF0B1F3C}
-                : index == 1 ? new int[]{0xFFB21515, 0xFF5C0606}
-                : new int[]{0xFFA8301E, 0xFF480C06};
-        final android.graphics.drawable.GradientDrawable well =
-                new android.graphics.drawable.GradientDrawable(
-                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        stops);
-        well.setCornerRadius(dp(3));
-        well.setStroke(Math.max(1, dp(1)), 0xFFE8C46A);
-        emblem.setBackground(well);
     }
 
     /** The sidebar gear: quality settings. MSAA flips require the EGL
@@ -303,91 +281,77 @@ public class TerrainViewerActivity extends Activity {
         panel.addView(info);
         root.addView(panel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        // ---- Retail RA3 HUD: separate floating brass blocks, not one
-        // continuous column. The right edge stacks the minimap module over
-        // the command/build blocks with the battlefield showing between
-        // them; the faction emblem sits in the bottom-right corner and the
-        // rank gauge in the bottom-left, exactly the retail arrangement.
+        // ---- Retail RA3 HUD: two floating brass islands on the right edge,
+        // the minimap module at the top and the build panel at the foot, with
+        // the battlefield showing between them - the retail split. No faction
+        // plate: the retail plate belongs to the side panel, and the tabs
+        // already say which side is open.
         //
-        // Screen height decides how many grid rows fit. A 1080p phone at
-        // 480dpi is only 360dp tall in landscape, so every block is sized as
-        // a fraction of what is actually available rather than a fixed dp -
-        // fixed values overflow the screen and clip the bottom of the column.
+        // Width: the desktop column is ~13% of a 16:9 frame, but 13% of a
+        // phone is narrower than a fingertip, so it is widened to ~21% and no
+        // further - a third of the screen was eating the battlefield. Height:
+        // the grid takes whatever rows are left between the map block and the
+        // bottom edge, capped at four.
         final int screenH = getResources().getConfiguration().screenHeightDp;
-        final int topDp = Math.max(24, Math.min(48, screenH / 12));
-        final int avail = screenH - topDp - 4;
-        final int mapDp = Math.max(84, Math.min(152, Math.round(screenH * 0.27f)));
-        final int emblemDp = 30;
-        // Fixed blocks under the map: command row, tabs, progress, emblem and
-        // the 4dp gaps between them.
-        final int fixed = mapDp + 4 + 28 + 4 + 26 + 4 + 12 + 3 + emblemDp;
-        final int gridDp = Math.max(58, avail - fixed);
-        final int columnDp = 192;
+        final int screenW = getResources().getConfiguration().screenWidthDp;
+        final int topDp = Math.max(22, Math.min(44, screenH / 14));
+        final int columnDp = Math.max(118,
+                Math.min(158, Math.round(screenW * 0.215f)));
+        // The minimap well is only as wide as the column minus the switch
+        // column and the power bar, and the map itself is taller than wide -
+        // a short well letterboxes it into two black bars. Giving the well
+        // ~30% of the screen height makes the map fill it edge to edge.
+        final int mapDp = Math.max(92,
+                Math.min(150, Math.round(screenH * 0.30f)));
+        // Same tile maths as BuildBar: 4dp of grid padding a side, 3dp gaps.
+        final int tileDp = Math.max(30, (columnDp - 8 - 9) / 3);
+        final int rowDp = tileDp + 3;
+        // Command row, tabs, progress bar, their gaps and a gap in the middle.
+        final int chromeDp = 28 + 3 + 24 + 3 + 3 + 10 + 10;
+        final int rows = Math.max(2, Math.min(4,
+                (screenH - topDp - mapDp - chromeDp) / rowDp));
+        final int gridDp = rows * rowDp;
 
         minimap = new MinimapView(this);
-        buildBar = new BuildBar(this, renderer, gridDp);
+        buildBar = new BuildBar(this, renderer, columnDp, gridDp);
         buildBar.setSettingsListener(this::showQualitySettings);
-        buildBar.setSideListener((id, index, label) -> updateEmblem(label, index));
 
         // Minimap module: the two square switches, the power column, the map.
         final HudPanel mapBlock = new HudPanel(this,
                 HudSkin.STRIPES_LEFT | HudSkin.RIVETS);
         mapBlock.setOrientation(LinearLayout.HORIZONTAL);
-        mapBlock.setPadding(dp(5), dp(5), dp(5), dp(5));
+        mapBlock.setPadding(dp(4), dp(4), dp(4), dp(4));
 
         final LinearLayout switches = new LinearLayout(this);
         switches.setOrientation(LinearLayout.VERTICAL);
         switches.addView(hudSwitch("◍"));
         switches.addView(hudSwitch("⇄"));
         mapBlock.addView(switches, new LinearLayout.LayoutParams(
-                dp(24), ViewGroup.LayoutParams.MATCH_PARENT));
+                dp(20), ViewGroup.LayoutParams.MATCH_PARENT));
 
         final PowerBar power = new PowerBar(this);
         final LinearLayout.LayoutParams powerLp = new LinearLayout.LayoutParams(
-                dp(9), ViewGroup.LayoutParams.MATCH_PARENT);
-        powerLp.leftMargin = dp(4);
-        powerLp.rightMargin = dp(5);
+                dp(8), ViewGroup.LayoutParams.MATCH_PARENT);
+        powerLp.leftMargin = dp(3);
+        powerLp.rightMargin = dp(4);
         mapBlock.addView(power, powerLp);
 
         mapBlock.addView(minimap, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
-        final LinearLayout rightColumn = new LinearLayout(this);
-        rightColumn.setOrientation(LinearLayout.VERTICAL);
-        rightColumn.addView(mapBlock, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(mapDp)));
-        final LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        bbLp.topMargin = dp(6);
-        rightColumn.addView(buildBar, bbLp);
+        final FrameLayout.LayoutParams mapLp = new FrameLayout.LayoutParams(
+                dp(columnDp), dp(mapDp));
+        mapLp.gravity = Gravity.END | Gravity.TOP;
+        mapLp.topMargin = dp(topDp);
+        mapLp.rightMargin = dp(4);
+        root.addView(mapBlock, mapLp);
 
-        // Faction emblem, at the foot of the column: the retail plate lives
-        // in the bottom-right corner, and this keeps it there without taking
-        // a separate block out of an already short screen.
-        final HudPanel emblemPanel = new HudPanel(this,
-                HudSkin.COMPACT | HudSkin.RIVETS);
-        emblemPanel.setPadding(dp(5), dp(3), dp(5), dp(3));
-        emblem = new TextView(this);
-        emblem.setGravity(Gravity.CENTER);
-        emblem.setTextColor(0xFFFFE9AE);
-        emblem.setTextSize(12f);
-        emblem.setTypeface(null, android.graphics.Typeface.BOLD);
-        updateEmblem("苏联", 1);
-        emblemPanel.addView(emblem, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        final LinearLayout.LayoutParams emblemLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(emblemDp));
-        emblemLp.topMargin = dp(6);
-        rightColumn.addView(emblemPanel, emblemLp);
-
-        final FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
+        final FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
                 dp(columnDp), ViewGroup.LayoutParams.WRAP_CONTENT);
-        rightLp.gravity = Gravity.END | Gravity.TOP;
-        rightLp.topMargin = dp(topDp);
-        rightLp.rightMargin = dp(4);
-        root.addView(rightColumn, rightLp);
+        barLp.gravity = Gravity.END | Gravity.BOTTOM;
+        barLp.rightMargin = dp(4);
+        barLp.bottomMargin = dp(8);
+        root.addView(buildBar, barLp);
 
         // ---- Bottom-left: the rank disc and the experience gauge.
         final HudPanel rank = new HudPanel(this, HudSkin.RIVETS);
@@ -872,6 +836,7 @@ public class TerrainViewerActivity extends Activity {
         private final Paint viewport = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint viewportFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint backing = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint terrainEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
         private android.graphics.Bitmap terrain;
         private int mapW;
         private int mapH;
@@ -881,6 +846,7 @@ public class TerrainViewerActivity extends Activity {
         MinimapView(android.app.Activity activity) {
             super(activity);
             backing.setColor(0xFF0E100B);
+            terrainEdge.setColor(0xFF232A1D);
             border.setColor(0xFFC8A55A);
             border.setStyle(Paint.Style.STROKE);
             border.setStrokeWidth(2f);
@@ -940,13 +906,20 @@ public class TerrainViewerActivity extends Activity {
             border.setColor(0xFF9A8248);
             border.setStrokeWidth(Math.max(1f, dp(0.8f)));
             canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, border);
-            // Scene is a square [-1..1]² but the map grid may be rectangular:
-            // fit the bitmap into the square with its true scene extent.
-            final int maxDim = Math.max(1, Math.max(mapW, mapH));
-            final float halfW = inner * 0.5f * (mapW > 0 ? mapW / (float) maxDim : 1f);
-            final float halfH = inner * 0.5f * (mapH > 0 ? mapH / (float) maxDim : 1f);
-            final float cx = pad + inner * 0.5f;
-            final float cy = pad + inner * 0.5f;
+            // Fit the whole map inside the well, keeping its aspect: scaling
+            // off the width alone clipped tall maps top and bottom once the
+            // well became wider than it is tall.
+            final float boxW = Math.max(1f, w - pad * 2);
+            final float boxH = Math.max(1f, h - pad * 2);
+            final float s = mapW > 0 && mapH > 0
+                    ? Math.min(boxW / mapW, boxH / mapH) : 1f;
+            final float halfW = mapW > 0 ? mapW * s * 0.5f : boxW * 0.5f;
+            final float halfH = mapH > 0 ? mapH * s * 0.5f : boxH * 0.5f;
+            final float cx = pad + boxW * 0.5f;
+            final float cy = pad + boxH * 0.5f;
+            // The margin either side of a non-square map reads as the well
+            // floor rather than a black hole.
+            canvas.drawRect(pad, pad, w - pad, h - pad, terrainEdge);
             if (terrain != null) {
                 canvas.drawBitmap(terrain, null,
                         new android.graphics.RectF(cx - halfW, cy - halfH,

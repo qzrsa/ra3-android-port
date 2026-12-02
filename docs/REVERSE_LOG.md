@@ -2556,3 +2556,49 @@ gridDp = avail - (mapDp + 4 + 28 + 4 + 26 + 4 + 12 + 3 + 30)
 - 点"苏联"页签 → 网格换成苏联建筑（矿车/基地车/船厂），徽章变"苏联"+红底
 - 点 $500 瓦片 → 余额 10000→9500，进度条走动
 - 生产完成 → logcat `spawn sovietbarracks ... (instances 6)`，建筑立到地图上
+
+## V55 侧栏收窄 + 去掉阵营牌 + 卖建筑图标修正（19:45）
+
+**用户反馈**（对照 `docs/v55_ref_retail.jpg` 原版截图）：
+1. 卖建筑图标不对（给了原版特写：橄榄绿圆角按钮 + 红色四箭头向心）
+2. 同等比例下侧栏太大，右侧快占 1/3 屏
+3. 右下角那块阵营牌是多余的
+4. 原版"上小地图块 / 下建造块、中间露地形"的分配才对
+
+**图标修正**：`tools/build_hud_skin.py` 里 sellX 的裁切框原来是
+`atlas001 (0,30) 34x37`，上面 7px 是邻近图块的黑底——放大后红箭头上方一条
+黑边、整体还偏下。逐像素扫边框后收成 `(3,36) 31x32`，正好是按钮外框，重出
+`hud_tiles.png`。顺带把命令行图标从 19dp 提到 22dp、行高 26→28dp，之前
+22dp 的图塞在 26dp 行里顶部被切。
+
+（另：扫遍 86 张 atlas 的 60x60 槽位想找 `Button_Sell` 大图，命中的都是红色
+能力图标，卖建筑只有这一枚小图，因此维持原图 2x 放大。）
+
+**布局重排**：右列从"一整根竖栏"改成两块独立浮岛，直接锚在屏幕角上：
+```
+columnDp = clamp(screenW * 0.215, 118, 158)   # 640dp 屏 → 138dp（21%）
+mapDp    = clamp(screenH * 0.30 ,  92, 150)   # 360dp 屏 → 108dp
+mapBlock: Gravity.END|TOP   , topMargin = topDp(25), rightMargin = 4
+buildBar: Gravity.END|BOTTOM, bottomMargin = 8
+```
+- 删掉 `emblemPanel`（阵营牌）以及 `updateEmblem` / `SideListener` 的联动，
+  页签本身已经说明当前阵营。
+- 瓦片尺寸改为由列宽反算：`tileDp = (columnDp - 8 - 3*3) / 3`，360dp 屏上
+  40dp（120px），三列正好铺满，不再写死 54dp。
+- 行数由剩余高度决定，上限 4：`rows = (screenH - topDp - mapDp - chrome) / (tileDp+3)`，
+  360dp 屏得 3 行，块底边与屏幕留 8dp。
+
+**小地图两个 bug**：
+- `MinimapView.onDraw` 只用宽度算 `inner`，高瘦的凹槽里地图被上下裁掉。改成
+  在 `(w-2pad, h-2pad)` 里等比 fit，并在留边处铺 0xFF232A1D 凹槽底色（原来
+  露出 0xFF0E100B 近黑，像两块黑胶布）。
+- 凹槽高度只有 `0.235*screenH` 时地图宽高比 0.8 左右，两侧留边近 21dp；
+  抬到 `0.30*screenH` 后留边降到 ~10dp，地图基本贴边。
+
+**验证**（`docs/v55c.png` `v55d.png` `docs/v55_cmd2.png` `docs/v55c_map.png`
+`docs/v55c_foot.png`）：
+- 右栏 138dp / 640dp = 21.6%，原版是 13%（PC 16:9），手机再窄就点不中
+- 两岛之间露出 30dp 左右的地形，与 `v55_ref_retail.jpg` 的分配一致
+- 命令行三枚图标完整不裁切，卖建筑图标与原版特写一致
+- 点"苏联"页签 → 网格换苏联建筑、红色底线移动、无阵营牌残留、无崩溃
+- 建造块最底行价格条、面板下沿、进度条都在屏内

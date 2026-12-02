@@ -5,9 +5,13 @@ Positions below were verified pixel-by-pixel against the decoded atlases
 (tools/icons_work/atl/img_NNN.ppm, 256x256 unless the header says otherwise):
 
   wrench  atlas 001 (171,167) 83x81   retail repair-mode glyph
-  sellX   atlas 001 (2,40)    50x48   retail sell (red X) glyph
+  sellX   atlas 001 (3,36)    31x32   retail sell button (red X on olive plate)
   funds   atlas 002 (1,1)     83x81   retail credits glyph ($)
   power   atlas 074 (86,84)   82x82   retail power-off glyph (orange bolt)
+
+The sell tile is the whole little button, frame included: cropping from y=30
+(the old box) caught the black plate above it, which is what put a dark bar
+over the red arrows in the sidebar.
 
 Outputs (into --out):
   hud_tiles.png   packed sheet, one tile per record, native size
@@ -23,7 +27,7 @@ import zlib
 # name -> (atlas, x, y, w, h)   (sellX bounds from a red-pixel scan of atlas 001)
 TILES = {
     "wrench": (1, 171, 167, 83, 81),
-    "sellX": (1, 0, 30, 34, 37),
+    "sellX": (1, 3, 36, 31, 32),
     "funds": (2, 1, 1, 83, 81),
     "power": (74, 86, 84, 82, 82),
 }

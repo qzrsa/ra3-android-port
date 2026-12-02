@@ -67,7 +67,12 @@ public class BuildBar extends LinearLayout {
 
     /** Three columns of square tiles, as the retail grid shows. */
     private static final int GRID_COLS = 3;
-    private static final int TILE_DP = 54;
+    /** Gap between tiles and around the grid, in dp. */
+    private static final int GRID_GAP = 3;
+    /** Tile edge in dp, derived from the sidebar width so the grid always
+     * fills the panel - a fixed 54dp tile was wider than the whole column
+     * once the column came down to a phone-sized share of the screen. */
+    private final int tileDp;
 
     private final TerrainRenderer renderer;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -133,9 +138,12 @@ public class BuildBar extends LinearLayout {
         }
     };
 
-    public BuildBar(Context context, TerrainRenderer renderer, int gridViewDp) {
+    public BuildBar(Context context, TerrainRenderer renderer, int columnDp,
+            int gridViewDp) {
         super(context);
         this.renderer = renderer;
+        // Grid padding is 4dp a side, each tile carries a 3dp right margin.
+        tileDp = Math.max(30, (columnDp - 8 - GRID_COLS * GRID_GAP) / GRID_COLS);
         loadIcons(context);
         setOrientation(VERTICAL);
 
@@ -144,7 +152,7 @@ public class BuildBar extends LinearLayout {
                 HudSkin.COMPACT | HudSkin.RIVETS);
         cmd.setOrientation(HORIZONTAL);
         cmd.setGravity(Gravity.CENTER_VERTICAL);
-        cmd.setPadding(dp(6), dp(4), dp(5), dp(4));
+        cmd.setPadding(dp(4), dp(2), dp(3), dp(2));
         cmd.addView(hudIcon("wrench"));
         cmd.addView(hudIcon("sellX"));
         cmd.addView(hudIcon("funds"));
@@ -152,7 +160,7 @@ public class BuildBar extends LinearLayout {
         // prefixed coin line, and the $ glyph to its left already says it.
         creditsText = new TextView(context);
         creditsText.setTextColor(HudSkin.BRASS_LIT);
-        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         creditsText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         creditsText.setTypeface(null, android.graphics.Typeface.BOLD);
         cmd.addView(creditsText, new LinearLayout.LayoutParams(0,
@@ -161,7 +169,7 @@ public class BuildBar extends LinearLayout {
         gear.setText("⚙");
         gear.setTextColor(HudSkin.BRASS_DIM);
         gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        gear.setPadding(dp(3), 0, dp(1), 0);
+        gear.setPadding(dp(2), 0, 0, 0);
         gear.setOnClickListener(v -> {
             if (settingsListener != null) settingsListener.run();
         });
@@ -172,8 +180,8 @@ public class BuildBar extends LinearLayout {
         tabs = new LinearLayout(context);
         tabs.setOrientation(HORIZONTAL);
         final LayoutParams tabParams = new LayoutParams(
-                LayoutParams.MATCH_PARENT, dp(26));
-        tabParams.topMargin = dp(4);
+                LayoutParams.MATCH_PARENT, dp(24));
+        tabParams.topMargin = dp(3);
         addView(tabs, tabParams);
         buildTabs();
 
@@ -196,22 +204,22 @@ public class BuildBar extends LinearLayout {
                 LayoutParams.MATCH_PARENT, dp(gridViewDp)));
         final LayoutParams gridParams = new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        gridParams.topMargin = dp(4);
+        gridParams.topMargin = dp(3);
         addView(gridBlock, gridParams);
 
         // ---- Production bar: a thin inlaid strip, the retail orange fill.
         final HudPanel bar = new HudPanel(context, HudSkin.COMPACT);
         bar.setOrientation(HORIZONTAL);
-        bar.setPadding(dp(3), dp(3), dp(3), dp(3));
+        bar.setPadding(dp(2), dp(2), dp(2), dp(2));
         final FrameLayout track = new FrameLayout(context);
         track.setBackgroundColor(0xFF14170F);
         progressFill = new View(context);
         progressFill.setBackgroundColor(ORANGE);
         track.addView(progressFill, new FrameLayout.LayoutParams(0, dp(4)));
         bar.addView(track, new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, dp(8)));
+                LayoutParams.MATCH_PARENT, dp(6)));
         final LayoutParams barParams = new LayoutParams(
-                LayoutParams.MATCH_PARENT, dp(12));
+                LayoutParams.MATCH_PARENT, dp(10));
         barParams.topMargin = dp(2);
         addView(bar, barParams);
 
@@ -239,8 +247,8 @@ public class BuildBar extends LinearLayout {
                     r[0], r[1], r[2], r[3]));
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    dp(19), dp(19));
-            lp.rightMargin = dp(3);
+                    dp(22), dp(22));
+            lp.rightMargin = dp(2);
             iv.setLayoutParams(lp);
             return iv;
         }
@@ -343,7 +351,7 @@ public class BuildBar extends LinearLayout {
             final boolean active = id.equals(side);
 
             final FrameLayout cell = new FrameLayout(getContext());
-            cell.setBackground(HudSkin.button(dp(56), dp(26), getResources()
+            cell.setBackground(HudSkin.button(dp(42), dp(24), getResources()
                     .getDisplayMetrics().density, 0));
 
             final TextView label = new TextView(getContext());
@@ -425,12 +433,12 @@ public class BuildBar extends LinearLayout {
         tile.setCornerRadius(dp(2));
         tile.setStroke(Math.max(1, dp(1)), 0x33D9C88E);
         v.setBackground(tile);
-        // LayoutParams takes pixels, TILE_DP is in dp - converting here is what
-        // keeps the tiles square at 54dp instead of collapsing to 54px.
+        // LayoutParams takes pixels while tileDp is in dp - converting here is
+        // what keeps the tiles square instead of collapsing to a few pixels.
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                dp(TILE_DP), dp(TILE_DP));
-        lp.rightMargin = dp(4);
-        lp.bottomMargin = dp(4);
+                dp(tileDp), dp(tileDp));
+        lp.rightMargin = dp(GRID_GAP);
+        lp.bottomMargin = dp(GRID_GAP);
         v.setLayoutParams(lp);
         return v;
     }
@@ -439,7 +447,7 @@ public class BuildBar extends LinearLayout {
         final boolean affordable = row.cost <= Economy.get();
 
         final FrameLayout cell = new FrameLayout(getContext());
-        cell.setBackground(HudSkin.button(dp(TILE_DP), dp(TILE_DP),
+        cell.setBackground(HudSkin.button(dp(tileDp), dp(tileDp),
                 getResources().getDisplayMetrics().density, 0));
 
         final Bitmap icon = iconOf(row.type);
@@ -459,14 +467,14 @@ public class BuildBar extends LinearLayout {
         // Price strip along the foot of the tile, as on the retail cameo.
         final TextView price = new TextView(getContext());
         price.setText(String.format(Locale.US, "$%d", (int) row.cost));
-        price.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        price.setTextSize(TypedValue.COMPLEX_UNIT_SP, tileDp >= 40 ? 9f : 8f);
         price.setGravity(Gravity.CENTER);
         price.setLines(1);
         price.setTypeface(null, android.graphics.Typeface.BOLD);
         price.setTextColor(affordable ? HudSkin.BRASS_LIT : 0xFFB08878);
         price.setBackgroundColor(0xC4080A06);
         final FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, dp(12));
+                LayoutParams.MATCH_PARENT, dp(tileDp >= 40 ? 11 : 10));
         pp.gravity = Gravity.BOTTOM;
         cell.addView(price, pp);
 
@@ -492,9 +500,9 @@ public class BuildBar extends LinearLayout {
         });
 
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                dp(TILE_DP), dp(TILE_DP));
-        lp.rightMargin = dp(4);
-        lp.bottomMargin = dp(4);
+                dp(tileDp), dp(tileDp));
+        lp.rightMargin = dp(GRID_GAP);
+        lp.bottomMargin = dp(GRID_GAP);
         cell.setLayoutParams(lp);
         return cell;
     }
