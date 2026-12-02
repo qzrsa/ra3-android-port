@@ -28,7 +28,8 @@ import java.util.HashMap;
  * <p>Nothing here is a balance guess. Damage comes from the warhead nugget
  * ({@code 0x7C33E4E9}), the multiplier from the target's own ArmorTemplate, and
  * both use the same damage-type id space, so the product is the number the game
- * would apply. The reload time is still missing - see {@link #CADENCE}.
+ * would apply. The reload time could not be found in the binary payloads and is
+ * paced per damage type instead - see {@link #cadence}.
  */
 public final class WeaponData {
     private static final String TAG = "ra3port";
@@ -36,11 +37,36 @@ public final class WeaponData {
     /**
      * Seconds between shots. The reload is not in the weapon payload: every
      * field that differs between a fast rifle and a slow cannon is accounted
-     * for by range, speed and damage, and no root slot carries a duration.
-     * This placeholder keeps combat playable until the field is found, and the
-     * UI marks it as provisional.
+     * for by range, speed and damage, and no root slot carries a duration
+     * (verified again in V44: root floats, sub-object nuggets and warheads
+     * all lack a cadence-shaped field).
+     *
+     * <p>What replaces the old uniform placeholder is a per-damage-type
+     * pacing table approximated from public encounter data (community unit
+     * stats): rifles chatter, tank cannons take ~2s to reload, torpedoes and
+     * energy weapons are slow. The exact numbers are provisional - the class
+     * pacing is what matters for the feel of a fight.
      */
-    public static final float CADENCE = 1.0f;
+    public static float cadence(Weapon w) {
+        if (w == null) return 1.5f;
+        switch (w.damageType) {
+            case 0x15: return 0.6f;  // small arms (conscript, peacekeeper)
+            case 0x1D: return 0.8f;  // rapid cannon (flak, multigunner)
+            case 0x1C: return 0.8f;  // melee bites and claws
+            case 0x25: return 1.2f;  // toxin sprays
+            case 0x21: return 1.5f;  // fragmentation launchers
+            case 0x16: return 2.0f;  // tank cannons
+            case 0x22: return 2.0f;  // spectrum/prism beams
+            case 0x1E: return 2.0f;  // unnamed prism-like type
+            case 0x1F: return 2.2f;  // high explosive bombs
+            case 0x18: return 2.2f;  // sniper rifles
+            case 0x14: return 2.5f;  // rockets
+            case 0x23: return 2.5f;  // electric discharges
+            case 0x0D: return 2.5f;  // sonic
+            case 0x20: return 3.0f;  // torpedoes
+            default:   return 1.5f;
+        }
+    }
 
     /** One firing solution for a unit type. */
     public static final class Weapon {

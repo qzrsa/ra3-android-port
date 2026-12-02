@@ -1562,7 +1562,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHp[i] = hp;
         unitTeam[i] = (byte) teamOf(name);
         if (unitTarget != null && i < unitTarget.length) unitTarget[i] = -1;
-        unitCool[i] = (float) (Math.random() * WeaponData.CADENCE);
+        unitCool[i] = (float) (Math.random() * WeaponData.cadence(WeaponData.weapon(name)));
     }
 
     /** Debug: stretches the shot flash so it survives a screenshot. */
@@ -1664,7 +1664,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
             if (best < 0) continue;
 
-            unitCool[i] = WeaponData.CADENCE;
+            unitCool[i] = WeaponData.cadence(w);
             final String tgtType = unitTypeName(best);
             if (kills == 0 && shotsLogged < 12) {
                 ++shotsLogged;
