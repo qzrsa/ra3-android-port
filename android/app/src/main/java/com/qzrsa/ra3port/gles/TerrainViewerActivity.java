@@ -6,6 +6,7 @@ import android.graphics.Paint;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
@@ -41,6 +42,7 @@ public class TerrainViewerActivity extends Activity {
     private TerrainRenderer renderer;
     private ScaleGestureDetector scaleDetector;
     private TextView info;
+    private BuildBar buildBar;
     private String baseInfo = "";
     private String pickedInfo = "";
     private float lastX;
@@ -154,6 +156,13 @@ public class TerrainViewerActivity extends Activity {
         panel.addView(info);
         root.addView(panel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // The build sidebar reads the same decoded table as the stats line, so a
+        // button exists only if the game itself has a Command_Construct for it.
+        buildBar = new BuildBar(this, renderer);
+        final FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        barParams.gravity = Gravity.BOTTOM;
+        root.addView(buildBar, barParams);
         setContentView(root);
 
         scaleDetector = new ScaleGestureDetector(this,
@@ -427,6 +436,12 @@ public class TerrainViewerActivity extends Activity {
         // the line read "选中: 选中 #1155 ...".
         info.setText(baseInfo + (picked.isEmpty() ? "" : "\n" + picked)
                 + "\n" + renderer.getStatus());
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (buildBar != null) buildBar.dispose();
+        super.onDestroy();
     }
 
     private static float averageX(MotionEvent event) {

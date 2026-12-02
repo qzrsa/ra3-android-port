@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import struct
 import sys
 
@@ -195,6 +196,96 @@ def buildables(manifest: str):
     return out
 
 
+def weapon_names(manifest: str):
+    """Every `WeaponTemplate` instance name, without the type prefix."""
+    return [name[15:] for _t, name, _o, _s in read_records(manifest)
+            if name.startswith("WeaponTemplate:")]
+
+
+# Side prefixes. RA3 names every shipped object after the side that owns it, so
+# the first token is enough - there is no side field to read.
+SIDES = ("Allied", "Soviet", "Japan")
+
+# A structure is the only kind that cannot move, and the names say so: every
+# production/defence building carries one of these words. `shipyard` also
+# appears in `NavalYard`, so both spellings are listed.
+STRUCTURE_WORDS = (
+    "barracks", "powerplant", "refinery", "warfactory", "airfield", "navalyard",
+    "constructionyard", "outpost", "bunker", "tower", "wall", "defen",
+    "superweapon", "tesla", "turret", "crane", "repairbay", "techstructure",
+    "shipyard", "commandcenter",
+)
+
+
+def classify(name: str):
+    """(side, kind, tech) guessed from the object's own type name.
+
+    The payload carries no side/kind field we can read, but RA3's naming is
+    mechanical: `SovietAntiAirVehicleTech1`, `AlliedBarracks`, `JapanNavalYard`.
+    Kind is decided by the *last* of the words infantry/vehicle in the name,
+    because `AntiInfantryVehicle` is a vehicle and `AntiVehicleInfantry` is
+    infantry.
+    """
+    low = name.lower()
+    side = "neutral"
+    for s in SIDES:
+        if name.startswith(s):
+            side = s.lower()
+            break
+    kind = "other"
+    if any(w in low for w in STRUCTURE_WORDS):
+        kind = "structure"
+    elif "aircraft" in low:
+        kind = "aircraft"
+    elif "ship" in low or "submarine" in low or "naval" in low:
+        kind = "naval"
+    elif "engineer" in low or "commando" in low:
+        # Engineers and commandos are named by role, not by class.
+        kind = "infantry"
+    elif "mcv" in low or "miner" in low or "surveyor" in low or "drone" in low:
+        kind = "vehicle"
+    else:
+        vi = low.rfind("infantry")
+        vv = low.rfind("vehicle")
+        if vi >= 0 and vi > vv:
+            kind = "infantry"
+        elif vv >= 0:
+            kind = "vehicle"
+    tech = 0
+    for t in (1, 2, 3):
+        if "tech%d" % t in low:
+            tech = t
+    return side, kind, tech
+
+
+def label(name: str) -> str:
+    """`AlliedPowerPlantTurbine` -> "Power Plant Turbine", for the sidebar.
+
+    The sidebar has no localisation strings yet, so the button text is the type
+    name with the side dropped and the camel case opened up. Doing it here keeps
+    the original capitalisation: the stats table lower cases its keys.
+    """
+    tail = name
+    for s in SIDES:
+        if tail.startswith(s) and len(tail) > len(s):
+            tail = tail[len(s):]
+            break
+    tail = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", tail)
+    tail = re.sub(r"(?<=[A-Za-z])(?=\d)", " ", tail)
+    return tail
+
+
+def weapons_for(name: str, weapons) -> list:
+    """Weapon templates whose name starts with an object's type name.
+
+    The payload links object -> weapon by a 32-bit hash we cannot compute, but
+    every shipped weapon is named `<unit><Role>`, e.g.
+    `SovietAntiInfantryInfantryAK47`, so the prefix is a reliable join for
+    combat units. Buildings have no weapon of their own and come back empty.
+    """
+    return sorted(w for w in weapons if w.startswith(name))
+
+
 def dump(name: str, payload: bytes):
     """Print every property of one object, ordered by value offset.
 
@@ -296,12 +387,16 @@ def main():
         # The app looks types up by the lowercased name the model pack carries,
         # so lowercasing here keeps that lookup to one hash map probe.
         can_build = buildables(args.manifest)
+        weapons = weapon_names(args.manifest)
         with open(args.stats, "w", encoding="utf-8") as fh:
-            fh.write("# type\thp\tcost\ttime\tconstructible\n")
+            fh.write("# type\thp\tcost\ttime\tconstructible\tside\tkind\ttech\tweapons\tlabel\n")
             for name, hp, cost, time in rows:
-                fh.write("%s\t%g\t%g\t%g\t%d\n"
+                side, kind, tech = classify(name)
+                wl = ",".join(weapons_for(name, weapons))
+                fh.write("%s\t%g\t%g\t%g\t%d\t%s\t%s\t%d\t%s\t%s\n"
                          % (name.lower(), hp or 0, cost or 0, time or 0,
-                            1 if name in can_build else 0))
+                            1 if name in can_build else 0, side, kind, tech, wl,
+                            label(name)))
         print("wrote %s" % args.stats, file=sys.stderr)
 
 

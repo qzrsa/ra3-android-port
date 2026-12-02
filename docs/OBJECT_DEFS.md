@@ -198,3 +198,27 @@ python tools/object_defs.py --armor '*'  # 154 张护甲表全导出
 这 125 条同时也是给客户端用的：`--stats` 导出的 `gamedata.txt` 第 5 列就是
 可建造标记，`GameData.constructible()` 直接读它。**建造前置（谁造谁、科技要求）
 还没解**：那属于 `BuildList` / `ProductionUpdate` 模块里的引用，同样是哈希。
+
+## 7. 分类列与武器名（客户端侧栏用）
+
+`--stats` 现在多导四列，全部由**类型名**推出来，不是读字段（载荷里没有阵营/类别）：
+
+| 列 | 取值 | 规则 |
+| --- | --- | --- |
+| 6 `side` | `allied` / `soviet` / `japan` / `neutral` | 名字前缀 |
+| 7 `kind` | `structure` / `infantry` / `vehicle` / `aircraft` / `naval` / `other` | 先看建筑词表，再看 `infantry` 与 `vehicle` **谁在后面**（`AntiInfantryVehicle` 是车，`AntiVehicleInfantry` 是人）；`engineer`/`commando` 归步兵，`mcv`/`miner`/`surveyor`/`drone` 归载具 |
+| 8 `tech` | 0–3 | 名字里的 `Tech1/2/3` |
+| 9 `weapons` | 逗号分隔的 `WeaponTemplate` 名 | 前缀匹配：`SovietAntiInfantryInfantry` → `SovietAntiInfantryInfantryAK47` 等，125 个可建造类型里 59 个有命中（建筑本来就没有武器） |
+| 10 `label` | `Power Plant` | 去阵营前缀 + 拆驼峰，**保留原始大小写**（第 1 列必须小写，侧栏要能看） |
+
+武器这一列是「名义连接」：对象→武器的引用是 32 位哈希，载荷里既没有武器名，按
+清单哈希回搜也零命中（见 §5 末尾），但仓库里每条武器都按 `<单位名><用途>` 命名，
+所以前缀就是可靠的连接键。它让选中单位时能显示主武器名，也给下一步解
+`WeaponTemplate` 的伤害/射程留好了入口。
+
+`WeaponTemplate` 的载荷是同一套 12 字节记录表，但**每条载荷的槽数不一样**
+（105 / 189 / 216 …），判据是「表里的值偏移必须都在表尾之后」：取满足
+`∀i<T: off(i) ≥ 12T` 的最大 T。按这个规则量到的根字段里，`0xA8A3BBFE` 与
+`0xE16286CB` 分别落在「射程」和「弹速」的量纲上（AK47 150 / 1e6、燃烧瓶
+200 / 150），伤害还没定位到根表——它在嵌套子表里，暂不外推。
+

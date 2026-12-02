@@ -160,6 +160,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile String pendingFocus;
     /** Which placement of {@link #pendingFocus} to frame, counting from zero. */
     private volatile int pendingFocusIndex;
+    /** True once the default framing has been applied, so a rebuild keeps the camera. */
+    private boolean framed;
     /** One-shot camera distance from {@code --ef dist}, for close-up captures. */
     private volatile float pendingDistance;
     /** One-shot camera pitch from {@code --ef pitch}, for close-up captures. */
@@ -181,10 +183,26 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final int MAX_PATH_POINTS = 16;
     /** Spacing between formation slots for one waypoint, in scene units. */
     private static final float WAYPOINT_SPACING = 0.022f;
+    /**
+     * A delivery is lifted this far off the sampled ground. The terrain mesh is
+     * drawn through the midpoints of two-cell quads, so the exact cell height
+     * can sit a little under the rendered surface and bury a model's base.
+     */
+    private static final float SPAWN_LIFT = 0.001f;
     private static final int MARK_SEGMENTS = 48;
     private FloatBuffer markBuffer;
 
     private volatile String[] previewTypes;
+
+    /**
+     * Types waiting to be stood on the map, drained on the GL thread at the top
+     * of a frame. Building happens on the UI thread and the instance arrays are
+     * only ever touched while drawing, so a queue keeps the two apart.
+     */
+    private final java.util.ArrayDeque<String> pendingSpawns = new java.util.ArrayDeque<>();
+    /** Ring counter so successive deliveries do not land on the same spot. */
+    private int spawnCounter;
+    private volatile String lastSpawn = "";
 
     private volatile String[] objectNames = new String[0];
     private volatile float[] objectWorld = new float[0];   // normalized scene xyz
@@ -684,7 +702,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 fogEnabled ? String.format(Locale.US, "far%.0f", fogFar) : "off");
         Log.i("ra3port", status);
         meshPending = false;
-        heights = null;
+        // `heights` is deliberately kept: placing a built unit needs the ground
+        // height under an arbitrary point, and the map's own placements are the
+        // only place that used to be available. It costs 2 bytes per cell
+        // (743 KB on the largest map) against mesh buffers in the tens of MB.
         colors = null;
         tiles = null;
         atlas = null;
@@ -896,7 +917,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // - which on a tall map (Leningrad: 0..8960) left the camera buried in
         // the ground, so the first thing on screen was the terrain seen from
         // below as a mirrored copy of itself.
-        if (pendingFocus == null && pendingDistance <= 0f && previewTypes == null) {
+        // Once only: a later mesh rebuild (the model pack arriving after the
+        // terrain, or a reload) used to snap the camera back to the default
+        // framing and throw away the distance the caller asked for.
+        if (!framed && pendingFocus == null && pendingDistance <= 0f && previewTypes == null) {
+            framed = true;
             final int cx = w / 2;
             final int cy = ht / 2;
             centerOn(mapX(cx + 0.5f, w, ht), mapY(h[cy * w + cx] & 0xffff),
@@ -958,6 +983,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final String[] names = packNames;
         for (int i = 0; i < names.length; ++i) {
             if (names[i].equals(type)) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Case-insensitive variant used by the build bar: the stats table is keyed
+     * in lower case while the model pack keeps the map's own capitalisation.
+     */
+    private int modelIndexForIgnoreCase(String type) {
+        final int exact = modelIndexFor(type);
+        if (exact >= 0) return exact;
+        final String[] names = packNames;
+        for (int i = 0; i < names.length; ++i) {
+            if (names[i].equalsIgnoreCase(type)) return i;
         }
         return -1;
     }
@@ -1193,9 +1232,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float cx = instanceData[o + 1];
             final float cz = instanceData[o + 3];
             final float half = modelPass.radiusOf((int) instanceData[o]) * modelScale;
-            final float cy = instanceData[o + 2] + half * 2.5f;
-            final float hw = Math.max(half * 1.15f, 8f * modelScale);
-            final float hh = Math.max(half * 0.22f, 2.4f * modelScale);
+            // Capped for the same reason as the width: a building's bar
+            // would otherwise float an entire building-height above it.
+            final float cy = instanceData[o + 2] + Math.min(half * 2.5f, 0.085f);
+            // Capped: a barracks is five times a soldier's radius and its bar
+            // used to span a quarter of the screen.
+            final float hw = Math.min(Math.max(half * 1.15f, 8f * modelScale), 0.022f);
+            final float hh = Math.min(Math.max(half * 0.22f, 2.4f * modelScale), 0.009f);
             // The trough is larger than the fill so the bar keeps a visible
             // frame even at full health, where the fill covers it.
             putBarQuad(cx, cy, cz, rx, rz, hw * 1.08f, hh * 1.7f, 0f, 0f, 0f, 0.6f);
@@ -1435,6 +1478,128 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         Log.i("ra3port", "unit pass: " + units + " of " + n + " instances can travel");
     }
 
+    /** Queues one unit of {@code type} for delivery on the next drawn frame. */
+    public void requestSpawn(String type) {
+        if (type == null || type.isEmpty()) return;
+        synchronized (pendingSpawns) {
+            pendingSpawns.add(type.toLowerCase(Locale.US));
+        }
+    }
+
+    /** Type of the most recent delivery, shown in the status line. */
+    public String getLastSpawn() {
+        return lastSpawn;
+    }
+
+    /** Number of instances currently in the scene. */
+    public int getInstanceCount() {
+        return instanceCount;
+    }
+
+    private void drainSpawns() {
+        for (;;) {
+            final String type;
+            synchronized (pendingSpawns) {
+                type = pendingSpawns.poll();
+            }
+            if (type == null) return;
+            spawnUnit(type);
+        }
+    }
+
+    /**
+     * Stands one freshly built unit on the map.
+     *
+     * <p>Deliveries land in a small ring around the camera target, which is the
+     * only point guaranteed to be both on screen and on the map. The instance
+     * and gameplay arrays are grown by one each time: they were sized to the
+     * map's own object list, so a build order has to extend them rather than
+     * reuse a slot.
+     */
+    private void spawnUnit(String type) {
+        if (instanceData == null || modelPass == null || !modelPass.ready()) return;
+        final int model = modelIndexForIgnoreCase(type);
+        if (model < 0) {
+            status = "单位模型缺失: " + type;
+            Log.w("ra3port", "spawn: no mesh for " + type);
+            return;
+        }
+        final float angle = spawnCounter * 2.399f;
+        final float radius = 0.060f + 0.030f * (spawnCounter % 3);
+        final float x = targetX + (float) Math.cos(angle) * radius;
+        final float z = targetZ + (float) Math.sin(angle) * radius;
+        final float y = groundY(x, z) + SPAWN_LIFT;
+        final int old = instanceCount;
+        ensureUnitArrays(old);
+        instanceData = java.util.Arrays.copyOf(instanceData, (old + 1) * 5);
+        final int o = old * 5;
+        instanceData[o] = model;
+        instanceData[o + 1] = x;
+        instanceData[o + 2] = y;
+        instanceData[o + 3] = z;
+        instanceData[o + 4] = angle;
+        instanceCount = old + 1;
+
+        unitMove = java.util.Arrays.copyOf(unitMove, old + 1);
+        unitHome = java.util.Arrays.copyOf(unitHome, (old + 1) * 2);
+        unitPhase = java.util.Arrays.copyOf(unitPhase, old + 1);
+        unitPathX = java.util.Arrays.copyOf(unitPathX, (old + 1) * MAX_PATH_POINTS);
+        unitPathZ = java.util.Arrays.copyOf(unitPathZ, (old + 1) * MAX_PATH_POINTS);
+        unitPathCount = java.util.Arrays.copyOf(unitPathCount, old + 1);
+        unitPathHead = java.util.Arrays.copyOf(unitPathHead, old + 1);
+        unitSelected = java.util.Arrays.copyOf(unitSelected, old + 1);
+        selectedList = java.util.Arrays.copyOf(selectedList, old + 1);
+        unitMove[old] = modelPass.hasMoveClip(model);
+        unitHome[old * 2] = x;
+        unitHome[old * 2 + 1] = z;
+        unitPhase[old] = old * 2.399f;
+        unitSelected[old] = true;
+        selectedList[selectedCount++] = old;
+        ++spawnCounter;
+        lastSpawn = type;
+        Log.i("ra3port", "spawn " + type + " model=" + model + " at "
+                + String.format(Locale.US, "%.3f,%.3f,%.3f", x, y, z)
+                + " (instances " + instanceCount + ")");
+    }
+
+    /** Makes sure the per-instance gameplay arrays cover {@code n} slots. */
+    private void ensureUnitArrays(int n) {
+        if (unitMove != null && unitMove.length >= n) return;
+        unitMove = new boolean[n];
+        unitHome = new float[n * 2];
+        unitPhase = new float[n];
+        unitPathX = new float[n * MAX_PATH_POINTS];
+        unitPathZ = new float[n * MAX_PATH_POINTS];
+        unitPathCount = new int[n];
+        unitPathHead = new int[n];
+        unitSelected = new boolean[n];
+        selectedList = new int[n];
+        selectedCount = 0;
+        if (instanceData == null) return;
+        for (int i = 0; i < Math.min(n, instanceCount); ++i) {
+            final int o = i * 5;
+            if (!modelPass.hasMoveClip((int) instanceData[o])) continue;
+            unitMove[i] = true;
+            unitHome[i * 2] = instanceData[o + 1];
+            unitHome[i * 2 + 1] = instanceData[o + 3];
+            unitPhase[i] = i * 2.399f;
+        }
+    }
+
+    /** Render-space ground height under a world x/z pair. */
+    private float groundY(float x, float z) {
+        final short[] h = heights;
+        final int w = gridWidth;
+        final int ht = gridHeight;
+        if (h == null || w < 2 || ht < 2 || h.length < w * ht) return targetY;
+        final float half = Math.max(w, ht) / 2f;
+        int gx = Math.round(x * half + w / 2f);
+        int gy = Math.round(z * half + ht / 2f);
+        gx = Math.max(0, Math.min(w - 1, gx));
+        gy = Math.max(0, Math.min(ht - 1, gy));
+        return mapY(h[gy * w + gx] & 0xffff);
+    }
+
     /**
      * Walks every unit around a small circle.
      *
@@ -1608,7 +1773,38 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (hp > 0f) sb.append(String.format(Locale.US, " · HP %.0f", hp));
         if (cost > 0f) sb.append(String.format(Locale.US, " · $%.0f", cost));
         if (time > 0f) sb.append(String.format(Locale.US, " · %.0fs", time));
+        // Weapon names come from the manifest's own `WeaponTemplate` list, matched
+        // by the `<unit><role>` naming rule. The first one is the primary weapon.
+        final String weapons = GameData.weapons(type);
+        if (!weapons.isEmpty()) {
+            final int comma = weapons.indexOf(',');
+            sb.append(" · 武器 ").append(shortWeapon(comma < 0 ? weapons : weapons.substring(0, comma)));
+        }
         return sb.toString();
+    }
+
+    /** `SovietAntiInfantryInfantryAK47` -> "AK47": the role suffix is the useful part. */
+    private static String shortWeapon(String weapon) {
+        String tail = weapon;
+        for (String s : new String[]{"Allied", "Soviet", "Japan"}) {
+            if (tail.startsWith(s)) {
+                tail = tail.substring(s.length());
+                break;
+            }
+        }
+        // Last camel-case word: an upper-case letter after a lower-case letter,
+        // a digit or an underscore. `AK47` therefore stays whole, while
+        // `AVT1_MachineGun` reduces to `MachineGun`.
+        int word = 0;
+        for (int i = 1; i < tail.length(); ++i) {
+            if (!Character.isUpperCase(tail.charAt(i))) continue;
+            final char prev = tail.charAt(i - 1);
+            if (Character.isLowerCase(prev) || Character.isDigit(prev) || prev == '_') {
+                word = i;
+            }
+        }
+        final String out = tail.substring(word);
+        return out.isEmpty() ? tail : out;
     }
 
     private String unitTypeName(int index) {
@@ -1839,6 +2035,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (pendingDistance > 0f && instanceCount > 0) {
             distance = pendingDistance;
             pendingDistance = 0f;
+            framed = true;
         }
         if (!Float.isNaN(pendingPitch) && instanceCount > 0) {
             pitch = pendingPitch;
@@ -1896,6 +2093,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 initUnits();
             }
         }
+        if (modelPass.ready()) drainSpawns();
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
             updateUnits(dt);
