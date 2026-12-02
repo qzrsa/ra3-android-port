@@ -274,18 +274,21 @@ public class TerrainViewerActivity extends Activity {
         buildBar = new BuildBar(this, renderer);
         final LinearLayout sidebar = new LinearLayout(this);
         sidebar.setOrientation(LinearLayout.VERTICAL);
+        // Retail RA3 sidebar: steel blue-gray metallic panel with gold rim.
+        // Pixel-sampled from original: R~34 G~47 B~53 (cool blue-gray steel).
         final android.graphics.drawable.GradientDrawable steel =
                 new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        new int[]{0xF21C2229, 0xF00E1216});
-        steel.setStroke(1, 0xFFC8A55A);
+                        new int[]{0xFF2A3845, 0xFF1A2530});
+        steel.setStroke(2, 0xFFC8A55A);
         sidebar.setBackground(steel);
-        sidebar.addView(minimap, new LinearLayout.LayoutParams(dp(140), dp(140)));
+        sidebar.addView(minimap, new LinearLayout.LayoutParams(dp(150), dp(150)));
         sidebar.addView(buildBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         buildBar.setSettingsListener(this::showQualitySettings);
+        // Retail sidebar takes ~25% of screen width on 1920px display.
         final FrameLayout.LayoutParams sidebarParams = new FrameLayout.LayoutParams(
-                dp(156), ViewGroup.LayoutParams.MATCH_PARENT);
+                dp(280), ViewGroup.LayoutParams.MATCH_PARENT);
         sidebarParams.gravity = Gravity.END;
         sidebarParams.topMargin = dp(50);
         sidebarParams.bottomMargin = dp(8);
