@@ -74,6 +74,7 @@ ALIAS = {
     "sovietscoutvehicle": "Button_SovietScoutVehicle_small",
     "sovietsciencelab": None,
     # no dedicated button asset exists for these; nearest visible variant
+    "alliedattackdrone": "Button_PlayerPower_PointDefenseDrones",
     "sovietpowerplant": "Button_SovietPowerPlant_small",
     "sovietantivehiclevehicletech2": "Button_SovietAntiVehicleVehicleTech3_small",
     "alliedantiairvehicletech1": "Button_AlliedAntiInfantryVehicle_on",

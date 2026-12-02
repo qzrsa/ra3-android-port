@@ -2258,3 +2258,15 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
     建造按钮），留空。
 - 实机：反应堆按钮显示反应堆图标（docs/v42_soviet_reactor.png）、
   「帝国」页签生效（docs/v42_japan_aa.png）。
+
+## V42c：最后一格补齐（119/119）
+
+- alliedattackdrone 也补上了：全库无独立按钮资产，改用玩家技能图
+  `Button_PlayerPower_PointDefenseDrones`（图集 47 @(85,85)，82px——点防御
+  无人机正是盟军无人机的主题图）。裁剪管线按记录的 w/h 走，82px 瓦片
+  混排 106px 网格无碍。
+- 实机验证：盟军页签滚到载具区，「Attack Drone」按钮已显示图标
+  （docs/v42_allied_drone.png），全部 119 个可建造类型图标无一缺席。
+- 坑补记：`input swipe` 滚动侧栏必须落在按钮条内（1920×1080 下 y≈850），
+  y=725 是页签行；起止点都要在条内且位移足够慢，否则事件被 GL surface
+  抢走转相机。
