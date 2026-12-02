@@ -762,6 +762,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // A 32x32 atlas block covers roughly two screen pixels per map cell, so
             // without mipmaps the linear filter aliases into diagonal hatching.
             GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
+            // Anisotropic filtering kills the grazing-angle blur: the camera
+            // looks down the map at a shallow pitch, where plain trilinear
+            // collapses to the lowest mip and the ground goes mushy.
+            final String exts = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            if (exts != null && exts.contains("texture_filter_anisotropic")) {
+                // EXT_texture_filter_anisotropic: 0x84FF is both the pname
+                // (GL_TEXTURE_MAX_ANISOTROPY_EXT) and the query target
+                // (GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT) per the extension spec.
+                final int[] maxAniso = new int[1];
+                GLES20.glGetIntegerv(0x84FF, maxAniso, 0);
+                final float aniso = Math.min(8f, Math.max(1f, (float) maxAniso[0]));
+                GLES20.glTexParameterf(GLES20.GL_TEXTURE_2D, 0x84FF, aniso);
+            }
             int err = GLES20.glGetError();
             if (err != GLES20.GL_NO_ERROR) status = "atlas upload error " + err;
         }
@@ -1029,8 +1042,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             centerOn(mapX(cx + 0.5f, w, ht), mapY(h[cy * w + cx] & 0xffff),
                     mapZ(cy + 0.5f, w, ht));
             // PC framing shows a portion of the map, not the whole thing;
-            // the minimap covers the bird's-eye job.
-            distance = 1.15f;
+            // the minimap covers the bird's-eye job. 1.15 still put the
+            // horizon two screens away - units were dots, so open on a
+            // close-up where vehicles fill a visible slice of ground.
+            distance = 0.7f;
         }
 
         instanceData = java.util.Arrays.copyOf(instData, instCount * 5);

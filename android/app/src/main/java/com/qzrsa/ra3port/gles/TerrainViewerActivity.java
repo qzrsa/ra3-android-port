@@ -72,6 +72,31 @@ public class TerrainViewerActivity extends Activity {
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
+
+    /** The sidebar gear: quality settings. MSAA flips require the EGL
+     * context to be rebuilt, so picking the other tier recreates the
+     * activity; the choice persists in prefs for the next launch too. */
+    private void showQualitySettings() {
+        final android.content.SharedPreferences gfx =
+                getSharedPreferences("gfx", MODE_PRIVATE);
+        final boolean msaa = gfx.getBoolean("msaa", true);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("画质设置")
+                .setSingleChoiceItems(
+                        new String[]{"高清（MSAA 抗锯齿）", "流畅（关闭抗锯齿）"},
+                        msaa ? 0 : 1,
+                        (dlg, which) -> {
+                            final boolean want = which == 0;
+                            if (want != msaa) {
+                                gfx.edit().putBoolean("msaa", want).apply();
+                                recreate();
+                            }
+                            dlg.dismiss();
+                        })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
     /** Two-finger twist tracking: the previous angle between the two pointers. */
     private float lastTwistAngle;
     private boolean twistValid;
@@ -139,6 +164,40 @@ public class TerrainViewerActivity extends Activity {
         info.setMaxLines(debugHud ? Integer.MAX_VALUE : 3);
         GLSurfaceView view = new GLSurfaceView(this);
         view.setEGLContextClientVersion(2);
+        // Quality setting: 4x MSAA needs an EGL config with sample buffers,
+        // which must be chosen before the context exists. Stored in prefs;
+        // the sidebar gear flips it and recreates the activity (EGL contexts
+        // cannot gain samples after creation).
+        final android.content.SharedPreferences gfxPrefs =
+                getSharedPreferences("gfx", MODE_PRIVATE);
+        final boolean msaaFinal = gfxPrefs.getBoolean("msaa", true);
+        if (msaaFinal) {
+            view.setEGLConfigChooser((egl, display) -> {
+                final javax.microedition.khronos.egl.EGLConfig[] cfg =
+                        new javax.microedition.khronos.egl.EGLConfig[1];
+                final int[] num = new int[1];
+                final int[] attrs = {
+                        javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
+                        javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
+                        javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
+                        javax.microedition.khronos.egl.EGL10.EGL_DEPTH_SIZE, 16,
+                        javax.microedition.khronos.egl.EGL10.EGL_SAMPLE_BUFFERS, 1,
+                        javax.microedition.khronos.egl.EGL10.EGL_SAMPLES, 4,
+                        javax.microedition.khronos.egl.EGL10.EGL_NONE};
+                if (egl.eglChooseConfig(display, attrs, cfg, 1, num)
+                        && num[0] > 0) return cfg[0];
+                // This driver has no MSAA surface: fall back to plain 888/16
+                // instead of failing GL surface creation entirely.
+                final int[] plain = {
+                        javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
+                        javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
+                        javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
+                        javax.microedition.khronos.egl.EGL10.EGL_DEPTH_SIZE, 16,
+                        javax.microedition.khronos.egl.EGL10.EGL_NONE};
+                egl.eglChooseConfig(display, plain, cfg, 1, num);
+                return num[0] > 0 ? cfg[0] : null;
+            });
+        }
         renderer = new TerrainRenderer();
         // Diagnostic: --ez noanim true draws the pack's bind pose, which tells a
         // broken skin apart from a broken mesh.
@@ -221,11 +280,12 @@ public class TerrainViewerActivity extends Activity {
                         new int[]{0xF21C2229, 0xF00E1216});
         steel.setStroke(1, 0xFFC8A55A);
         sidebar.setBackground(steel);
-        sidebar.addView(minimap, new LinearLayout.LayoutParams(dp(150), dp(150)));
+        sidebar.addView(minimap, new LinearLayout.LayoutParams(dp(140), dp(140)));
         sidebar.addView(buildBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        buildBar.setSettingsListener(this::showQualitySettings);
         final FrameLayout.LayoutParams sidebarParams = new FrameLayout.LayoutParams(
-                dp(166), ViewGroup.LayoutParams.MATCH_PARENT);
+                dp(156), ViewGroup.LayoutParams.MATCH_PARENT);
         sidebarParams.gravity = Gravity.END;
         sidebarParams.topMargin = dp(50);
         sidebarParams.bottomMargin = dp(8);

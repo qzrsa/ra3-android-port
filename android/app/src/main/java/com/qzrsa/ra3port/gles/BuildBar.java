@@ -29,10 +29,12 @@ import java.util.Map;
 
 /**
  * The build sidebar, driven entirely by the decoded object table - laid out
- * like the retail RA3 right-hand sidebar: the minimap lives above (owned by
- * the activity), then a command row (sell / credits / power glyphs and the
- * live balance), the faction tabs, a two-column build grid, and the faction
- * plate with the production progress at the bottom.
+ * and styled like the retail RA3 right-hand sidebar: the minimap lives above
+ * (owned by the activity), then a command row (wrench / sell / credits /
+ * power / settings glyphs and the live balance), the faction tabs, a
+ * three-column grid of square build tiles (incomplete rows are padded with
+ * empty metal slots, exactly like the retail grid), and the faction plate
+ * with the orange production progress at the bottom.
  *
  * <p>Every button is one {@code GameObject} that carries a
  * {@code LogicCommand:Command_Construct<Type>} record, so the list is the
@@ -51,9 +53,11 @@ public class BuildBar extends LinearLayout {
     private static final String[] SIDE_LABELS = {"盟军", "苏联", "帝国"};
     private static final int TICK_MS = 100;
 
-    // RA3 sidebar palette: near-black steel, a warm gold hairline for
-    // structure and text, and one accent colour per faction.
+    // Retail RA3 sidebar palette: near-black steel plates, orange command
+    // accents, gold text for the credit balance, faction-coloured tabs.
+    private static final int STEEL = 0xFF171B22;
     private static final int STEEL_LIGHT = 0x2A3A4350;
+    private static final int ORANGE = 0xFFE08A2E;
     private static final int GOLD = 0xFFC8A55A;
     private static final int GOLD_TEXT = 0xFFFFD873;
     private static final int INK = 0xFF171310;
@@ -66,6 +70,12 @@ public class BuildBar extends LinearLayout {
     private static Bitmap iconSheet;
     private static final Map<String, int[]> ICON_MAP = new HashMap<>();
 
+    /** Columns of the build grid - the retail sidebar shows four, which a
+     * phone-width column fits only at a tiny tile size; three keeps the
+     * grid look while the icons stay recognisable. */
+    private static final int GRID_COLS = 3;
+    private static final int TILE_DP = 44;
+
     private final TerrainRenderer renderer;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinearLayout items;
@@ -74,6 +84,7 @@ public class BuildBar extends LinearLayout {
     private final ProgressBar progress;
     private final LinearLayout tabs;
     private final TextView emblem;
+    private Runnable settingsListener;
 
     private String side = SIDES[0];
     private String producing;
@@ -121,20 +132,28 @@ public class BuildBar extends LinearLayout {
         // this view just fills it top to bottom.
         setPadding(dp(8), dp(6), dp(8), dp(6));
 
-        // Command row under the minimap, like the retail sidebar: the sell,
-        // funds and power glyphs (decorative) with the live balance at right.
+        // Command row under the minimap, like the retail sidebar: wrench,
+        // sell, funds, power glyphs (decorative), the settings gear, and the
+        // live balance at the right.
         final LinearLayout funds = new LinearLayout(context);
         funds.setOrientation(HORIZONTAL);
         funds.setGravity(Gravity.CENTER_VERTICAL);
+        funds.addView(glyph("🔧", 0xFFB0B8C4));
         funds.addView(glyph("✖", 0xFFC43B3B));
         funds.addView(glyph("$", 0xFFFFD873));
         funds.addView(glyph("⚡", 0xFF8FB8E8));
-        final View spacer = new View(context);
-        funds.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         creditsText = new TextView(context);
         creditsText.setTextColor(GOLD_TEXT);
-        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        funds.addView(creditsText);
+        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        creditsText.setPadding(dp(4), 0, 0, 0);
+        funds.addView(creditsText, new LinearLayout.LayoutParams(0,
+                LayoutParams.WRAP_CONTENT, 1f));
+        final TextView gear = glyph("⚙", 0xFFB0B8C4);
+        gear.setPadding(dp(6), 0, 0, 0);
+        gear.setOnClickListener(v -> {
+            if (settingsListener != null) settingsListener.run();
+        });
+        funds.addView(gear);
         addView(funds, new LayoutParams(LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT));
 
@@ -157,7 +176,7 @@ public class BuildBar extends LinearLayout {
         // panel that sits in the bottom-right corner.
         emblem = new TextView(context);
         emblem.setGravity(Gravity.CENTER);
-        emblem.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        emblem.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         emblem.setTypeface(null, android.graphics.Typeface.BOLD);
         emblem.setPadding(dp(4), dp(5), dp(4), dp(5));
         addView(emblem, new LayoutParams(LayoutParams.MATCH_PARENT,
@@ -166,13 +185,13 @@ public class BuildBar extends LinearLayout {
         progress = new ProgressBar(context, null,
                 android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
-        progress.getProgressDrawable().setColorFilter(GOLD,
+        progress.getProgressDrawable().setColorFilter(ORANGE,
                 android.graphics.PorterDuff.Mode.SRC_IN);
-        addView(progress, new LayoutParams(LayoutParams.MATCH_PARENT, dp(8)));
+        addView(progress, new LayoutParams(LayoutParams.MATCH_PARENT, dp(7)));
 
         status = new TextView(context);
         status.setTextColor(0xffd9cdb0);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
         status.setMaxLines(2);
         addView(status, new LayoutParams(LayoutParams.MATCH_PARENT,
                 LayoutParams.WRAP_CONTENT));
@@ -187,8 +206,8 @@ public class BuildBar extends LinearLayout {
         final TextView t = new TextView(getContext());
         t.setText(s);
         t.setTextColor(color);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        t.setPadding(dp(5), 0, dp(5), 0);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        t.setPadding(dp(4), 0, dp(2), 0);
         return t;
     }
 
@@ -249,6 +268,11 @@ public class BuildBar extends LinearLayout {
                 cr[0] * TILE_PX, cr[1] * TILE_PX, TILE_PX, TILE_PX);
     }
 
+    /** Registers the handler for the command-row settings gear. */
+    public void setSettingsListener(Runnable r) {
+        settingsListener = r;
+    }
+
     private void buildTabs() {
         int active = 0;
         tabs.removeAllViews();
@@ -259,9 +283,9 @@ public class BuildBar extends LinearLayout {
             if (isActive) active = i;
             final TextView tab = new TextView(getContext());
             tab.setText(SIDE_LABELS[i]);
-            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(10), dp(3), dp(10), dp(3));
+            tab.setPadding(dp(8), dp(3), dp(8), dp(3));
             tab.setTextColor(isActive ? INK : GOLD_TEXT);
             // Active tab: the faction accent plate with a gold rim; idle tabs
             // sit recessed into the steel with a thin gold hairline.
@@ -278,7 +302,7 @@ public class BuildBar extends LinearLayout {
             });
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, LayoutParams.WRAP_CONTENT, 1f);
-            lp.rightMargin = dp(4);
+            lp.rightMargin = dp(3);
             tabs.addView(tab, lp);
         }
         // The emblem plate echoes the active faction's colour, like the
@@ -296,12 +320,18 @@ public class BuildBar extends LinearLayout {
         creditsText.setText("$" + Economy.get());
         items.removeAllViews();
         final List<GameData.Row> list = GameData.buildList(side);
-        // Two build tiles per row inside the phone-width sidebar.
-        for (int i = 0; i < list.size(); i += 2) {
+        // Rows of GRID_COLS square tiles; the last row is padded with empty
+        // metal slots so the grid always reads complete, like the retail one.
+        for (int i = 0; i < minFill(list.size()); i += GRID_COLS) {
             final LinearLayout row = new LinearLayout(getContext());
             row.setOrientation(HORIZONTAL);
-            row.addView(makeButton(list.get(i)));
-            if (i + 1 < list.size()) row.addView(makeButton(list.get(i + 1)));
+            for (int c = 0; c < GRID_COLS; ++c) {
+                if (i + c < list.size()) {
+                    row.addView(makeButton(list.get(i + c)));
+                } else {
+                    row.addView(emptySlot());
+                }
+            }
             items.addView(row, new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         }
@@ -309,48 +339,68 @@ public class BuildBar extends LinearLayout {
             final TextView empty = new TextView(getContext());
             empty.setText("（数值表未载入，无法列出可建造项）");
             empty.setTextColor(0xffff8080);
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
             items.addView(empty);
         }
     }
 
+    /** Enough empty slots to round the last row out to a full one. */
+    private static int minFill(int listSize) {
+        return listSize == 0 ? 0
+                : ((listSize + GRID_COLS - 1) / GRID_COLS) * GRID_COLS;
+    }
+
+    /** An inert dark slot completing the grid row, like the retail empty cells. */
+    private View emptySlot() {
+        final View v = new View(getContext());
+        final GradientDrawable tile = new GradientDrawable();
+        tile.setCornerRadius(dp(2));
+        tile.setColor(STEEL);
+        tile.setStroke(1, 0x33FFFFFF);
+        v.setBackground(tile);
+        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                TILE_DP, TILE_DP);
+        lp.rightMargin = dp(4);
+        lp.bottomMargin = dp(4);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
     private View makeButton(final GameData.Row row) {
-        // Vertical tile: official 106x106 icon on top, name + price below.
+        // Square retail tile: the icon sits on a metal plate, price line
+        // under it; the name is the long-press toast (retail shows the name
+        // on hover, a touch screen has no hover).
         final LinearLayout b = new LinearLayout(getContext());
         b.setOrientation(VERTICAL);
         b.setGravity(Gravity.CENTER_HORIZONTAL);
-        b.setPadding(dp(3), dp(3), dp(3), dp(2));
+        b.setPadding(dp(2), dp(2), dp(2), dp(1));
 
         final Bitmap icon = iconOf(row.type);
         if (icon != null) {
             final ImageView iv = new ImageView(getContext());
             iv.setImageBitmap(icon);
-            b.addView(iv, new LinearLayout.LayoutParams(dp(34), dp(34)));
+            b.addView(iv, new LinearLayout.LayoutParams(dp(24), dp(24)));
         }
 
         final TextView label = new TextView(getContext());
-        label.setText(String.format(Locale.US, "%s\n$%d·%.0fs",
-                nameOf(row.type), (int) row.cost, row.time));
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+        label.setText(String.format(Locale.US, "$%d", (int) row.cost));
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7f);
         label.setGravity(Gravity.CENTER);
-        // Two lines: name over price; long names ellipsize instead of
-        // pushing the price off the tile.
-        label.setLines(2);
-        label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        label.setLines(1);
         final boolean affordable = row.cost <= Economy.get();
         label.setTextColor(affordable ? 0xffe8e2d0 : 0xff7a8086);
         b.addView(label, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // RA3 command buttons: square steel tiles with a gold rim; the active
-        // faction's accent tints the rim, and unaffordable tiles dim out.
+        // Retail build tiles: dark metal squares with a faint grey rim; a
+        // buildable one carries the orange rim, an unaffordable one dims out.
         final GradientDrawable tile = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{affordable ? 0x443A4450 : 0x222C333C,
-                          affordable ? 0x33182028 : 0x18111418});
-        tile.setCornerRadius(dp(3));
+                new int[]{affordable ? 0x3C39414C : 0x222C333C,
+                          affordable ? 0x2A202830 : 0x18111418});
+        tile.setCornerRadius(dp(2));
         tile.setStroke(affordable ? 2 : 1,
-                affordable ? GOLD : 0x55C8A55A);
+                affordable ? ORANGE : 0x40FFFFFF);
         b.setBackground(tile);
         b.setOnClickListener(v -> start(row));
         // Long-press: the game's own flavour text (CSF DESC:<TYPE>), the
@@ -366,8 +416,9 @@ public class BuildBar extends LinearLayout {
             return true;
         });
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                dp(70), LayoutParams.WRAP_CONTENT);
+                TILE_DP, TILE_DP);
         lp.rightMargin = dp(4);
+        lp.bottomMargin = dp(4);
         b.setLayoutParams(lp);
         return b;
     }
