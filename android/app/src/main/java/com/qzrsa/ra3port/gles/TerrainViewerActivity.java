@@ -59,6 +59,7 @@ public class TerrainViewerActivity extends Activity {
     private float downY;
     private long downMs;
     private long lastTapMs;
+    private long prevTapMs;
     private Runnable boxSelectStart;
     private boolean boxSelecting;
     private boolean multiTouch;
@@ -66,6 +67,11 @@ public class TerrainViewerActivity extends Activity {
     private float boxX0;
     private float boxY0;
     private SelectionOverlay boxOverlay;
+    private MinimapView minimap;
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
     /** Two-finger twist tracking: the previous angle between the two pointers. */
     private float lastTwistAngle;
     private boolean twistValid;
@@ -120,7 +126,7 @@ public class TerrainViewerActivity extends Activity {
         // wall only shows behind --ez debug true.
         debugHud = getIntent().getBooleanExtra("debug", false);
         title = new TextView(this);
-        title.setText("RA3 原生地形 / GLES 场景（单击选中·拖动平移·双指旋转/缩放·长按拖动框选·双击复位）");
+        title.setText("RA3 原生地形 / GLES 场景（单击选中·双击选同类·拖动平移·双指旋转/缩放·长按拖动框选·点小地图跳转）");
         title.setTextColor(0xffc8a55a);
         title.setTextSize(12f);
         title.setPadding(12, 8, 12, 4);
@@ -210,6 +216,15 @@ public class TerrainViewerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         barParams.gravity = Gravity.BOTTOM;
         root.addView(buildBar, barParams);
+        // RA3 layout: the minimap sits at the top of the right sidebar. Tap or
+        // drag it to slide the camera across the map.
+        minimap = new MinimapView(this);
+        final FrameLayout.LayoutParams mapParams = new FrameLayout.LayoutParams(
+                dp(148), dp(148));
+        mapParams.gravity = Gravity.TOP | Gravity.END;
+        mapParams.topMargin = dp(58);
+        mapParams.rightMargin = dp(6);
+        root.addView(minimap, mapParams);
         setContentView(root);
         // RA3 is a fullscreen game: hide the status and navigation bars and
         // keep them hidden; the sticky-immersive flag reapplies after each
@@ -248,13 +263,11 @@ public class TerrainViewerActivity extends Activity {
                     boxX0 = downX;
                     boxY0 = downY;
                     downMs = System.currentTimeMillis();
-                    if (downMs - lastTapMs < 320) {
-                        renderer.resetCamera();
-                        renderer.clearUnitSelection();
-                        pickedInfo = "";
-                        suppressTap = true;
-                        applyInfo();
-                    }
+                    // No camera reset on tap pairs: two quick gameplay taps
+                    // (select, then order) kept snapping the view to map
+                    // centre. Double tap now selects all of the tapped type
+                    // instead, handled at ACTION_UP.
+                    prevTapMs = lastTapMs;
                     lastTapMs = downMs;
                     // A held one-finger gesture is a group selection. A normal
                     // drag stays an orbit: the pending runnable is cancelled as
@@ -309,6 +322,17 @@ public class TerrainViewerActivity extends Activity {
                         final float dx = event.getX() - downX;
                         final float dy = event.getY() - downY;
                         if (dx * dx + dy * dy < 14f * 14f) {
+                            // Second tap of a pair on a unit: the classic
+                            // select-everything-of-this-type command.
+                            if (downMs - prevTapMs < 320) {
+                                final int again = renderer.pickUnitAt(
+                                        event.getX(), event.getY());
+                                if (again >= 0) {
+                                    pickedInfo = renderer.selectAllSameType(again);
+                                    applyInfo();
+                                    return true;
+                                }
+                            }
                             // A tap that lands on a unit (or while units are
                             // selected) is an order, not an object pick.
                             final String order = renderer.commandAt(
@@ -417,6 +441,16 @@ public class TerrainViewerActivity extends Activity {
                 final String packText = loadModelPack(finalModelPack);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
+                // The minimap paints the same decoded terrain pixels; build
+                // the bitmap off the UI thread and hand it over.
+                if (minimap != null) {
+                    final android.graphics.Bitmap minimapBmp =
+                            android.graphics.Bitmap.createBitmap(
+                                    size[0], size[1], android.graphics.Bitmap.Config.ARGB_8888);
+                    minimapBmp.copyPixelsFromBuffer(
+                            java.nio.ByteBuffer.wrap(pixels));
+                    runOnUiThread(() -> minimap.setTerrain(minimapBmp));
+                }
                 if (focusType != null && !focusType.isEmpty()) {
                     renderer.requestFocus(focusType, getIntent().getIntExtra("focusindex", 0));
                 }
@@ -574,8 +608,7 @@ public class TerrainViewerActivity extends Activity {
     }
 
     /** Transparent canvas used only while the long-press selection rectangle is live. */
-    private static class SelectionOverlay extends View {
-        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static class SelectionOverlay extends View {        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float left;
         private float top;
@@ -614,6 +647,130 @@ public class TerrainViewerActivity extends Activity {
                 canvas.drawRect(left, top, right, bottom, fill);
                 canvas.drawRect(left, top, right, bottom, stroke);
             }
+        }
+    }
+
+    /**
+     * RA3-style minimap at the top of the right edge: the whole decoded
+     * terrain, a dot per live unit, and a gold rectangle for the camera's
+     * ground footprint. Tap or drag anywhere on it to slide the camera.
+     */
+    private class MinimapView extends View {
+        private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint viewport = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint viewportFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint backing = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private android.graphics.Bitmap terrain;
+        private int mapW;
+        private int mapH;
+        private final android.os.Handler refresh = new android.os.Handler(
+                android.os.Looper.getMainLooper());
+
+        MinimapView(android.app.Activity activity) {
+            super(activity);
+            backing.setColor(0xF21C2229);
+            border.setColor(0xFFC8A55A);
+            border.setStyle(Paint.Style.STROKE);
+            border.setStrokeWidth(2f);
+            viewport.setColor(0xFFFFD873);
+            viewport.setStyle(Paint.Style.STROKE);
+            viewport.setStrokeWidth(2.5f);
+            viewportFill.setColor(0x33FFD873);
+            dot.setColor(0xFFFFFFFF);
+            setOnTouchListener((v, event) -> {
+                final float pad = dp(4);
+                final float inner = Math.max(1f, getWidth() - pad * 2);
+                // Scene spans -1..1 on both axes; invert the inner square.
+                final float wx = (event.getX() - pad) / inner * 2f - 1f;
+                final float wz = (event.getY() - pad) / inner * 2f - 1f;
+                if (wx >= -1f && wx <= 1f && wz >= -1f && wz <= 1f) {
+                    renderer.centerOnWorld(wx, wz);
+                }
+                return true;
+            });
+            // Keep the dots and the viewport rectangle live at 2 Hz.
+            final Runnable tick = new Runnable() {
+                @Override
+                public void run() {
+                    if (isAttachedToWindow()) {
+                        invalidate();
+                        refresh.postDelayed(this, 500);
+                    }
+                }
+            };
+            refresh.postDelayed(tick, 500);
+        }
+
+        /** Hands the decoded terrain over from the decode thread's callback. */
+        void setTerrain(android.graphics.Bitmap bmp) {
+            terrain = bmp;
+            if (bmp != null) {
+                mapW = bmp.getWidth();
+                mapH = bmp.getHeight();
+            }
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            final float w = getWidth();
+            final float h = getHeight();
+            final float pad = dp(4);
+            final float inner = Math.max(1f, w - pad * 2);
+            canvas.drawRect(0, 0, w, h, backing);
+            canvas.drawRect(0, 0, w, h, border);
+            // Scene is a square [-1..1]² but the map grid may be rectangular:
+            // fit the bitmap into the square with its true scene extent.
+            final int maxDim = Math.max(1, Math.max(mapW, mapH));
+            final float halfW = inner * 0.5f * (mapW > 0 ? mapW / (float) maxDim : 1f);
+            final float halfH = inner * 0.5f * (mapH > 0 ? mapH / (float) maxDim : 1f);
+            final float cx = pad + inner * 0.5f;
+            final float cy = pad + inner * 0.5f;
+            if (terrain != null) {
+                canvas.drawBitmap(terrain, null,
+                        new android.graphics.RectF(cx - halfW, cy - halfH,
+                                cx + halfW, cy + halfH), null);
+            }
+            // One dot per live unit, coloured by faction.
+            final float[] units = renderer.minimapUnits();
+            for (int i = 0; i + 2 < units.length; i += 3) {
+                final float px = cx + units[i] * inner * 0.5f;
+                final float py = cy + units[i + 1] * inner * 0.5f;
+                final int t = (int) units[i + 2];
+                dot.setColor(t == 0 ? 0xFF4F88C8 : t == 1 ? 0xFFC43B3B
+                        : t == 2 ? 0xFFE0A030 : 0xFFAAAAAA);
+                canvas.drawCircle(px, py, dp(2.5f), dot);
+            }
+            // Camera footprint: a square of side ~distance, rotated by yaw.
+            final float yaw = renderer.camYaw();
+            final float dist = renderer.camDistance();
+            final float side = Math.max(0.2f, Math.min(2.2f, dist * 1.05f));
+            final float hx = Math.min(1f, side * 0.5f);
+            final float hz = hx;
+            // World half-extent to pixels: one world unit spans inner/2 px.
+            final float scale = inner * 0.5f;
+            final float rx = (float) -Math.cos(yaw), rz = (float) Math.sin(yaw);
+            final float ux = (float) -Math.sin(yaw), uz = (float) -Math.cos(yaw);
+            final float tx = cx + renderer.camTargetX() * inner * 0.5f;
+            final float ty = cy + renderer.camTargetZ() * inner * 0.5f;
+            final float x0 = tx + hx * scale * rx + hz * scale * ux,
+                    y0 = ty + hx * scale * rz + hz * scale * uz;
+            final float x1 = tx - hx * scale * rx + hz * scale * ux,
+                    y1 = ty - hx * scale * rz + hz * scale * uz;
+            final float x2 = tx - hx * scale * rx - hz * scale * ux,
+                    y2 = ty - hx * scale * rz - hz * scale * uz;
+            final float x3 = tx + hx * scale * rx - hz * scale * ux,
+                    y3 = ty + hx * scale * rz - hz * scale * uz;
+            final android.graphics.Path quad = new android.graphics.Path();
+            quad.moveTo(x0, y0);
+            quad.lineTo(x1, y1);
+            quad.lineTo(x2, y2);
+            quad.lineTo(x3, y3);
+            quad.close();
+            canvas.drawPath(quad, viewportFill);
+            canvas.drawPath(quad, viewport);
         }
     }
 }

@@ -523,6 +523,66 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         targetZ = 0f;
     }
 
+    /** Minimap tap/drag: jump the camera target straight to a world point. */
+    public void centerOnWorld(float x, float z) {
+        targetX = Math.max(-0.98f, Math.min(0.98f, x));
+        targetZ = Math.max(-0.98f, Math.min(0.98f, z));
+    }
+
+    /** Camera state for the minimap viewport rectangle. */
+    public float camYaw() { return yaw; }
+
+    /** Camera state for the minimap viewport rectangle. */
+    public float camDistance() { return distance; }
+
+    /** Camera state for the minimap viewport rectangle. */
+    public float camTargetX() { return targetX; }
+
+    /** Camera state for the minimap viewport rectangle. */
+    public float camTargetZ() { return targetZ; }
+
+    /**
+     * Snapshot of every live unit as [x, z, team] triples for the minimap
+     * dots. Allocated fresh each call - it runs on the UI thread at a few Hz,
+     * against volatile arrays the GL thread mutates, so read-only is safe.
+     */
+    public float[] minimapUnits() {
+        if (instanceData == null || unitDead == null) return new float[0];
+        int n = 0;
+        final float[] out = new float[instanceCount * 3];
+        for (int i = 0; i < instanceCount; ++i) {
+            if (i >= unitDead.length || unitDead[i]) continue;
+            final int o = i * 5;
+            if (o + 3 >= instanceData.length) continue;
+            out[n * 3] = instanceData[o + 1];
+            out[n * 3 + 1] = instanceData[o + 3];
+            out[n * 3 + 2] = i < unitTeam.length ? unitTeam[i] : -1;
+            ++n;
+        }
+        return java.util.Arrays.copyOf(out, n * 3);
+    }
+
+    /**
+     * Classic RTS double-tap: select every instance of the tapped unit's type
+     * (the screen-wide variant the PC original maps to a double click).
+     */
+    public String selectAllSameType(int unit) {
+        if (unit < 0 || unit >= instanceCount) return null;
+        final String type = unitTypeName(unit);
+        if (type == null) return null;
+        java.util.Arrays.fill(unitSelected, false);
+        selectedCount = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (!selectable(i)) continue;
+            final String t = unitTypeName(i);
+            if (!type.equalsIgnoreCase(t)) continue;
+            unitSelected[i] = true;
+            selectedList[selectedCount++] = i;
+        }
+        Log.i("ra3port", "select all of type " + type + " -> " + selectedCount);
+        return getUnitSelectionInfo() + "（" + GameData.display(type) + " ×" + selectedCount + "）";
+    }
+
     /**
      * Project every object centre through the current MVP and select the one
      * closest to the touch position. Returns true when something was picked.
@@ -968,8 +1028,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final int cy = ht / 2;
             centerOn(mapX(cx + 0.5f, w, ht), mapY(h[cy * w + cx] & 0xffff),
                     mapZ(cy + 0.5f, w, ht));
-            // Every map is normalised to -1..1, so one distance frames them all.
-            distance = 1.9f;
+            // PC framing shows a portion of the map, not the whole thing;
+            // the minimap covers the bird's-eye job.
+            distance = 1.15f;
         }
 
         instanceData = java.util.Arrays.copyOf(instData, instCount * 5);
@@ -2296,7 +2357,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return unitDead == null || i >= unitDead.length || !unitDead[i];
     }
 
-    private int pickUnitAt(float screenX, float screenY) {
+    public int pickUnitAt(float screenX, float screenY) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return -1;
         // A unit is roughly a fingertip wide on this screen; anything further
