@@ -1,0 +1,86 @@
+{
+  "balloon": {
+    "decoded": true,
+    "radius": 100.0,
+    "reload": 150.0,
+    "template": "SpecialPowerJapanBalloonAttack_L1",
+    "timer": ""
+  },
+  "chrono": {
+    "decoded": true,
+    "radius": 100.0,
+    "reload": 180.0,
+    "template": "SpecialPowerChronosphereObjectSelect",
+    "timer": "SuperweaponTimerChronosphere"
+  },
+  "cryo": {
+    "decoded": true,
+    "radius": 75.0,
+    "reload": 120.0,
+    "template": "SpecialPowerCryoSatelliteLvl1",
+    "timer": ""
+  },
+  "emperor": {
+    "decoded": true,
+    "radius": 100.0,
+    "reload": 120.0,
+    "template": "SpecialPowerJapanEmperorsResolve_L1",
+    "timer": ""
+  },
+  "final": {
+    "decoded": true,
+    "radius": 100.0,
+    "reload": 120.0,
+    "template": "SpecialPowerFinalSquadron_L1",
+    "timer": ""
+  },
+  "ironcurtain": {
+    "decoded": true,
+    "radius": 100.0,
+    "reload": 180.0,
+    "template": "SpecialPowerIronCurtain",
+    "timer": "SuperweaponTimerIronCurtain"
+  },
+  "magnetic": {
+    "decoded": true,
+    "radius": 50.0,
+    "reload": 120.0,
+    "template": "SpecialPowerMagneticSatelliteLvl1",
+    "timer": ""
+  },
+  "nano": {
+    "decoded": true,
+    "radius": 200.0,
+    "reload": 180.0,
+    "template": "SpecialPowerNanoSwarmHive",
+    "timer": "SuperweaponTimerNanoswarm"
+  },
+  "orbital": {
+    "decoded": true,
+    "radius": 75.0,
+    "reload": 180.0,
+    "template": "SpecialPowerOrbitalRefuse_Rank1",
+    "timer": ""
+  },
+  "paradrop": {
+    "decoded": false,
+    "radius": 0.0,
+    "reload": 120.0,
+    "template": "SpecialPowerAirPower",
+    "timer": ""
+  },
+  "precision": {
+    "decoded": true,
+    "radius": 50.0,
+    "reload": 120.0,
+    "template": "SpecialPowerPrecisionStrike",
+    "timer": ""
+  },
+  "vacuum": {
+    "decoded": true,
+    "radius": 200.0,
+    "reload": 360.0,
+    "template": "SpecialPowerVacuumBomb",
+    "timer": "SuperweaponTimerVacuumBomb"
+  }
+}

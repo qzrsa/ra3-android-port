@@ -539,6 +539,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public float camTargetZ() { return targetZ; }
 
     /**
+     * World units per metre for the loaded map - the same factor weapon ranges
+     * and model sizes go through. Commander powers store their radius in
+     * metres (the retail unit), so the caller converts with this instead of
+     * hardcoding a slice of the map.
+     */
+    public float metersToWorld() { return modelScale; }
+
+    /**
      * Snapshot of every live unit as [x, z, team, selected] quads for the
      * minimap dots. Allocated fresh each call - it runs on the UI thread at a
      * few Hz, against volatile arrays the GL thread mutates, so read-only is

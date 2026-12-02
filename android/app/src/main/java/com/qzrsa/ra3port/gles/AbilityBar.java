@@ -18,12 +18,17 @@ import java.util.Locale;
 
 /**
  * The commander-power strip on the left edge: four square buttons per side,
- * each carrying its retail tile, its credit cost and a cooldown mask.
+ * each carrying its retail tile, its recharge time along the foot and a
+ * countdown mask while it charges.
  *
  * <p>The four powers are not the same across sides - that is the point of the
  * retail design, and it is why the table below is keyed by side rather than
  * being one shared list. Effects live in {@code TerrainViewerActivity}; this
  * view owns presentation, the cost gate and the cooldown bookkeeping only.
+ *
+ * <p>Recharge and radius are not hand-tuned: {@code assets/power_defs.json}
+ * carries the values decoded out of the {@code SpecialPowerTemplate} records
+ * (see {@code tools/power_defs.py}), so this strip runs at the retail cadence.
  */
 final class AbilityBar extends LinearLayout {
 
@@ -38,14 +43,14 @@ final class AbilityBar extends LinearLayout {
     static final int KIND_SHIELD = 3;    // temporary invulnerability, own side
     static final int KIND_HEAL = 4;      // repair own units/structures
 
-    /** One commander power, as the retail data would describe it. */
+    /** One commander power, as the retail data describes it. */
     static final class Power {
         final String tile;      // key into power_tiles.json
         final String name;      // sidebar label
-        final int cost;
-        final long cd;
+        int cost;               // credits; retail player powers are free
+        long cd;                // recharge, ms - filled in from the asset
         final int kind;
-        final float radius;     // world units, same scale as weapon ranges
+        float radius;           // effect radius in METRES, converted at cast
         final float amount;     // damage for strikes, HP for repairs
         final float seconds;    // freeze / shield duration
 
@@ -63,42 +68,96 @@ final class AbilityBar extends LinearLayout {
     }
 
     /*
-     * Costs and cooldowns follow the retail cadence bands ($400-1000, 45-100s)
-     * rather than the exact SuperweaponTemplate payloads, which are not
-     * decoded yet. Radii are in world units: 0.10 is about one structure wide.
+     * The numbers below are only the fallback: `assets/power_defs.json` (built
+     * by tools/power_defs.py out of the SpecialPowerTemplate payloads) carries
+     * the retail recharge in seconds and the effect radius in metres, and
+     * replaces both at load. Costs are 0 because a retail player power costs no
+     * credits - the money gate is the superweapon structure, not the cast.
+     *
+     * Radii in the table are metres: the renderer already knows how many world
+     * units a metre is (`modelScale`), so a power keeps its real footprint on
+     * any map size instead of a hardcoded slice of the screen.
      */
     private static final Power[] ALLIED = {
-            new Power("paradrop", "空降", 500, 60_000L, KIND_DROP, 0f, 0f, 0f),
-            new Power("precision", "精确打击", 700, 75_000L, KIND_STRIKE,
-                    0.10f, 350f, 0f),
-            new Power("cryo", "冷冻卫星", 600, 80_000L, KIND_FREEZE,
-                    0.18f, 0f, 14f),
-            new Power("chrono", "时空屏障", 800, 90_000L, KIND_SHIELD,
-                    0.16f, 0f, 15f),
+            new Power("paradrop", "空降", 0, 120_000L, KIND_DROP, 0f, 0f, 0f),
+            new Power("precision", "精确打击", 0, 120_000L, KIND_STRIKE,
+                    50f, 350f, 0f),
+            new Power("cryo", "冷冻卫星", 0, 120_000L, KIND_FREEZE,
+                    75f, 0f, 14f),
+            new Power("chrono", "时空屏障", 0, 180_000L, KIND_SHIELD,
+                    100f, 0f, 15f),
     };
 
     private static final Power[] SOVIET = {
-            new Power("orbital", "轨道空降", 550, 70_000L, KIND_DROP, 0f, 0f, 0f),
-            new Power("ironcurtain", "铁幕", 700, 85_000L, KIND_SHIELD,
-                    0.16f, 0f, 18f),
-            new Power("magnetic", "磁力卫星", 650, 80_000L, KIND_FREEZE,
-                    0.20f, 0f, 12f),
-            new Power("vacuum", "真空弹", 900, 100_000L, KIND_STRIKE,
-                    0.13f, 600f, 0f),
+            new Power("orbital", "轨道空降", 0, 180_000L, KIND_DROP, 0f, 0f, 0f),
+            new Power("ironcurtain", "铁幕", 0, 180_000L, KIND_SHIELD,
+                    100f, 0f, 18f),
+            new Power("magnetic", "磁力卫星", 0, 120_000L, KIND_FREEZE,
+                    50f, 0f, 12f),
+            new Power("vacuum", "真空弹", 0, 360_000L, KIND_STRIKE,
+                    200f, 600f, 0f),
     };
 
     private static final Power[] JAPAN = {
-            new Power("balloon", "气球炸弹", 450, 55_000L, KIND_STRIKE,
-                    0.11f, 260f, 0f),
-            new Power("final", "最终中队", 800, 90_000L, KIND_STRIKE,
-                    0.12f, 520f, 0f),
-            new Power("emperor", "天皇之怒", 700, 85_000L, KIND_SHIELD,
-                    0.16f, 0f, 15f),
-            new Power("nano", "纳米虫群", 500, 60_000L, KIND_HEAL,
-                    0.16f, 500f, 0f),
+            new Power("balloon", "气球炸弹", 0, 150_000L, KIND_STRIKE,
+                    100f, 260f, 0f),
+            new Power("final", "最终中队", 0, 120_000L, KIND_STRIKE,
+                    100f, 520f, 0f),
+            new Power("emperor", "天皇之怒", 0, 120_000L, KIND_SHIELD,
+                    100f, 0f, 15f),
+            new Power("nano", "纳米虫群", 0, 180_000L, KIND_HEAL,
+                    200f, 500f, 0f),
     };
 
     private static final int SIZE_DP = 40;
+
+    /** Retail recharge (seconds) and radius (metres), keyed by role. */
+    private static boolean defsLoaded;
+    private static final java.util.Map<String, float[]> DEFS =
+            new java.util.HashMap<>();
+
+    /**
+     * Folds {@code assets/power_defs.json} into the three tables. Built by
+     * {@code tools/power_defs.py} from the SpecialPowerTemplate payloads: the
+     * recharge is the struct's ReloadTime, the radius its effect radius. The
+     * baked numbers above stay as the fallback when the asset is missing.
+     */
+    private static synchronized void loadDefs(android.content.Context c) {
+        if (defsLoaded) return;
+        defsLoaded = true;
+        try (java.io.InputStream in = c.getAssets().open("power_defs.json")) {
+            final java.io.ByteArrayOutputStream out =
+                    new java.io.ByteArrayOutputStream();
+            final byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            final org.json.JSONObject j =
+                    new org.json.JSONObject(out.toString("UTF-8"));
+            final java.util.Iterator<String> it = j.keys();
+            while (it.hasNext()) {
+                final String key = it.next();
+                final org.json.JSONObject e = j.getJSONObject(key);
+                DEFS.put(key, new float[]{(float) e.optDouble("reload", 0d),
+                        (float) e.optDouble("radius", 0d)});
+            }
+            for (Power[] table : new Power[][]{ALLIED, SOVIET, JAPAN}) {
+                for (Power p : table) {
+                    final float[] d = DEFS.get(p.tile);
+                    if (d == null) continue;
+                    if (d[0] > 0f) p.cd = Math.round(d[0] * 1000f);
+                    if (d[1] > 0f) p.radius = d[1];
+                }
+            }
+        } catch (Exception e) {
+            // No asset: the fallback table already carries a sane cadence.
+        }
+    }
+
+    /** 120000 ms -> "2:00": the recharge, as the retail button foot shows it. */
+    private static String clock(long ms) {
+        final long s = Math.max(0L, (ms + 999L) / 1000L);
+        return String.format(Locale.US, "%d:%02d", s / 60L, s % 60L);
+    }
 
     private final ImageView[] icons = new ImageView[4];
     private final TextView[] costLabels = new TextView[4];
@@ -116,6 +175,7 @@ final class AbilityBar extends LinearLayout {
         super(context);
         setOrientation(VERTICAL);
         IconSheets.load(context);
+        loadDefs(context);
         table = powersFor(side);
         for (int i = 0; i < table.length; ++i) {
             addView(buildCell(i));
@@ -210,7 +270,9 @@ final class AbilityBar extends LinearLayout {
         }
         for (int i = 0; i < table.length; ++i) {
             icons[i].setImageBitmap(IconSheets.power(getContext(), table[i].tile));
-            costLabels[i].setText(String.format(Locale.US, "$%d", table[i].cost));
+            // Foot strip: the retail recharge, not a price. A player power
+            // costs no credits - the timer is the whole cost.
+            costLabels[i].setText(clock(table[i].cd));
         }
         refreshFrames();
         refreshMasks();
@@ -329,14 +391,12 @@ final class AbilityBar extends LinearLayout {
             final long left = readyAt[i] - now;
             if (left > 0) {
                 masks[i].setVisibility(View.VISIBLE);
-                masks[i].setText(String.format(Locale.US, "%d", (left + 999) / 1000));
+                masks[i].setText(clock(left));
                 icons[i].setAlpha(0.55f);
             } else {
                 masks[i].setVisibility(View.GONE);
                 icons[i].setAlpha(1f);
             }
-            final boolean poor = Economy.get() < table[i].cost;
-            costLabels[i].setTextColor(poor ? 0xFFB08878 : HudSkin.BRASS_LIT);
         }
     }
 

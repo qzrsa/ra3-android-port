@@ -3033,3 +3033,95 @@ minimap box -> 5 units                                ← 长按拖框住红色�
   基地不会带上敌人。若以后要"只选我方"，需要先引入"玩家阵营"概念——现在阵营是
   按建造页签取的（`selectedTeam()`），一个玩家同时能造三家的东西，没有唯一归属。
 - 拖到小地图边缘不带自动滚动（原本也没有）。
+
+## V63 — 指挥技能的零售冷却与真实半径
+
+V61 的技能栏是"量级估值"：费用 $400–1000、冷却 45–100s，都是按节奏拍的。这一版
+把两个数字换成 `SpecialPowerTemplate` 里的真值，顺手把"技能要花钱"这条给推翻了。
+
+### 载荷布局
+
+`static.manifest` 里有 141 条 `SpecialPowerTemplate:*`。它和 `GameObject` 不一样，
+不是 12 字节属性表，而是**扁平结构体**，字段落在固定偏移：
+
+| 偏移 | 类型 | 含义 | 证据 |
+|---|---|---|---|
+| 0x04 | u32 | 记录显示名长度 | 与 0x08 指向的串长一致 |
+| 0x08 | u32 | 字符串堆起点（总是 552/584…） | 堆里是 `NAME:SuperweaponTimer…` |
+| 0x20 | f32 | **ReloadTime（秒）** | 见下 |
+| 0x34 | f32 | **作用半径（米）** | 见下 |
+| 0xE4 | f32 | 1e6 哨兵值 | 141 条全一样 |
+
+**0x20 = 冷却**，三条独立证据：
+
+1. 带 `NAME:SuperweaponTimer<Power>` 的正好是六个建筑超武
+   （ParticleCannon 360、Telekinetic 360、VacuumBomb 360、Chronosphere 180、
+   IronCurtain 180、Nanoswarm 180），全部落在 180–360s；
+2. 单位开关类（Toggle*、Disguise、Bomber 变换）落在 1–60s，是技能自己"再按一次"
+   的最短间隔，不是钱；
+3. 同一技能的三级（`CryoSatelliteLvl1/2/3` = 120/140/180）是升级阶梯，而钱不会
+   随等级涨。
+
+**0x34 = 半径**：同级升级时它跟着涨（Cryo 75/125/200、Balloon 100/150/200、
+ChronoRift 100/150/250），每个纯开关都是 0（开关不选目标，没有半径），量级
+50–300 正好落在游戏自己的米制尺度上（`WORLD_SCALE` = 10 米/格）。钱不会这样长。
+
+### 十二个技能的真值
+
+| 阵营 | 技能 | 模板 | 冷却 | 半径 |
+|---|---|---|---|---|
+| 盟军 | 空降 | `SpecialPowerAirPower` | 120s（模板无计时，保留闸门） | — |
+| 盟军 | 精确打击 | `SpecialPowerPrecisionStrike` | 120s | 50m |
+| 盟军 | 冷冻卫星 | `SpecialPowerCryoSatelliteLvl1` | 120s | 75m |
+| 盟军 | 时空屏障 | `SpecialPowerChronosphereObjectSelect` | 180s | 100m |
+| 苏联 | 轨道空降 | `SpecialPowerOrbitalRefuse_Rank1` | 180s | 75m |
+| 苏联 | 铁幕 | `SpecialPowerIronCurtain` | 180s | 100m |
+| 苏联 | 磁力卫星 | `SpecialPowerMagneticSatelliteLvl1` | 120s | 50m |
+| 苏联 | 真空弹 | `SpecialPowerVacuumBomb` | **360s** | 200m |
+| 帝国 | 气球炸弹 | `SpecialPowerJapanBalloonAttack_L1` | 150s | 100m |
+| 帝国 | 最终中队 | `SpecialPowerFinalSquadron_L1` | 120s | 100m |
+| 帝国 | 天皇之怒 | `SpecialPowerJapanEmperorsResolve_L1` | 120s | 100m |
+| 帝国 | 纳米虫群 | `SpecialPowerNanoSwarmHive` | 180s | 200m |
+
+旧值里差得最远的是铁幕 85s→180s、真空弹 100s→**360s**；冷冻卫星 80s→120s 但半径
+0.18→0.048 世界单位，缩了一大截——之前那个半径是照着"屏幕上一块"估的，比原版大
+三倍多。
+
+生成器 `tools/power_defs.py` 直接写 `assets/power_defs.json`，`AbilityBar` 在构造时
+读它覆盖表里的兜底值，缺资产就退回兜底（不会白屏）。
+
+### 技能不花钱
+
+原版玩家技能（Top Secret Protocol）不花信用点，冷却就是全部成本；钱花在**建筑**
+上，而建筑费用早就解出来了（`gamedata.txt`：超时空传送仪 $3000、质子撞击炮
+$5000、纳米虫群巢穴 $3000、超能波毁灭装置 $4000）。所以 `cost` 全改 0，按钮底条
+从 `$500` 换成 `2:00` 这种冷却读数（零售按钮脚下也是计时）。
+
+实测：连放精确打击 + 冷冻卫星，余额一直是 1500，两个按钮分别进入 1:46 / 1:49
+倒计时，掩码用 `m:ss` 而不是裸秒数（`5:52` 比 `352` 好读）。
+
+### 半径改成米
+
+`Power.radius` 现在存**米**，释放时乘 `renderer.metersToWorld()`（即 `modelScale`）
+落到世界坐标。这样同一发技能在任何尺寸的地图上覆盖的格子数一致，而不是绑死成
+"屏幕的十分之一"。本图 `modelScale ≈ 0.000645`（310 格地图）实测：
+
+```
+power strike -0.026,-0.010 r 0.032 -> 1 hits     ← 精确打击 50m
+power freeze -0.026,-0.010 r 0.048 14s -> 0 units ← 冷冻卫星 75m
+power strike -0.112,0.058  r 0.129 -> 0 hits      ← 真空弹 200m
+```
+
+0.032 / 0.048 / 0.129 正好是 50 / 75 / 200 × 0.000645，换算闭环。测试靶是六个
+敌兵围成半径 0.05 的环：50m 的打击只够到最近一个，75m 的冻结环还没罩到外圈——
+半径确实变小了，这是原版数值，不是回归。
+
+**验证图**：`docs/v63_bars.png`（盟军四条 2:00/2:00/2:00/3:00，两条在走）、
+`docs/v63_cd.png`（苏联四条 3:00/3:00/2:00/6:00，真空弹 5:52 遮罩）、
+`docs/v63_hud.png`（整屏）、`docs/v63_credits.png`（放完两发仍是 1500）
+
+### 还没做的
+
+- **建筑/等级门槛**：原版里铁幕、真空弹、时空屏障、纳米虫群要先把对应超武造出来，
+  其余是军衔解锁。现在十二个技能开局就能按（只受冷却限制）。要做这一步得先给
+  "玩家阵营"一个明确归属——现在三家页签都能造东西，没有唯一身份。

@@ -171,6 +171,10 @@ public class TerrainViewerActivity extends Activity {
             applyInfo();
             return;
         }
+        // Radius travels in metres (the retail unit) and lands in world units
+        // through the map's own scale, so the footprint is the same number of
+        // cells on every map.
+        final float radius = p.radius * renderer.metersToWorld();
         switch (p.kind) {
             case AbilityBar.KIND_DROP: {
                 // Three riflemen on the marker, spread so they do not spawn
@@ -186,25 +190,25 @@ public class TerrainViewerActivity extends Activity {
             }
             case AbilityBar.KIND_STRIKE: {
                 final int hits = renderer.strikeAt(ground[0], ground[1],
-                        p.radius, p.amount, side);
+                        radius, p.amount, side);
                 pickedInfo = p.name + " 命中 " + hits + " 个目标";
                 break;
             }
             case AbilityBar.KIND_FREEZE: {
                 final int n = renderer.freezeAt(ground[0], ground[1],
-                        p.radius, p.seconds, side);
+                        radius, p.seconds, side);
                 pickedInfo = p.name + " 冻结 " + n + " 个目标";
                 break;
             }
             case AbilityBar.KIND_SHIELD: {
                 final int n = renderer.shieldAt(ground[0], ground[1],
-                        p.radius, p.seconds, side);
+                        radius, p.seconds, side);
                 pickedInfo = p.name + " 护住 " + n + " 个单位";
                 break;
             }
             default: {
                 final int n = renderer.healAt(ground[0], ground[1],
-                        p.radius, p.amount, side);
+                        radius, p.amount, side);
                 pickedInfo = p.name + " 修复 " + n + " 个单位";
                 break;
             }
