@@ -3227,3 +3227,155 @@ power refused: 需先建造 真空内爆弹         ← 点锁着的真空弹
 
 - **军衔门槛**：非超武的协议在原版按军衔逐级解锁，这里仍是开局全开。
 - 帝国少了"伏击"，因为图标解不出来（见上）。
+
+## 2026-12-03 07:30 +08:00
+
+**状态**：逆向知识库编译完成（Task #2/#5/#6 收尾）；哈希函数与苏军工期为阴性结论。
+
+**本轮命令**
+
+```bash
+python tools/payload_probe.py ExperienceLevelTemplate --samples 3
+python tools/payload_probe.py W3DCollisionBox --samples 3
+python tools/payload_probe.py W3DContainer --samples 2
+python tools/payload_probe.py LogicCommand --samples 2
+python tools/payload_probe.py ButtonSingleStateData --samples 2
+python tools/payload_probe.py JoypadCommandBarTemplate --samples 2
+python tools/build_kb.py        # -> kb/ra3_kb.json
+```
+
+**观察（实测）**
+
+- 新增 `tools/payload_probe.py`：任意 static.bin 载荷类型的结构探测器
+  （`--list-types` 列 151 种类型）。LogicCommand / W3DContainer /
+  JoypadCommandBarTemplate / ButtonSingleStateData 四类共用同一骨架：
+  8 字节头 + (u32 key, u32 offset) 记录流 + 值堆（`NAME:` 字符串同 GameObject）。
+- `ExperienceLevelTemplate`（259 条）已解：level@+4、xp_required@+8、
+  xp_prev@+12、三 f32 倍率@+52（全 1.0）、末尾两哈希。样本
+  AlliedAntiAirShip 曲线 900/2700/5400/8100；全库 46 个不同值。
+- `W3DCollisionBox`（566 条）32 字节定长：u32 0 + 12B 向量 + 3×f32 半长
+  + f32 0。ABAIRFIELD.OBBOX01 半长 (2.75, 90.25, 2.75) 与建筑占地吻合。
+- 音乐块实测：StaticStream.big 两个 PathMusicTrack 块（1 MB RAM 版 +
+  241 MB 流式版）头 16 字节都不是 EA SAGE 平铺头——offset 8–15 两块相同
+  （容器常量），0–7 不同（哈希 ID）。判定为哈希桶容器，.mus 流需
+  mus.exe+ealayer3 拆出。规格已写入 `docs/AUDIO_FORMAT.md`。
+- 知识库：`kb/ra3_kb.json`（11 KB，格式规格+已知键哈希+统计+阴性结论，
+  机器可读）、`kb/ra3_kb_index.md`（人类索引）、`docs/PAYLOAD_TYPES.md`、
+  `docs/AUDIO_FORMAT.md`。
+
+**判定**
+
+- 「把所有能逆向的都逆向一遍」的交付物完成：11 份格式文档 + 1 份类型速查
+  + 1 份音频规格 + 机器可读 JSON + CSF 全量 TSV（10,484 条）。
+- 剩余未解项均有明确边界：FX 粒子（渲染层再啃）、哈希函数（需二进制定位）、
+  音乐解码（需 EA 工具链）。
+
+**下一步**
+
+1. 移植侧可用 ExperienceLevelTemplate 回填 Rank 经验曲线、W3DCollisionBox
+   替代猜半径。
+2. 如需继续逆向：FXParticleSystemTemplate（1,370 条）或从 ra3_1.12.game
+   定位哈希函数。
+
+## V66 — 军衔门槛：协议按等级自上而下解锁
+
+V65 交付时留了一条明账：「非超武协议在原版按军衔逐级解锁，这里仍是开局全开」。
+这一版把它补上，并且先把零售的规则从字符串里读出来，再决定用什么数字。
+
+### 零售的规则（字符串原文）
+
+三条教学台词把机制说全了：
+
+| 键 | 原文 |
+|---|---|
+| `DIALOGEVENT:MT04_GUARDIAN16` | 如你所见，这个菜单有 **15 种**不同的协议可以选择。 |
+| `DIALOGEVENT:MT04_GUARDIAN17` | 协议乃是**依据等级排列**，所以，若要使用列表较下方的协议，你必须**先使用上方**的协议。 |
+| `DIALOGEVENT:MT04_GUARDIAN19` | 每个协议都会消耗**一点防备点数**。 |
+| `DESC:OPENPLAYERTECHSTORE` | 将在战斗中获得的**防备点数**投资在各式各样有用的军事策略上！ |
+| `APT:NEXTLEVELNUMFORMAT` | 下一个等级：**%d 点** |
+
+也就是说：不是"八个格子各自等一个军衔"，而是**一条自上而下的链**——打一仗攒一点，
+一点买一个节点，节点必须从头往下点；越往下越晚拿到。15 个节点、每点一个。
+
+### 数据侧
+
+**`PlayerTechStoreTemplate` 确认了 15 这个数**。三家的记录都是 116 字节，结构是
+"5 行 × 3 列"的槽位表：
+
+```
+0x00  0
+0x08  5            ← 行数
+0x0c  16
+0x10  (3, 0x38)    ← 第 1 行：3 个槽，槽位索引数组在 +0x38
+0x18  (3, 0x44)
+0x20  (3, 0x50)
+0x28  (3, 0x5c)
+0x30  (3, 0x68)
+0x38  1,2,3, … 15  ← 具体槽号
+```
+
+5×3 = 15，和台词里的"15 种协议"逐字对上。**但每节点要几点、在第几级，这层没解出来**：
+45 条 `PurchasePlayerTechButtonTemplate` 全是 `(0, 1, 2)` 的桩，`LogicCommand`
+里 `Command_CryoSatelliteLvl1/2/3` 的字段也完全一致（`0x28` 都是 100.0 的通用游标量），
+级别/价格不在编译进 `static.bin` 的那部分里。这是阴性结论，记下来省得下次再翻。
+
+**等级阶梯在 `MultiplayerSettings` 头部**。732 字节的记录，前 6 个 u32 是：
+
+```
+0, 500, 1000, 1500, 2000, 2500
+```
+
+六个值、等差 500、第 0 级免费——这是整个清单里**唯一**一条升序等级表，形状就是
+经验曲线。它也和另外两件事咬合：最深的那棵树（苏联）正好 6 个节点，而"每节点一点"
+意味着 6 级 = 6 点，一棵树刚好点满。
+
+> 诚实标注：这个字段名解不出来（`static.bin` 里只有值没有键），所以"六词阶梯 = 玩家
+> 等级"是**推断**，不是字段确证。证据链是：记录归属（多人规则）、数值形状（0 起、
+> 等差、六项）、与 15 节点 1 点制的自洽、以及 `APT:NEXTLEVELNUMFORMAT` 把等级写成
+> "点"。V56 那版 600/1800/4000/8000 是拍的，现在换成这组真数。
+
+顺带纠正一条旧猜测：`ExperienceLevel_<阵营>Rank1..4` 不是玩家等级，是**兵种老兵等级**
+（level@+4、xp@+8/+12，样本曲线 900/2700/5400/8100），玩家阶梯不在 `ExperienceLevelTemplate` 里。
+
+### 实现
+
+- `Rank.NEED` → `{0, 500, 1000, 1500, 2000, 2500}`，6 级；新增 `points()`（= 等级-1）
+  与 `setLevel()`（调试用）。
+- `AbilityBar.requiredRank(i) = i + 1`：条带就是那棵树摊成一列，第 i 格是第 i+1 个节点，
+  第 i+1 级才清。第 1 条开局即可用，第 6 条要 6 级——和最深树同时用尽。
+- 闸门顺序照零售：**先军衔、后建筑**。锁着的格子底条写"需N级"（图标 alpha 0.26），
+  军衔过了但建筑没立起来才显示"需铁幕/需质子炮"。挑一个被锁的格子，状态行给出全句：
+  `军衔不足：冷冻卫星 需 3 级（当前 1 级）`。
+- 条带顶部加了一行**表头**「协议 3/5」，数字和闸门同源（都读 `Rank`），不是一个会漂的计数器。
+- 经验照旧只从真实事件来：击杀 120/个（V56 验过 3 杀 → 360）、生产完成 `20 + 造价/20`。
+  按新曲线，约 4 杀升一级。
+- 调试入口 `--ei rank N`（跳到第 N 级的第一点），另加两行日志：`rank jump`、`xp +120 …`。
+
+### 验证
+
+```
+rank jump 1 xp 0 points 0
+power refused: 军衔不足：冷冻卫星 需 3 级（当前 1 级）      ← 点第 3 格
+
+rank 4 → 用辐射炸弹把 5 名帝国步兵烧死：
+xp +360 total 1860 level 4
+xp +120 total 1980 level 4
+xp +120 total 2100 level 5
+rank 5 xp 2100 points 4                                    ← 正是升级那一刻
+```
+
+第 5 格当场从"需5级"翻成"需铁幕"，表头从 `协议 4/6` 变 `协议 5/6`——两级闸门叠在
+同一格上，顺序看得见。
+
+**验证图**：`docs/v66_rank1.png` + `v66_rank1_bar.png`（1 级：首格 2:00，其余需2级→需5级）、
+`docs/v66_rank6.png` + `v66_rank6_bar.png`（6 级：四条 2:00，末格仍是需质子炮）、
+`docs/v66_soviet_rank4.png` + `v66_soviet_rank4_bar.png`（苏军 4 级：协议 4/6，后两格需5级/需6级）、
+`docs/v66_rankup.png` + `v66_rankup_bar.png`（战斗中升到 5 级：第 5 格翻成需铁幕、第 4 格压着 2:45 冷却）、
+`docs/v66_foes8.png`（升级现场）。
+
+### 还没做的
+
+- **买这个动作没有**：零售是玩家自己在 15 格里挑分支（三列），这里是按顺序自动清。
+  侧栏现在没有科技树面板，做"挑分支"要先有格子 UI——留到协议面板那一版。
+- 帝国仍缺"伏击"（图标坐标不在任何网格里，见 V65）。
+- 军衔只影响协议，不影响单位老兵等级（`ExperienceLevelTemplate` 已解，是可做的一块）。

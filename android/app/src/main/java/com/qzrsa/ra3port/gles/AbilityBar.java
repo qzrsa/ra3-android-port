@@ -39,6 +39,12 @@ import java.util.Locale;
  * the open build tab, and five of the sixteen powers are the click of a
  * superweapon building: until that building stands for the player's team the
  * tile is drawn dark with "需铁幕" (or similar) along its foot.
+ *
+ * <p>Nesting order is the retail one. A protocol is cleared by rank before the
+ * structure is even looked at - the commander earns one 防备点数 per rank and
+ * spends one per node, top of the tree first - so a fresh commander sees the
+ * first tile live and the rest dark with "需2级".."需6级". The superweapon
+ * building is the second gate on the deepest tiles, exactly as in the game.
  */
 final class AbilityBar extends LinearLayout {
 
@@ -234,6 +240,7 @@ final class AbilityBar extends LinearLayout {
     private int armed = -1;
     private String side = "allied";
     private Power[] table = ALLIED;
+    private TextView header;
 
     AbilityBar(Context context) {
         super(context);
@@ -241,6 +248,17 @@ final class AbilityBar extends LinearLayout {
         IconSheets.load(context);
         loadDefs(context);
         table = powersFor(side);
+        // Header: how many protocols the commander's rank has cleared, over
+        // how many the tree holds. Read from Rank, so it is the same number the
+        // gates below use - not a second, drifting counter.
+        header = new TextView(context);
+        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+        header.setGravity(Gravity.CENTER);
+        header.setTypeface(null, android.graphics.Typeface.BOLD);
+        header.setTextColor(HudSkin.BRASS_LIT);
+        header.setBackgroundColor(0xC4080A06);
+        addView(header, new LinearLayout.LayoutParams(
+                dp(SIZE_DP), dp(11)));
         // One cell per slot the largest tree needs; a shorter tree hides the
         // surplus (GONE costs no layout space), so switching side never has to
         // rebuild the view tree.
@@ -393,6 +411,12 @@ final class AbilityBar extends LinearLayout {
         refreshMasks();
     }
 
+    /** Repaints the gates on demand (a rank jump, a side switch from a test). */
+    void refresh() {
+        refreshFrames();
+        refreshMasks();
+    }
+
     /**
      * Debug only ({@code --es gatetype alliedbarracks}): points one slot's
      * superweapon requirement at another structure type.
@@ -426,6 +450,26 @@ final class AbilityBar extends LinearLayout {
     }
 
     /**
+     * Rank the slot needs before its protocol is cleared for use.
+     *
+     * <p>Retail hands out one 防备点数 per rank and charges one per protocol,
+     * and the tree must be worked top-down ("若要使用列表较下方的协议，你必须
+     * 先使用上方的协议"). Our strip is that tree flattened into one column, so
+     * slot {@code i} is the {@code i+1}-th node and is cleared at rank
+     * {@code i+1}: the first protocol is live from the start, the sixth needs
+     * the sixth rank - which is also the deepest tree in the game, so the
+     * ladder and the strip run out together.
+     */
+    static int requiredRank(int index) {
+        return index + 1;
+    }
+
+    /** True while the commander has not ranked up to this slot's protocol. */
+    private boolean rankLocked(int index) {
+        return com.qzrsa.ra3port.Rank.level() < requiredRank(index);
+    }
+
+    /**
      * Why the power cannot be cast right now, as a line for the status strip,
      * or null when it can. Checked again at release time because the arming
      * ring stays on while the player pans the camera.
@@ -433,6 +477,10 @@ final class AbilityBar extends LinearLayout {
     String blockedReason(int index) {
         final Power p = power(index);
         if (p == null) return null;
+        if (rankLocked(index)) {
+            return "军衔不足：" + p.name + " 需 " + requiredRank(index)
+                    + " 级（当前 " + com.qzrsa.ra3port.Rank.level() + " 级）";
+        }
         if (locked(index)) {
             return "需先建造 " + com.qzrsa.ra3port.GameData.display(p.requires);
         }
@@ -458,6 +506,7 @@ final class AbilityBar extends LinearLayout {
      */
     boolean fire(int index) {
         if (index < 0 || index >= table.length) return false;
+        if (rankLocked(index)) return false;
         if (locked(index)) return false;
         if (!Economy.spend(table[index].cost)) return false;
         readyAt[index] = System.currentTimeMillis() + table[index].cd;
@@ -518,7 +567,25 @@ final class AbilityBar extends LinearLayout {
      */
     private void refreshMasks() {
         final long now = System.currentTimeMillis();
+        int cleared = 0;
         for (int i = 0; i < table.length; ++i) {
+            if (!rankLocked(i)) ++cleared;
+        }
+        if (header != null) {
+            header.setText("协议 " + cleared + "/" + table.length);
+        }
+        for (int i = 0; i < table.length; ++i) {
+            if (rankLocked(i)) {
+                // Not yet cleared by rank: "需4级". The tile is dark and the
+                // foot names the rank, so the strip reads as a ladder instead
+                // of a row of identical buttons.
+                masks[i].setVisibility(View.GONE);
+                icons[i].setAlpha(0.26f);
+                costLabels[i].setText("需" + requiredRank(i) + "级");
+                costLabels[i].setTextColor(0xFFB08878);
+                if (armed == i) clearArmed();
+                continue;
+            }
             if (locked(i)) {
                 // Dark tile, foot names the missing building: "需铁幕". The
                 // cooldown is irrelevant while locked, so no mask - a 0:00

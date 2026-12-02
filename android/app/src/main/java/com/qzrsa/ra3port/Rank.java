@@ -6,16 +6,22 @@ import java.util.Locale;
  * The commander's experience and rank, behind the gauge in the bottom-left
  * corner.
  *
- * <p>Retail RA3 levels the player through five ranks and the corner badge shows
- * the current one with a segmented bar for the progress to the next. No decoded
- * table carries those thresholds, so they are set here as a flat curve: every
- * rank costs roughly twice the previous one. Experience itself is real - it
- * comes from what actually happens on the map (kills credited to the
- * commander's units, and completed production), not from a timer.
+ * <p>Retail RA3 levels the player through six ranks and the corner badge shows
+ * the current one with a segmented bar for the progress to the next. The ladder
+ * itself is decoded: the head of the {@code MultiplayerSettings} record holds
+ * six little-endian words - 0, 500, 1000, 1500, 2000, 2500 - the only ascending
+ * level table in the manifest, one flat 500-point step per rank with rank 1
+ * free. It also fits the two retail rules the strings confirm: each protocol
+ * costs exactly one 防备点数 ({@code DIALOGEVENT:MT04_GUARDIAN19}) and the
+ * deepest protocol tree has six nodes, so six ranks are exactly six points.
+ *
+ * <p>Experience is real - it comes from what actually happens on the map (kills
+ * credited to the commander's units, and completed production), not a timer.
+ * One rank is one 防备点数, which is what the commander-power strip spends.
  */
 public final class Rank {
-    /** Cumulative experience needed to *hold* rank 1..5. */
-    private static final int[] NEED = {0, 600, 1800, 4000, 8000};
+    /** Cumulative experience needed to *hold* rank 1..6 (decoded ladder). */
+    private static final int[] NEED = {0, 500, 1000, 1500, 2000, 2500};
 
     public static final int MAX = NEED.length;
 
@@ -36,6 +42,25 @@ public final class Rank {
     /** Restores banked experience (see {@link Save}). */
     public static synchronized void set(int amount) {
         xp = Math.max(0, amount);
+    }
+
+    /**
+     * Jumps straight to a rank, at the first point of it. Debug only
+     * ({@code --ei rank 3}): the protocol strip is gated on the level, and a
+     * test run must not need twenty kills to see the sixth tile light up.
+     */
+    public static synchronized void setLevel(int level) {
+        final int lv = Math.max(1, Math.min(NEED.length, level));
+        xp = NEED[lv - 1];
+    }
+
+    /**
+     * 防备点数 banked so far: one per rank reached beyond the first. This is
+     * what the commander-power strip spends - one protocol per point, top of
+     * the tree first, as the tutorial puts it ("协议乃是依据等级排列").
+     */
+    public static synchronized int points() {
+        return level() - 1;
     }
 
     public static synchronized int xp() {

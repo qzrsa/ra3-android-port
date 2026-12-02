@@ -79,6 +79,8 @@ public class TerrainViewerActivity extends Activity {
     private static final int RANK_TICKS = 12;
     /** Kills already paid out as experience, so a poll only banks the delta. */
     private int bankedKills;
+    /** Rank the last poll reported, so only an actual rank-up is logged. */
+    private int bankedLevel = -1;
     private final android.os.Handler hud = new android.os.Handler(
             android.os.Looper.getMainLooper());
 
@@ -110,8 +112,19 @@ public class TerrainViewerActivity extends Activity {
                 final int killed = renderer.killsOf(sideIndex());
                 if (killed > bankedKills) {
                     Rank.add((killed - bankedKills) * 120);
+                    android.util.Log.i("ra3port", "xp +" + (killed - bankedKills) * 120
+                            + " total " + Rank.xp() + " level " + Rank.level());
                     bankedKills = killed;
                 }
+            }
+            // A rank-up is what clears the next protocol, so it is worth a log
+            // line: the screenshot of the strip alone cannot say whether the
+            // tile lit up from a kill or from the debug jump.
+            final int lv = Rank.level();
+            if (lv != bankedLevel) {
+                bankedLevel = lv;
+                android.util.Log.i("ra3port", "rank " + lv + " xp " + Rank.xp()
+                        + " points " + Rank.points());
             }
             refreshRank();
             hud.postDelayed(this, 500);
@@ -433,6 +446,16 @@ public class TerrainViewerActivity extends Activity {
         // so a test run can cast several powers without waiting on harvesters.
         final int bonus = getIntent().getIntExtra("credits", 0);
         if (bonus > 0) com.qzrsa.ra3port.Economy.set(bonus);
+        // Debug: `--ei rank 4` jumps the commander to that rank, which is what
+        // clears the lower protocols on the strip. Must land before the strip
+        // is built, since every tile is painted from Rank at construction.
+        final int jump = getIntent().getIntExtra("rank", 0);
+        if (jump > 0) {
+            com.qzrsa.ra3port.Rank.setLevel(jump);
+            android.util.Log.i("ra3port", "rank jump " + com.qzrsa.ra3port.Rank.level()
+                    + " xp " + com.qzrsa.ra3port.Rank.xp()
+                    + " points " + com.qzrsa.ra3port.Rank.points());
+        }
         // Debug: `--es player soviet` starts the session as another faction.
         // Must land before the sidebar is built - the tabs, the open page and
         // the commander strip all read Player during construction.
@@ -622,7 +645,7 @@ public class TerrainViewerActivity extends Activity {
         xpText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 8f);
         xpText.setTextColor(HudSkin.BRASS_LIT);
         xpText.setTypeface(null, android.graphics.Typeface.BOLD);
-        xpText.setText("0 / 600");
+        xpText.setText("0 / 500");
         gauge.addView(xpText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
