@@ -199,9 +199,9 @@ public class BuildBar extends LinearLayout {
         cmd.setPadding(dp(4), dp(2), dp(3), dp(2));
         // The retail key row: repair, sell, special power - three matching
         // olive keys with crimson silhouettes, then the bare balance.
-        cmd.addView(commandKey(HudSkin.GLYPH_WRENCH, "维修：选中受损建筑后使用"));
-        cmd.addView(commandKey(HudSkin.GLYPH_DOLLAR, "出售：选中本方建筑后使用"));
-        cmd.addView(commandKey(HudSkin.GLYPH_RAD, "特殊能力：从左侧技能栏使用"));
+        cmd.addView(commandKey(HudSkin.GLYPH_WRENCH));
+        cmd.addView(commandKey(HudSkin.GLYPH_DOLLAR));
+        cmd.addView(commandKey(HudSkin.GLYPH_RAD));
         // Balance: the retail readout is bare digits on the plate, not a
         // prefixed coin line, and the $ glyph to its left already says it.
         creditsText = new TextView(context);
@@ -295,7 +295,7 @@ public class BuildBar extends LinearLayout {
      * wrench jaw, the dollar stroke and the trefoil blades all smear into the
      * plate. Sized a shade wider than tall, as the retail keys are.
      */
-    private View commandKey(int glyph, final String label) {
+    private View commandKey(int glyph) {
         final ImageView iv = new ImageView(getContext());
         final int hPx = dp(22);
         final int wPx = dp(keyDp);
@@ -308,11 +308,33 @@ public class BuildBar extends LinearLayout {
         // leaving the only seam.
         lp.rightMargin = 0;
         iv.setLayoutParams(lp);
-        iv.setOnClickListener(v -> {
-            android.util.Log.i("ra3port", "cmd key " + glyph + " -> " + label);
-            toastLine(label);
-        });
+        iv.setOnClickListener(v -> onCommandKey(glyph));
         return iv;
+    }
+
+    /**
+     * The repair and sell keys act on the current selection; the third key
+     * points at the commander power strip, which lives on the other edge of
+     * the screen.
+     */
+    private void onCommandKey(int glyph) {
+        String line;
+        switch (glyph) {
+            case HudSkin.GLYPH_WRENCH:
+                line = renderer.repairSelected(teamOf(side));
+                if (line == null) line = "先点选一座本方建筑";
+                break;
+            case HudSkin.GLYPH_DOLLAR:
+                line = renderer.sellSelected(teamOf(side));
+                if (line == null) line = "先点选一座本方建筑";
+                break;
+            default:
+                line = "特殊能力：从左侧技能栏使用";
+                break;
+        }
+        android.util.Log.i("ra3port", "cmd key " + glyph + " -> " + line);
+        toastLine(line);
+        creditsText.setText(String.format(Locale.US, "%d", Economy.get()));
     }
 
     /** Side id as the renderer's team index. */

@@ -1843,6 +1843,122 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    // ---- command keys ------------------------------------------------------
+    //
+    // The repair and sell keys at the foot of the sidebar act on whatever is
+    // currently selected. Both are two-step in this port - pick the structure,
+    // then hit the key - because the phone has no hover cursor to show a
+    // "sell mode" before the second tap.
+
+    /** First live entry of the selection, or -1. */
+    private int commandTarget() {
+        if (selectedCount <= 0 || selectedList == null || unitHp == null) return -1;
+        final int i = selectedList[0];
+        if (i < 0 || i >= instanceCount) return -1;
+        if (unitDead[i] || unitHp[i] <= 0f) return -1;
+        return i;
+    }
+
+    /** True when a type is a standing structure rather than a mobile unit. */
+    private static boolean structureType(String type) {
+        final GameData.Row row = GameData.row(type);
+        return row != null && "structure".equals(row.kind);
+    }
+
+    /** Team index of the current selection, or -1 when nothing is selected. */
+    public int selectedTeam() {
+        final int i = commandTarget();
+        return i < 0 || unitTeam == null ? -1 : unitTeam[i];
+    }
+
+    /** Display name of the current selection, empty when nothing is selected. */
+    public String selectedName() {
+        final int i = commandTarget();
+        return i < 0 ? "" : GameData.display(unitTypeName(i));
+    }
+
+    /** True when the selection is a structure - the only thing the retail
+     * sell key applies to. */
+    public boolean selectedIsStructure() {
+        final int i = commandTarget();
+        return i >= 0 && structureType(unitTypeName(i));
+    }
+
+    /**
+     * Sells the selected friendly structure for half its build cost and
+     * retires the instance the same way a kill does.
+     *
+     * @return a line for the status toast, or null when nothing sellable is
+     *         selected (the caller then prints its own hint)
+     */
+    public String sellSelected(int team) {
+        final int i = commandTarget();
+        if (i < 0) return null;
+        final String type = unitTypeName(i);
+        if (!structureType(type)) return null;
+        if (team >= 0 && unitTeam[i] != team) return "只能处置本方建筑";
+        final int refund = Math.max(0, Math.round(GameData.cost(type) * 0.5f));
+        retire(i);
+        clearUnitSelection();
+        com.qzrsa.ra3port.Economy.add(refund);
+        Log.i("ra3port", "sold " + type + " for " + refund);
+        return "已出售 " + GameData.display(type) + "  +$" + refund;
+    }
+
+    /**
+     * Repairs the selected friendly object to full health, charging 40% of its
+     * build cost for a repair from scratch - the retail ratio.
+     *
+     * @return a line for the status toast, or null when nothing repairable is
+     *         selected
+     */
+    public String repairSelected(int team) {
+        final int i = commandTarget();
+        if (i < 0) return null;
+        final String type = unitTypeName(i);
+        if (team >= 0 && unitTeam[i] != team) return "只能维修本方单位";
+        final float max = unitHpMax[i];
+        if (max <= 0f) return null;
+        if (unitHp[i] >= max) return "完好，无需维修";
+        final int cost = Math.max(1, Math.round(
+                GameData.cost(type) * 0.4f * (max - unitHp[i]) / max));
+        if (!com.qzrsa.ra3port.Economy.spend(cost)) {
+            return "资金不足，需 $" + cost;
+        }
+        unitHp[i] = max;
+        Log.i("ra3port", "repaired " + type + " for " + cost);
+        return "已修复 " + GameData.display(type) + "  -$" + cost;
+    }
+
+    /** Drops an instance below the terrain, as a kill does. */
+    private void retire(int idx) {
+        unitHp[idx] = 0f;
+        unitDead[idx] = true;
+        instanceData[idx * 5 + 2] = -50f;
+        if (unitSelected != null) unitSelected[idx] = false;
+        if (unitTarget != null) unitTarget[idx] = -1;
+    }
+
+    /**
+     * Debug hook ({@code --ef damage 0.4}): knocks a fraction off the health of
+     * the first friendly structure on the map, so the repair key can be
+     * exercised without waiting for an enemy to walk into range.
+     *
+     * @return "type hp/max" when something was hit, null when there is no
+     *         structure yet
+     */
+    public String debugDamageOwn(float fraction) {
+        if (unitHp == null) return null;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != 0) continue;
+            if (!structureType(unitTypeName(i))) continue;
+            unitHp[i] = Math.max(1f, unitHp[i] * (1f - fraction));
+            return unitTypeName(i) + " " + Math.round(unitHp[i])
+                    + "/" + Math.round(unitHpMax[i]);
+        }
+        return null;
+    }
+
     /**
      * Runs one combat tick: every armed unit picks the nearest hostile inside
      * its own AttackRange and fires when its cooldown is up.

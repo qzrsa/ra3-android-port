@@ -353,6 +353,22 @@ public class TerrainViewerActivity extends Activity {
         // sides engage each other inside their own AttackRange, which is the
         // only way to see the decoded damage numbers work.
         renderer.setCombat(getIntent().getBooleanExtra("combat", true));
+        // Debug: `--ef damage 0.4` wounds the first friendly structure that
+        // stands up, so the repair key can be tried without an enemy.
+        final float damageFrac = getIntent().getFloatExtra("damage", 0f);
+        if (damageFrac > 0f) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    final String hit = renderer.debugDamageOwn(damageFrac);
+                    if (hit == null) {
+                        hud.postDelayed(this, 1500);
+                        return;
+                    }
+                    android.util.Log.i("ra3port", "debug damage " + hit);
+                }
+            }, 3000);
+        }
         // Debug: `--ei tracerms 2500` stretches the shot flash so a screenshot
         // taken over adb can catch it.
         if (getIntent().getIntExtra("tracerms", 0) > 0) {
