@@ -42,7 +42,7 @@ import java.util.Map;
  */
 public class BuildBar extends LinearLayout {
     private static final String[] SIDES = {"allied", "soviet", "japan"};
-    private static final String[] SIDE_LABELS = {"盟军", "苏联", "旭日"};
+    private static final String[] SIDE_LABELS = {"盟军", "苏联", "帝国"};
     private static final int START_CREDITS = 10000;
     private static final int TICK_MS = 100;
 

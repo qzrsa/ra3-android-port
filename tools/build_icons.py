@@ -70,8 +70,17 @@ ALIAS = {
     "sovietsuperweapon": "Button_SovietSuperWeapon_small",
     "sovietsuperweaponadvanced": "Button_SovietSuperWeaponAdv_small",
     "sovietsurveyor": "Button_SovietSurveyor_small",
+    "sovietsurveyor_naval": "Button_SovietSurveyor_small",
     "sovietscoutvehicle": "Button_SovietScoutVehicle_small",
     "sovietsciencelab": None,
+    # no dedicated button asset exists for these; nearest visible variant
+    "sovietpowerplant": "Button_SovietPowerPlant_small",
+    "sovietantivehiclevehicletech2": "Button_SovietAntiVehicleVehicleTech3_small",
+    "alliedantiairvehicletech1": "Button_AlliedAntiInfantryVehicle_on",
+    "japanantiairship": "Button_JapanAntiAirVehicleTech1_heli",
+    "japanantiairship_ground": "Button_JapanAntiAirVehicleTech1_heli",
+    "japanantiairvehicletech1": "Button_JapanAntiAirVehicleTech1_walker",
+    "japanantiinfantryvehicle": "Button_JapanAntiInfantryVehicle_mecha",
     # miners / naval variants reuse their land icons
     "alliedminer": "Button_AlliedHarvester_on",
     "alliedminer_naval": "Button_AlliedHarvester_on",
@@ -115,11 +124,16 @@ def walk_groups(buttons):
 
     Any record at TL(1,1) opens a new atlas.  106x106 records cycle the 2x2
     grid; 82x82 records pack as a 3x3 grid (e.g. the six PlayerPower skill
-    atlases between the Japan and Soviet building blocks).  Records whose
-    position breaks the current cycle are strays and do not consume a slot.
+    atlases between the Japan and Soviet building blocks).
+
+    A few records are stored out of alphabetical order (e.g.
+    Button_SovietPowerPlant_small sits just before Button_SovietPowerPlantAdv
+    but packs into the PowerPlantAdv atlas at TR).  Such out-of-order 106px
+    records are buffered and re-attached to the nearest group - next first,
+    then previous - with a free matching slot.
     """
     groups = []
-    strays = []
+    strays = []  # (record, group_count_when_seen)
     cur = None
     started = False
     for r in buttons:
@@ -130,7 +144,7 @@ def walk_groups(buttons):
         grid = GRID_106 if (r["w"], r["h"]) == (106, 106) else \
             GRID_82 if (r["w"], r["h"]) == (82, 82) else None
         if grid is None:
-            strays.append(r)
+            strays.append((r, len(groups)))
             continue
         key = (r["x"], r["y"])
         if key == TL:
@@ -142,8 +156,28 @@ def walk_groups(buttons):
             cur["used"].add(key)
             cur["members"].append(r)
             continue
-        strays.append(r)
-    return groups, strays
+        strays.append((r, len(groups)))
+    # Re-attach out-of-order 106px records.  The record sits just before its
+    # own atlas's TL in the stream, so ONLY the immediate next group is
+    # tried; anything that does not fit there is a genuine stray (special
+    # structures / stance buttons packed elsewhere) and is dropped.
+    def try_attach(r, gi):
+        key = (r["x"], r["y"])
+        if key not in GRID_106 or gi >= len(groups):
+            return False
+        g = groups[gi]
+        if (g["members"][0]["w"], g["members"][0]["h"]) != (106, 106):
+            return False
+        if key in g["used"]:
+            return False
+        g["used"].add(key)
+        g["members"].append(r)
+        return True
+    still = []
+    for r, gi in strays:
+        if not try_attach(r, gi):
+            still.append(r)
+    return groups, still
 
 
 def build_index(dump_path):

@@ -2239,3 +2239,22 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
   走 `shell screencap /sdcard/x.png` + pull，且 Git Bash 要
   `MSYS_NO_PATHCONV=1` 防止 /sdcard 被转换成 Windows 路径。
 - `input tap` 用设备物理坐标（1920×1080），别拿截图缩放坐标直接点。
+
+## V42b：帝国译名 + 缺失图标补齐
+
+- 页签「旭日」改官方译名「帝国」（RA3 中文版第三阵营叫旭日帝国）。
+- 剩余 7 个缺失类型全部补上（118/119）：
+  - `Button_SovietPowerPlant_small` 其实存在但被存储乱序（按字母序应排在
+    `SovietPowerPlantAdv` 之后，实际流里在其之前），位置是
+    PowerPlantAdv 图集的 TR——像素验证图集 57 TR 正是反应堆（橙色熔核）。
+    `walk_groups` 的 stray 重挂策略定为「只挂紧邻下一图集」，避免远处
+    空槽被误占（宽泛回退曾把反应堆错挂到图集 60 TR）。
+  - 无专用按钮资产的类型按最近可见变体替代：sovietantivehiclevehicletech2
+    →Tech3 图、alliedantiairvehicletech1→多功能步兵车图、
+    japanantiairship→JapanAntiAirVehicleTech1_heli、
+    japanantiairvehicletech1→_walker、japanantiinfantryvehicle→
+    JapanAntiInfantryVehicle_mecha、sovietsurveyor_naval→陆基图。
+  - 仅剩 alliedattackdrone 真无按钮资产（机器人组装升级的无人机，无独立
+    建造按钮），留空。
+- 实机：反应堆按钮显示反应堆图标（docs/v42_soviet_reactor.png）、
+  「帝国」页签生效（docs/v42_japan_aa.png）。
