@@ -128,10 +128,9 @@ public class BuildBar extends LinearLayout {
         return -1;
     }
 
-    /** Display name of a type, from the table's label column. */
+    /** Display name of a type: the game's localised name when we have one. */
     private static String nameOf(String type) {
-        final GameData.Row r = GameData.row(type);
-        return r == null ? type : r.label;
+        return GameData.display(type);
     }
 
     private int dp(int v) {
@@ -188,7 +187,7 @@ public class BuildBar extends LinearLayout {
 
     private View makeButton(final GameData.Row row) {
         final TextView b = new TextView(getContext());
-        final String name = row.label;
+        final String name = nameOf(row.type);
         b.setText(String.format(Locale.US, "%s\n$%d · %.0fs", name,
                 (int) row.cost, row.time));
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
@@ -214,7 +213,7 @@ public class BuildBar extends LinearLayout {
             return;
         }
         if (row.cost > credits) {
-            status.setText("资金不足：" + row.label + " 需要 $" + (int) row.cost);
+            status.setText("资金不足：" + nameOf(row.type) + " 需要 $" + (int) row.cost);
             return;
         }
         credits -= (int) row.cost;
@@ -224,7 +223,7 @@ public class BuildBar extends LinearLayout {
         produceTotal = Math.max(1f, row.time);
         produceLeft = produceTotal;
         creditsText.setText("$" + credits);
-        status.setText("开工 " + row.label);
+        status.setText("开工 " + nameOf(row.type));
         handler.postDelayed(tick, TICK_MS);
         rebuild();
     }

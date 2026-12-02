@@ -211,6 +211,7 @@ python tools/object_defs.py --armor '*'  # 154 张护甲表全导出
 | 8 `tech` | 0–3 | 名字里的 `Tech1/2/3` |
 | 9 `weapons` | 逗号分隔的 `WeaponTemplate` 名 | 前缀匹配：`SovietAntiInfantryInfantry` → `SovietAntiInfantryInfantryAK47` 等，125 个可建造类型里 60 个有命中（建筑本来就没有武器） |
 | 10 `label` | `Power Plant` | 去阵营前缀 + 拆驼峰，**保留原始大小写**（第 1 列必须小写，侧栏要能看） |
+| 11 `zh` | `发电厂` | 来自 `gamestrings.csf` 的 `NAME:<类型名大写>`，129/505 命中；见 `docs/CSF_STRINGS.md` |
 
 武器这一列是「名义连接」：对象→武器的引用是 32 位哈希，载荷里既没有武器名，按
 清单哈希回搜也零命中（见 §5 末尾），但仓库里每条武器都按 `<单位名><用途>` 命名，

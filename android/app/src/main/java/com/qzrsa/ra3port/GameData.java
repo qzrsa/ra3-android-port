@@ -43,6 +43,11 @@ public final class GameData {
         public String weapons = "";
         /** Type name with the side dropped and the camel case opened up. */
         public String label = "";
+        /**
+         * Localised display name from {@code gamestrings.csf}, empty when the
+         * object has no {@code NAME:} label (debris, upgrades, scripted props).
+         */
+        public String zh = "";
 
         Row(String type) {
             this.type = type;
@@ -89,6 +94,7 @@ public final class GameData {
                     if (parts.length > 8) row.weapons = parts[8].trim();
                     row.label = parts.length > 9 && !parts[9].trim().isEmpty()
                             ? parts[9].trim() : row.type;
+                    if (parts.length > 10) row.zh = parts[10].trim();
                     ROWS.put(row.type, row);
                     ++rows;
                 } catch (NumberFormatException ignored) {
@@ -105,6 +111,17 @@ public final class GameData {
 
     public static Row row(String type) {
         return type == null ? null : ROWS.get(type.toLowerCase());
+    }
+
+    /**
+     * Name to show for a type: the game's own localised string when
+     * {@code gamestrings.csf} provided one, otherwise the de-camel-cased type
+     * name from the table. Never null.
+     */
+    public static String display(String type) {
+        final Row r = row(type);
+        if (r == null) return type == null ? "" : type;
+        return r.zh.isEmpty() ? r.label : r.zh;
     }
 
     /** Max health, or 0 when this type has no definition. */

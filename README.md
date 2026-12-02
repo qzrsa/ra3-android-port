@@ -50,6 +50,7 @@
 | 建造栏 | 侧栏的按钮就是清单里 `Command_Construct<类型>` 的 125 条，价格/工期来自 V35 的三个字段，阵营/类别/科技级由类型名推出，显示名与武器名由 `--stats` 一起导出。点一项开始计时，走完把真实模型立到相机焦点旁的地面上并自动选中，可继续框选下令（`docs/BUILD_BAR.md`，截图 `docs/build-bar.png`） |
 | 伤害数值链 | V38 解出 `WeaponTemplate` 的三层结构（105 槽根表 / 以全零记录分隔的子对象区 / 标量值堆）与弹头字段：`Damage 0x7C33E4E9`、溅射 `Radius 0x1182EA06`、`DamageType 0x46486FF1`；伤害实际在独立的 `<武器>Warhead` 资产里（坦克炮）或武器自身的子对象里（枪械）。弹头的伤害类型与 V36 的护甲表共用同一套 id，于是 `一炮伤害 = Damage × ArmorTemplate[目标][类型]`。守卫者 60 炮 vs 海啸 20 炮、载具护甲 `cannon` 1.00，实测 6.2 秒击毁 vs 理论 6.33 秒，见 `docs/COMBAT.md` |
 | 自动交战 | `WeaponData` 读 `weapondata.txt` / `armordata.txt`，`TerrainRenderer` 5 Hz 选最近敌方目标、按冷却开火、扣血带溅射、血量归零沉入地下计击杀；血条按比例绿→黄→红，每次开火画 0.35 秒曳光带。`--es fight 'a,b'` 一键投下双方开打，`--ez combat false` 关闭，见 `docs/unit-combat.png` |
+| 中文化 | `ChineseT.big` 的 `data\gamestrings.csf` 解出 **10,484 条标签**：`" FSC"` 头 + `" LBL"`/`" RTS"` 块，长度字段数的是 16 位字，且**每个字按位取反**（`[` 存成 `0xFFA4`、`请` 存成 `0x7408`），取反后才是正常 UTF-16。对象名就是 `NAME:<类型名全大写>`，505 个对象命中 129（剩下的是废墟/升级件/脚本道具），正好覆盖全部可建造项。`--stats --csf` 多导一列中文名，侧栏与选中行改用它，见 `docs/CSF_STRINGS.md`、`docs/build-bar-chinese.png` |
 | 多地图 | V34 拿戛纳（`camp_a02_cannes_smith`）反测 V32 的贴图规则，发现城市映射过拟合：`PROP_NOUNS` 白名单只认列宁格勒的街具，木箱/油桶/沙袋/集装箱/球网等 51 种杂物拿不到图。修正为「图集后缀逐级尝试 + 区域图集 + 兜底任意图集」，并补「唯一后缀匹配」解地图类型丢城市前缀的情况。戛纳 112→159/163 有图，列宁格勒 124/124；实机 190 类型 / 184,893 面 / 18–21 fps，见 `docs/cannes-scene.png` |
 | 选中反馈 | 选中环与目标十字贴地绘制：48 段折线、半径由该模型的 bind 顶点算出（坦克的圈明显大于士兵）、抬高 0.0012 世界单位并保持深度测试，透视下自然压成椭圆，见 `docs/unit-marker.png` 与 `docs/W3D_ANIMATION.md` §7.6b |
 | 姿态诊断 | 每个条目在烘焙静止姿态后打印实际包围盒（`model pack <i> <type> … box=…`），`minY` 必须为 0、横向尺寸不超过高度 1.3 倍。三阵营反载具步兵量出来都是 20 上下（普通兵 5.6），据此把 V19 记的「角色前倾」判定为误读——那是肩扛发射筒，见 `docs/W3D_ANIMATION.md` §7.5b |
@@ -86,6 +87,8 @@
   `ArmorTemplate` 倍率表与可建造清单。
 - `docs/COMBAT.md`：`WeaponTemplate` 三层结构、弹头伤害字段、伤害类型枚举与
   「伤害 × 护甲倍率」的闭环验证。
+- `tools/csf.py`：`gamestrings.csf` 读取与解码，`docs/CSF_STRINGS.md` 记录格式与
+  对象名映射。
 - `docs/REVERSE_LOG.md`：逆向移植的实时本地记录（追加写入）。
 - `docs/NATIVE_PORT_PLAN.md`：基于逆向事实的原生移植分期方案。
 - `docs/NATIVE_LAYER.md`：C++17 原生层、JNI 打包与设备实测结果。

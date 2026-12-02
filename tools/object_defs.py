@@ -280,6 +280,28 @@ def label(name: str) -> str:
     return tail
 
 
+def display_names(csf_path: str) -> dict:
+    """{TYPE_UPPER: localised name} from `gamestrings.csf`'s `NAME:<TYPE>` labels.
+
+    The game itself joins object -> display string the same way: the label is
+    the type name upper cased, so `AlliedBarracks` is `NAME:ALLIEDBARRACKS`
+    (新兵训练营). Only 129 of the 505 objects carry one, which is not a gap in
+    the parsing - the rest are debris, upgrades and scripted props that never
+    show a name on screen. See `docs/CSF_STRINGS.md`.
+    """
+    if not csf_path:
+        return {}
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import csf
+
+    _version, labels = csf.read(csf_path)
+    out = {}
+    for name, values in labels:
+        if name.startswith("NAME:") and values:
+            out[name[len("NAME:"):]] = csf.decode(values[0])
+    return out
+
+
 def weapons_for(name: str, weapons) -> list:
     """Weapon templates whose name starts with an object's type name.
 
@@ -505,6 +527,8 @@ def main():
     ap.add_argument("--dump", help="print every property of one GameObject")
     ap.add_argument("--csv", help="write type,hp,cost,time to this file")
     ap.add_argument("--stats", help="write the tab-separated table the app reads")
+    ap.add_argument("--csf", help="gamestrings.csf to take display names from "
+                                  "(adds the zh column to --stats)")
     ap.add_argument("--armor", metavar="NAME",
                     help="dump ArmorTemplate damage multipliers ('*' for all)")
     ap.add_argument("--builds", action="store_true",
@@ -596,16 +620,23 @@ def main():
         # so lowercasing here keeps that lookup to one hash map probe.
         can_build = buildables(args.manifest)
         weapons = weapon_names(args.manifest)
+        zh = display_names(args.csf) if args.csf else {}
         with open(args.stats, "w", encoding="utf-8") as fh:
-            fh.write("# type\thp\tcost\ttime\tconstructible\tside\tkind\ttech\tweapons\tlabel\n")
+            fh.write("# type\thp\tcost\ttime\tconstructible\tside\tkind\ttech"
+                     "\tweapons\tlabel\tzh\n")
             for name, hp, cost, time in rows:
                 side, kind, tech = classify(name)
                 wl = ",".join(weapons_for(name, weapons))
-                fh.write("%s\t%g\t%g\t%g\t%d\t%s\t%s\t%d\t%s\t%s\n"
+                fh.write("%s\t%g\t%g\t%g\t%d\t%s\t%s\t%d\t%s\t%s\t%s\n"
                          % (name.lower(), hp or 0, cost or 0, time or 0,
                             1 if name in can_build else 0, side, kind, tech, wl,
-                            label(name)))
-        print("wrote %s" % args.stats, file=sys.stderr)
+                            label(name), zh.get(name.upper(), "")))
+        matched = sum(1 for name, _hp, _cost, _time in rows
+                      if name.upper() in zh)
+        print("wrote %s%s" % (args.stats,
+                              " (%d of %d objects translated)" % (matched, len(rows))
+                              if zh else ""),
+              file=sys.stderr)
 
 
 if __name__ == "__main__":

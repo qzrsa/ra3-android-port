@@ -166,8 +166,9 @@ adb shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
 
 ## 7. 还没解
 
-- **装填时间（ClipReloadTime / ClipSize）**。武器根表里没找到量纲对得上的字段，
-  客户端用 `CADENCE = 1.0f` 占位。所以「谁的 DPS 高」现在只能比单发伤害，不能比
+- **装填时间（ClipReloadTime / ClipSize）**。根表只有 14 个有值的槽位、全是射程/
+  弹速一类量纲，子对象的 29 个键里也没有落在「0.2~12 秒」区间的（`tools/weapon_slots.py`
+  把两种表的键、类型、取值分布都打出来过）。客户端用 `CADENCE = 1.0f` 占位。所以「谁的 DPS 高」现在只能比单发伤害，不能比
   射速；上面 6.2 秒的验证也只是「6 炮 × 1 秒」这种粗略吻合。
 - **伤害衰减曲线**。RA3 有按距离衰减的弹头，字段还没定位，现在按全额结算。
 - **`0x1E` 伤害类型**没命名。

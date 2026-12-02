@@ -2091,3 +2091,44 @@ tracers 12 quads=12 hw=0.00441 life=3.00s
 
 **下一步**：找装填时间让 DPS 成立，或者接 `gamestrings.csf` 把侧栏与单位名换成
 中文。
+
+## V39：字符串表与中文化
+
+侧栏从「Barracks / $500 · 10s」变成「新兵训练营 / $500 · 10s」。
+
+**容器。** `ChineseT.big` 的 `data\gamestrings.csf` 是 `" FSC"` 头 + 10,484 条
+`" LBL"`/`" RTS"` 块，未压缩（英文版 `English.big` 里同名记录是 EA RefPack，
+要先解压）。
+
+两个反直觉点：①`RTS` 后面的长度**数的是 16 位字**，按字节读会让后面每条标签
+错位（第一次跑就 `bad label magic at 88`）；②每个 16 位字**按位取反**存：
+`[` 写成 `0xFFA4`、`请` 写成 `0x7408`，直接 UTF-16LE 读出来是半角日文乱码。
+取反一句话搞定：
+
+```
+a4ff afff 8dff 90ff …  →  [ProductName] 安装
+2765 5881 f700 d9ff …  →  高级（&D）
+```
+
+**对象名不用哈希。** 标签就是 `NAME:` + 类型名全大写（`AlliedBarracks` →
+`NAME:ALLIEDBARRACKS`），505 个对象命中 129，正好是全部可建造项；剩下的是废墟、
+升级件、脚本道具——屏幕上本来就不显示名字。
+
+**接进客户端。** `--stats` 多导第 11 列 `zh`（`--csf` 指定表）；`GameData.Row.zh`
++ `GameData.display(type)`，没翻译就退回驼峰名，所以调用方语义不变。`BuildBar`
+的按钮/生产状态/资金提示、`TerrainRenderer` 的选中行与框选摘要都改走
+`display()`。
+
+**实机。**
+
+```
+gamedata: 505 objects …（129 行带中文名）
+spawn alliedbarracks model=34 at 0.059,-0.044,0.000 (unarmed)
+已交付 新兵训练营，右键拖动框选后点地面即可下令
+```
+
+按钮「新兵训练营 / 指挥中心 / 多功能步兵炮塔 / 发电厂」，资金 10000→9500，
+截图 `docs/build-bar-chinese.png`。
+
+**下一步**：`DESC:` 接单位说明、`TOOLTIP:` 做长按提示；或者回头找装填时间
+（现在是 `CADENCE = 1.0f` 占位，DPS 只能比单发伤害）。
