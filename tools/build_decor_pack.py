@@ -63,17 +63,38 @@ CITY_CODE = (
 )
 
 # Street furniture has no sheet of its own; the city paints all of it out of a
-# shared props atlas. Anything in this list falls back to `<city>_props01`.
+# shared props atlas. The list names the props seen so far - the Leningrad pass
+# covered benches and signs, the Cannes pass added crates, drums, sandbags,
+# poolside cloth and harbour clutter.
 PROP_NOUNS = {
     "mailbox", "trashcan", "bench", "light", "sign", "busstop", "vendorcart",
     "hydrant", "treegrate", "phone", "kiosk", "newspaper", "planter", "table",
-    "chainbarrier", "barrier", "crate", "barrel",
+    "chainbarrier", "barrier", "crate", "barrel", "sovietcrate", "oildrum",
+    "sovietoildrum", "sandbags", "towel", "tennisnet", "volleynet", "net",
+    "cargocontainer", "container", "streetlight", "portstructure", "pipes",
+    "underseapowerpipes", "fence", "sovietfence", "pallet", "rack", "shelf",
+    "umbrella", "chair", "lounger", "cooler", "bbq",
 }
 
 # Greenery and rocks repeat across cities with the same noun, so a texture from
 # another city's set is a better stand-in than a flat colour.
 SHARED_NOUNS = {"tree", "bush", "plant", "grass", "rocks", "smallrocks", "flower",
-                "flowers", "shrub", "sidewalk"}
+                "flowers", "shrub", "sidewalk", "fern", "palm", "ivy", "vine",
+                "cactus", "largerocks", "hedge", "reeds"}
+
+# Shared props atlases, in the order the writer should prefer them. Cities that
+# ship no atlas of their own borrow their region's: the Cannes and Santa Monica
+# maps are painted from the same Mediterranean sheets.
+ATLAS_SUFFIXES = ("props01", "props02", "props03", "props04", "sovietprops01",
+                  "deckprops", "allyprops01", "alliedprops01")
+REGION_ATLAS = {"ca": "th", "gi": "gi", "cs": "cs", "sp": "sp", "yu": "yu"}
+
+# Nouns whose objects are structures rather than clutter: they are never
+# repainted from a props atlas, because a crate sheet on a facade reads worse
+# than the renderer's flat category colour.
+KEEP_FLAT = ("building", "wall", "road", "terrain", "water", "bridge", "house",
+             "hotel", "tower", "dome", "station", "depot", "fort", "gate",
+             "pier", "cliff", "rockwall", "billboard")
 
 # Noun rewrites that the asset team spelled differently between the object and
 # the sheet it uses.
@@ -208,6 +229,23 @@ def build_texture_index(records):
     return by_low, by_noun
 
 
+def atlas_for(code: str, tex_by_low, any_city: bool = False) -> str:
+    """Shared props atlas for a city, then its region, then any city's."""
+    for city in (code, REGION_ATLAS.get(code, "")):
+        if not city:
+            continue
+        for suffix in ATLAS_SUFFIXES:
+            name = "%s_%s" % (city, suffix)
+            if name in tex_by_low:
+                return name
+    if not any_city:
+        return ""
+    for name in sorted(tex_by_low):
+        if any(name.endswith("_" + suffix) for suffix in ATLAS_SUFFIXES):
+            return name
+    return ""
+
+
 def pick_texture(key: str, tex_by_low, tex_by_noun) -> str:
     """Best diffuse sheet for a map object type, or "" when nothing fits.
 
@@ -242,14 +280,22 @@ def pick_texture(key: str, tex_by_low, tex_by_noun) -> str:
             return same_city[0]
     noun = NOUN_ALIAS.get(noun, noun)
     if noun in PROP_NOUNS:
-        for sheet in ("props01", "props02", "sovietprops01"):
-            name = "%s_%s" % (code, sheet)
-            if name in tex_by_low:
-                return name
+        atlas = atlas_for(code, tex_by_low)
+        if atlas:
+            return atlas
     if noun in SHARED_NOUNS:
         for (other, other_noun) in sorted(tex_by_noun):
             if other_noun == noun:
                 return tex_by_noun[(other, other_noun)][0]
+    # Last resort for clutter whose noun we have never seen: the region's props
+    # atlas paints more or less every small prop in the game, and a wrong atlas
+    # still reads as "street furniture" while flat grey reads as a missing
+    # asset. Structures are excluded - their own sheet exists, and a crate
+    # atlas on a facade would be worse than the category colour.
+    if not any(word in noun for word in KEEP_FLAT):
+        atlas = atlas_for(code, tex_by_low, any_city=True)
+        if atlas:
+            return atlas
     return ""
 
 
@@ -330,6 +376,15 @@ def main() -> int:
                     return ["w3dmesh:" + segment], key
             if by_name.get("w3dmesh:" + SIDEWALK_FALLBACK):
                 return ["w3dmesh:" + SIDEWALK_FALLBACK], key
+        # Some map types drop the city prefix the mesh keeps:
+        # `ObservationPostTechStructure` vs `NUObservationPostTechStructure`.
+        # Accept a unique mesh whose name ends with the type key, never a guess
+        # between several candidates.
+        if len(key) >= 8:
+            tails = [n for n in all_names
+                     if n.startswith("w3dmesh:") and n.endswith(key)]
+            if len(tails) == 1:
+                return [tails[0]], key
         return [], key
 
     added = 0

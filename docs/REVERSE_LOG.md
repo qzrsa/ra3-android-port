@@ -1805,3 +1805,54 @@ SovietPowerPlant                2000    800
 **下一步**：递归解析值堆里的子表，把单位血量与武器挂点取出来；再把
 `ArmorTemplate` 的伤害倍率表解出，就能算「一炮打多少血」，玩法闭环从
 选中/移动推进到交战。
+
+## V34 — 第二张图：戛纳（2026-12-02）
+
+V32 的人行道映射、四级贴图回退全部是在列宁格勒一张图上推出来的，本轮拿戛纳
+（`camp_a02_cannes_smith`）当反例，结果证明确实过拟合了。
+
+**打包结果对比。**
+
+| | 列宁格勒 s01 | 戛纳 a02 |
+| --- | --- | --- |
+| 对象类型 | 157 | 220 |
+| 打包条目 | 144 | 190 |
+| 有贴图 | 122 / 124 | **112 / 163** |
+| 无网格 | 13 | 30 |
+
+戛纳的贴图命中率只有 69%。逐条查下来，缺图的全是「本来就没有自有图」的杂物：
+`sovietcrate`、`sovietoildrum`、`sandbags`、`cargocontainer`、`towel`、`tennisnet`、
+`streetlight`、`portstructure`……它们应该走城市共享道具图集，而 V32 的
+`PROP_NOUNS` 白名单只有长椅、牌子、邮筒这些街具，于是全部落空。
+
+**修了三处。**
+
+1. `PROP_NOUNS` 补上这些名词（木箱、油桶、沙袋、集装箱、毛巾、球网、路灯、
+   港口结构、管道、栅栏、托盘……）。
+2. 图集查找从「只试 `<城市码>_props01`」改成按 `ATLAS_SUFFIXES`
+   （`props01…props04`、`sovietprops01`、`deckprops`、`alliedprops01`）逐级尝试，
+   城市没有就取 `REGION_ATLAS` 里的同区域城市——戛纳（`ca`）用 `th` 的地中海图集。
+3. 最后一层兜底：名词从未见过时，只要不是建筑/墙/地形这类结构（`KEEP_FLAT`），
+   就用任意城市的图集。错图集看着仍像街具，纯灰看着像丢资源；结构类仍旧保留
+   1×1 类别底色，避免把木箱图贴到立面上。
+4. 另外补了一条网格解析：`ObservationPostTechStructure` 这类地图类型丢了城市
+   前缀（网格叫 `NUObservationPostTechStructure`），加「唯一后缀匹配」兜底。
+
+**结果。** 戛纳 112 → **159 / 163**（余 4 个是 `CS_BEACHWALL*` 挡土墙，按结构
+保留底色）；列宁格勒 122 → **124 / 124**，条目数 144、无网格 13 条不变，
+`HV_FOUNTAIN01` 也从 1×1 底色换成真图集。
+
+**实机（`192.168.11.111:5555`）。** 戛纳图：`model pack 176…189` 逐条载入，
+`190/190 种 / 184,893 面 / 动画 25 条`，地形 585×635、`objects=7729`、
+场景里 3,546 个模型在画，**18–21 fps**（`skin 13–14 us`）。比列宁格勒的 30–33 fps
+低，是因为这张图的对象密度高得多（列宁格勒可见模型约一半）。无 FATAL。截图
+`docs/cannes-scene.png`。
+
+**已知缺口。** 戛纳有 4 个类型连网格都找不到：`OilDerrick`、`AlliedRadarDish`、
+`ObservationPostTechStructure`、`SovietBaseDefenseAdvanced`。前三个在
+`static.bin` 与 `worldbuilder` 里都没有 `W3DMesh` 记录（多半在 `WBStatic_12.big`，
+这条流还没开）；最后一个只是缺别名——资产叫 `SBBASEDEFENSE.BASEDEFENSE`，
+而探针试的是 `sbbasedefenseadvanced`，规则上应补「去掉 Advanced/Tech 后缀再试」。
+
+**下一步**：开 `WBStatic_12.big` 补这几个建筑网格；然后回到 V33 的子表解析，
+把单位血量解出来。
