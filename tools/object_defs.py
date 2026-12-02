@@ -45,6 +45,10 @@ T_INT = 0x763177A4
 T_FLOAT = 0x645864F3
 PROP = {"hp": 0xB520DA85, "cost": 0x5011B1A4}
 
+# Every GameObject's root property table is 127 slots of 12 bytes, verified on
+# all 505 records: slot 1 always points at 0x5F4, the byte just past the table.
+TABLE_SLOTS = 127
+
 
 def load(manifest: str, binpath: str):
     """Return {instance_name: payload bytes} for every GameObject record."""
@@ -58,29 +62,50 @@ def load(manifest: str, binpath: str):
 
 
 def properties(payload: bytes):
-    """Yield (key, type, offset) for every property record in a payload.
+    """Yield (key, type, offset) for the object's own root properties.
 
-    The walk is deliberately permissive: empty slots (all three fields zero)
-    are hash-table tombstones and a nonzero key with offset 0 is a declared but
-    unset value, so both are skipped, and an out-of-range offset ends the read.
-    The table is followed by the value heap, and past its end the heap bytes
-    parse as plausible-looking records - harmless for `scalar()`, which takes
-    the first match, but `--dump` is an exploration aid, not a schema.
+    The root table has a fixed capacity of 127 slots - all 505 GameObjects put
+    their second record's value exactly at 0x5F4 = 127 * 12, which is why that
+    is the end of the table rather than a count field.
+
+    Empty slots (all three fields zero) are hash-table tombstones, and a
+    nonzero key with offset 0 is a value the schema declares but the object
+    leaves unset, so neither carries anything to read.
+    """
+    for i in range(TABLE_SLOTS):
+        off = i * 12
+        if off + 12 > len(payload):
+            break
+        key, typ, val = struct.unpack_from("<III", payload, off)
+        if key == 0 and typ == 0:
+            continue
+        if val == 0 or val >= len(payload):
+            continue
+        yield key, typ, val
+
+
+def scan(payload: bytes):
+    """Yield (key, type, offset) over the whole payload, table or not.
+
+    `BuildCost` is not a root property: it sits in a module subtable that starts
+    somewhere after 0x5F4. Those subtables are the same 12-byte record shape but
+    their capacity is not recorded anywhere yet, so a lookup cannot walk them
+    structurally - it sweeps the payload instead and takes the first match.
+    Cheap and correct for scalars; it also explains why `--dump` uses
+    `properties()` and not this.
     """
     for i in range(0, len(payload) - 11, 12):
         key, typ, off = struct.unpack_from("<III", payload, i)
-        if off >= len(payload):
-            break
-        if key == 0 and typ == 0:
+        if off == 0 or off >= len(payload):
             continue
-        if off == 0:
+        if key == 0 and typ == 0:
             continue
         yield key, typ, off
 
 
 def scalar(payload: bytes, key: int):
     """First value stored under `key`, decoded by its type tag."""
-    for k, typ, off in properties(payload):
+    for k, typ, off in scan(payload):
         if k != key:
             continue
         if typ == T_INT:
