@@ -12,3 +12,8 @@ __pycache__/
 # host-only build artefacts
 *.pdb
 *.exe
+
+# decompressed game streams and pack scratch, kept beside the repo
+static_manifest.raw
+static.bin.raw
+v*_tmp/
