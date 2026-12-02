@@ -539,24 +539,27 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public float camTargetZ() { return targetZ; }
 
     /**
-     * Snapshot of every live unit as [x, z, team] triples for the minimap
-     * dots. Allocated fresh each call - it runs on the UI thread at a few Hz,
-     * against volatile arrays the GL thread mutates, so read-only is safe.
+     * Snapshot of every live unit as [x, z, team, selected] quads for the
+     * minimap dots. Allocated fresh each call - it runs on the UI thread at a
+     * few Hz, against volatile arrays the GL thread mutates, so read-only is
+     * safe.
      */
     public float[] minimapUnits() {
         if (instanceData == null || unitDead == null) return new float[0];
         int n = 0;
-        final float[] out = new float[instanceCount * 3];
+        final float[] out = new float[instanceCount * 4];
         for (int i = 0; i < instanceCount; ++i) {
             if (i >= unitDead.length || unitDead[i]) continue;
             final int o = i * 5;
             if (o + 3 >= instanceData.length) continue;
-            out[n * 3] = instanceData[o + 1];
-            out[n * 3 + 1] = instanceData[o + 3];
-            out[n * 3 + 2] = i < unitTeam.length ? unitTeam[i] : -1;
+            out[n * 4] = instanceData[o + 1];
+            out[n * 4 + 1] = instanceData[o + 3];
+            out[n * 4 + 2] = i < unitTeam.length ? unitTeam[i] : -1;
+            out[n * 4 + 3] = unitSelected != null && i < unitSelected.length
+                    && unitSelected[i] ? 1f : 0f;
             ++n;
         }
-        return java.util.Arrays.copyOf(out, n * 3);
+        return java.util.Arrays.copyOf(out, n * 4);
     }
 
     /**
@@ -2764,6 +2767,67 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
         return best;
+    }
+
+    /**
+     * Nearest live unit to a world point, used by minimap taps. The radius is
+     * in world units (the scene spans -1..1), so the caller converts its
+     * fingertip tolerance through the same map rect it drew with.
+     */
+    public int pickUnitNearWorld(float wx, float wz, float radius) {
+        if (instanceData == null || unitMove == null) return -1;
+        int best = -1;
+        float bestSq = radius * radius;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (!selectable(i)) continue;
+            final int o = i * 5;
+            final float dx = instanceData[o + 1] - wx;
+            final float dz = instanceData[o + 3] - wz;
+            final float d = dx * dx + dz * dz;
+            if (d <= bestSq) {
+                bestSq = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    /** Selects exactly one unit by index; returns the status line or null. */
+    public String selectUnit(int unit) {
+        if (unit < 0 || unit >= instanceCount || !selectable(unit)) return null;
+        setSingleSelection(unit);
+        Log.i("ra3port", String.format(Locale.US, "minimap tap selects %d (%s)",
+                unit, unitTypeName(unit)));
+        return getUnitSelectionInfo();
+    }
+
+    /**
+     * Rubber band from the minimap: every live unit whose ground point falls
+     * inside the world rectangle. Same selection semantics as the battlefield
+     * box, so a minimap sweep and a screen sweep agree on the group.
+     */
+    public String selectWorldRect(float x0, float z0, float x1, float z1) {
+        if (unitSelected == null || selectedList == null) return null;
+        final float left = Math.min(x0, x1);
+        final float right = Math.max(x0, x1);
+        final float near = Math.min(z0, z1);
+        final float far = Math.max(z0, z1);
+        java.util.Arrays.fill(unitSelected, false);
+        selectedCount = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (!selectable(i)) continue;
+            final int o = i * 5;
+            final float x = instanceData[o + 1];
+            final float z = instanceData[o + 3];
+            if (x < left || x > right || z < near || z > far) continue;
+            unitSelected[i] = true;
+            selectedList[selectedCount++] = i;
+        }
+        Log.i("ra3port", "minimap box -> " + selectedCount + " units");
+        // An empty sweep keeps the previous group: a fat fingertip should not
+        // wipe a selection the player just made.
+        if (selectedCount == 0) return "";
+        return getUnitSelectionInfo();
     }
 
     /**

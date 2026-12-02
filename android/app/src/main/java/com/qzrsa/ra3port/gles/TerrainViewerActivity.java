@@ -1087,9 +1087,32 @@ public class TerrainViewerActivity extends Activity {
         private final Paint viewportFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint backing = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint terrainEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bandFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint selRing = new Paint(Paint.ANTI_ALIAS_FLAG);
         private android.graphics.Bitmap terrain;
         private int mapW;
         private int mapH;
+        // Where the terrain bitmap actually landed inside the well; taps and
+        // dots both convert through it, so a letterboxed map stays in sync.
+        private final android.graphics.RectF mapRect = new android.graphics.RectF();
+        // Minimap rubber band, in view pixels.
+        private boolean banding;
+        private float bandX0, bandY0, bandX1, bandY1;
+        private float downX, downY;
+        private int downUnit = -1;
+        private long downMs;
+        private long lastTapMs;
+        private int lastTapUnit = -1;
+        private final float[] world = new float[2];
+        private final Runnable bandStart = () -> {
+            banding = true;
+            bandX0 = downX;
+            bandY0 = downY;
+            bandX1 = downX;
+            bandY1 = downY;
+            invalidate();
+        };
         private final android.os.Handler refresh = new android.os.Handler(
                 android.os.Looper.getMainLooper());
 
@@ -1105,16 +1128,104 @@ public class TerrainViewerActivity extends Activity {
             viewport.setStrokeWidth(2.5f);
             viewportFill.setColor(0x33FFD873);
             dot.setColor(0xFFFFFFFF);
+            selRing.setColor(0xFFFFFFFF);
+            selRing.setStyle(Paint.Style.STROKE);
+            selRing.setStrokeWidth(Math.max(1f, dp(1.2f)));
+            band.setColor(0xFFFFE08A);
+            band.setStyle(Paint.Style.STROKE);
+            band.setStrokeWidth(Math.max(1f, dp(1f)));
+            bandFill.setColor(0x33FFE08A);
+            // Three gestures on one well: a tap selects the unit under the
+            // finger (or jumps the camera where there is none), a drag slides
+            // the camera as before, and a held drag rubber-bands a group -
+            // the same hold-then-drag rule the battlefield already uses.
             setOnTouchListener((v, event) -> {
-                final float pad = dp(4);
-                final float inner = Math.max(1f, getWidth() - pad * 2);
-                // Scene spans -1..1 on both axes; invert the inner square.
-                final float wx = (event.getX() - pad) / inner * 2f - 1f;
-                final float wz = (event.getY() - pad) / inner * 2f - 1f;
-                if (wx >= -1f && wx <= 1f && wz >= -1f && wz <= 1f) {
-                    renderer.centerOnWorld(wx, wz);
+                switch (event.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        downX = event.getX();
+                        downY = event.getY();
+                        downMs = android.os.SystemClock.uptimeMillis();
+                        banding = false;
+                        downUnit = -1;
+                        if (toWorld(downX, downY) != null) {
+                            downUnit = renderer.pickUnitNearWorld(world[0], world[1],
+                                    worldTolerance(dp(9f)));
+                        }
+                        removeCallbacks(bandStart);
+                        postDelayed(bandStart, 300);
+                        return true;
+                    case android.view.MotionEvent.ACTION_MOVE:
+                        if (banding) {
+                            bandX1 = event.getX();
+                            bandY1 = event.getY();
+                            invalidate();
+                            return true;
+                        }
+                        if (Math.hypot(event.getX() - downX, event.getY() - downY)
+                                > dp(4f)) {
+                            removeCallbacks(bandStart);
+                        }
+                        if (toWorld(event.getX(), event.getY()) != null) {
+                            renderer.centerOnWorld(world[0], world[1]);
+                        }
+                        return true;
+                    case android.view.MotionEvent.ACTION_UP:
+                        removeCallbacks(bandStart);
+                        if (banding && Math.hypot(bandX1 - bandX0, bandY1 - bandY0)
+                                > dp(5f)) {
+                            // Rubber band released: take every unit inside it.
+                            banding = false;
+                            final float[] a = toWorld(bandX0, bandY0);
+                            if (a != null) {
+                                final float ax = a[0], az = a[1];
+                                final float[] b = toWorld(bandX1, bandY1);
+                                if (b != null) {
+                                    final String info = renderer.selectWorldRect(
+                                            ax, az, b[0], b[1]);
+                                    if (info != null && !info.isEmpty()) {
+                                        pickedInfo = info;
+                                        applyInfo();
+                                    }
+                                }
+                            }
+                            invalidate();
+                            return true;
+                        }
+                        banding = false;
+                        invalidate();
+                        if (event.getPointerCount() > 1) return true;
+                        // A tap on a dot selects it; tapping bare ground keeps
+                        // the old behaviour and just walks the camera there.
+                        if (toWorld(event.getX(), event.getY()) == null) return true;
+                        final boolean near = Math.hypot(event.getX() - downX,
+                                event.getY() - downY) < dp(10f);
+                        if (downUnit >= 0 && near) {
+                            final long now = android.os.SystemClock.uptimeMillis();
+                            final String info = now - lastTapMs < 320
+                                    && lastTapUnit == downUnit
+                                    ? renderer.selectAllSameType(downUnit)
+                                    : renderer.selectUnit(downUnit);
+                            if (info != null) {
+                                pickedInfo = info;
+                                applyInfo();
+                            }
+                            lastTapMs = now;
+                            lastTapUnit = downUnit;
+                            renderer.centerOnWorld(world[0], world[1]);
+                        } else {
+                            lastTapMs = 0L;
+                            lastTapUnit = -1;
+                            renderer.centerOnWorld(world[0], world[1]);
+                        }
+                        return true;
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        removeCallbacks(bandStart);
+                        banding = false;
+                        invalidate();
+                        return true;
+                    default:
+                        return true;
                 }
-                return true;
             });
             // Keep the dots and the viewport rectangle live at 2 Hz.
             final Runnable tick = new Runnable() {
@@ -1145,7 +1256,6 @@ public class TerrainViewerActivity extends Activity {
             final float w = getWidth();
             final float h = getHeight();
             final float pad = dp(4);
-            final float inner = Math.max(1f, w - pad * 2);
             canvas.drawRect(0, 0, w, h, backing);
             // Recessed lip: the map sits sunk into the brass frame, so a dark
             // inner shadow runs just inside the rim before the brass hairline.
@@ -1175,15 +1285,23 @@ public class TerrainViewerActivity extends Activity {
                         new android.graphics.RectF(cx - halfW, cy - halfH,
                                 cx + halfW, cy + halfH), null);
             }
-            // One dot per live unit, coloured by faction.
+            // The drawn rect is the single source of truth for the inverse
+            // transform, so dots, the camera quad and touches cannot drift.
+            mapRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
+            // One dot per live unit, coloured by faction; the group that is
+            // currently selected gets a white ring so the minimap doubles as
+            // a selection readout.
             final float[] units = renderer.minimapUnits();
-            for (int i = 0; i + 2 < units.length; i += 3) {
-                final float px = cx + units[i] * inner * 0.5f;
-                final float py = cy + units[i + 1] * inner * 0.5f;
+            for (int i = 0; i + 3 < units.length; i += 4) {
+                final float px = cx + units[i] * halfW;
+                final float py = cy + units[i + 1] * halfH;
                 final int t = (int) units[i + 2];
                 dot.setColor(t == 0 ? 0xFF4F88C8 : t == 1 ? 0xFFC43B3B
                         : t == 2 ? 0xFFE0A030 : 0xFFAAAAAA);
                 canvas.drawCircle(px, py, dp(2.5f), dot);
+                if (units[i + 3] > 0f) {
+                    canvas.drawCircle(px, py, dp(3.6f), selRing);
+                }
             }
             // Camera footprint: a square of side ~distance, rotated by yaw.
             final float yaw = renderer.camYaw();
@@ -1191,20 +1309,19 @@ public class TerrainViewerActivity extends Activity {
             final float side = Math.max(0.2f, Math.min(2.2f, dist * 1.05f));
             final float hx = Math.min(1f, side * 0.5f);
             final float hz = hx;
-            // World half-extent to pixels: one world unit spans inner/2 px.
-            final float scale = inner * 0.5f;
+            final float scaleX = halfW, scaleZ = halfH;
             final float rx = (float) -Math.cos(yaw), rz = (float) Math.sin(yaw);
             final float ux = (float) -Math.sin(yaw), uz = (float) -Math.cos(yaw);
-            final float tx = cx + renderer.camTargetX() * inner * 0.5f;
-            final float ty = cy + renderer.camTargetZ() * inner * 0.5f;
-            final float x0 = tx + hx * scale * rx + hz * scale * ux,
-                    y0 = ty + hx * scale * rz + hz * scale * uz;
-            final float x1 = tx - hx * scale * rx + hz * scale * ux,
-                    y1 = ty - hx * scale * rz + hz * scale * uz;
-            final float x2 = tx - hx * scale * rx - hz * scale * ux,
-                    y2 = ty - hx * scale * rz - hz * scale * uz;
-            final float x3 = tx + hx * scale * rx - hz * scale * ux,
-                    y3 = ty + hx * scale * rz - hz * scale * uz;
+            final float tx = cx + renderer.camTargetX() * halfW;
+            final float ty = cy + renderer.camTargetZ() * halfH;
+            final float x0 = tx + hx * scaleX * rx + hz * scaleZ * ux,
+                    y0 = ty + hx * scaleX * rz + hz * scaleZ * uz;
+            final float x1 = tx - hx * scaleX * rx + hz * scaleZ * ux,
+                    y1 = ty - hx * scaleX * rz + hz * scaleZ * uz;
+            final float x2 = tx - hx * scaleX * rx - hz * scaleZ * ux,
+                    y2 = ty - hx * scaleX * rz - hz * scaleZ * uz;
+            final float x3 = tx + hx * scaleX * rx - hz * scaleZ * ux,
+                    y3 = ty + hx * scaleX * rz - hz * scaleZ * uz;
             final android.graphics.Path quad = new android.graphics.Path();
             quad.moveTo(x0, y0);
             quad.lineTo(x1, y1);
@@ -1213,6 +1330,34 @@ public class TerrainViewerActivity extends Activity {
             quad.close();
             canvas.drawPath(quad, viewportFill);
             canvas.drawPath(quad, viewport);
+            if (banding) {
+                final float left = Math.min(bandX0, bandX1);
+                final float top = Math.min(bandY0, bandY1);
+                final float right = Math.max(bandX0, bandX1);
+                final float bottom = Math.max(bandY0, bandY1);
+                canvas.drawRect(left, top, right, bottom, bandFill);
+                canvas.drawRect(left, top, right, bottom, band);
+            }
+        }
+
+        /**
+         * View pixel to scene coordinate (-1..1 on both axes), read through the
+         * rect the terrain was actually painted into. Returns the shared
+         * scratch array, or null when the point is outside the map.
+         */
+        private float[] toWorld(float px, float py) {
+            if (mapRect.width() <= 0f || mapRect.height() <= 0f) return null;
+            final float u = (px - mapRect.left) / mapRect.width();
+            final float v = (py - mapRect.top) / mapRect.height();
+            if (u < -0.04f || u > 1.04f || v < -0.04f || v > 1.04f) return null;
+            world[0] = u * 2f - 1f;
+            world[1] = v * 2f - 1f;
+            return world;
+        }
+
+        /** A pixel tolerance expressed in world units along the map's width. */
+        private float worldTolerance(float px) {
+            return mapRect.width() > 0f ? px / (mapRect.width() * 0.5f) : 0.05f;
         }
     }
 }
