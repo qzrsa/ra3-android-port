@@ -70,6 +70,12 @@ public class BuildBar extends LinearLayout {
     private static Bitmap iconSheet;
     private static final Map<String, int[]> ICON_MAP = new HashMap<>();
 
+    // Retail command-row glyphs (wrench / sell / funds / power), cut from the
+    // same PackedImages atlases - see tools/build_hud_skin.py for the verified
+    // tile coordinates.
+    private static Bitmap hudSheet;
+    private static final Map<String, int[]> HUD_MAP = new HashMap<>();
+
     /** Columns of the build grid - the retail sidebar shows four, which a
      * phone-width column fits only at a tiny tile size; three keeps the
      * grid look while the icons stay recognisable. */
@@ -133,15 +139,15 @@ public class BuildBar extends LinearLayout {
         setPadding(dp(8), dp(6), dp(8), dp(6));
 
         // Command row under the minimap, like the retail sidebar: wrench,
-        // sell, funds, power glyphs (decorative), the settings gear, and the
+        // sell, funds, power glyphs (retail art), the settings gear, and the
         // live balance at the right.
         final LinearLayout funds = new LinearLayout(context);
         funds.setOrientation(HORIZONTAL);
         funds.setGravity(Gravity.CENTER_VERTICAL);
-        funds.addView(glyph("🔧", 0xFFB0B8C4));
-        funds.addView(glyph("✖", 0xFFC43B3B));
-        funds.addView(glyph("$", 0xFFFFD873));
-        funds.addView(glyph("⚡", 0xFF8FB8E8));
+        funds.addView(hudIcon("wrench"));
+        funds.addView(hudIcon("sellX"));
+        funds.addView(hudIcon("funds"));
+        funds.addView(hudIcon("power"));
         creditsText = new TextView(context);
         creditsText.setTextColor(GOLD_TEXT);
         creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -211,6 +217,30 @@ public class BuildBar extends LinearLayout {
         return t;
     }
 
+    /** The retail command-row glyph for a name, or null when the skin is
+     * missing (the caller then falls back to a text glyph). */
+    private View hudIcon(String name) {
+        if (hudSheet != null && HUD_MAP.containsKey(name)) {
+            final int[] r = HUD_MAP.get(name);
+            final ImageView iv = new ImageView(getContext());
+            iv.setImageBitmap(Bitmap.createBitmap(hudSheet,
+                    r[0], r[1], r[2], r[3]));
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    dp(15), dp(15));
+            lp.leftMargin = dp(1);
+            lp.rightMargin = dp(1);
+            iv.setLayoutParams(lp);
+            return iv;
+        }
+        // Text fallbacks keep the row readable without the skin asset.
+        switch (name) {
+            case "wrench": return glyph("🔧", 0xFFB0B8C4);
+            case "sellX": return glyph("✖", 0xFFC43B3B);
+            case "funds": return glyph("$", 0xFFFFD873);
+            default: return glyph("⚡", 0xFF8FB8E8);
+        }
+    }
+
     /** Side id of the active tab as the renderer's team index. */
     private static int teamOf(String id) {
         for (int i = 0; i < SIDES.length; ++i) {
@@ -243,6 +273,21 @@ public class BuildBar extends LinearLayout {
             }
         } catch (Exception e) {
             iconSheet = null;
+        }
+        try (InputStream in = context.getAssets().open("hud_tiles.png")) {
+            hudSheet = BitmapFactory.decodeStream(in);
+            JSONObject j = new JSONObject(
+                    readAll(context.getAssets().open("hud_tiles.json")));
+            Iterator<String> it = j.keys();
+            while (it.hasNext()) {
+                final String k = it.next();
+                HUD_MAP.put(k, new int[]{j.getJSONArray(k).getInt(0),
+                        j.getJSONArray(k).getInt(1),
+                        j.getJSONArray(k).getInt(2),
+                        j.getJSONArray(k).getInt(3)});
+            }
+        } catch (Exception e) {
+            hudSheet = null;
         }
     }
 

@@ -2452,3 +2452,28 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
   选项列表渲染为空（只剩标题和按钮），去掉 message 恢复。
 - 实机验证：近景开局正常；⚙ 弹窗两选项可切换，流畅↔高清各一次 recreate
   无崩溃、场景重建正常（docs/v50_close/settings/smooth/hq_back.png）。
+
+## V51：零售版命令行图标（HUD 皮肤第一包）
+
+- 用户指出侧栏与零售版差距主要在「贴图/边框素材」，问能否逆向出原版
+  HUD 皮肤。全面排查资产链路：
+  - `Apt.big`（748 条）= FEG 菜单 APT 组件；`ig_hud`/`ig_libhud`/`igm_shellroot`
+    均为脚本壳（RefPack 解压后无贴图引用），HUD 视觉数据在哈希命名的
+    流式记录里（`AptAptData:ig_HUD_apt` 等），id_hash 函数未破解（V42 结论）。
+  - `static*.manifest` 三份 + Core12 补丁清单：明文名（PackedTextureImage/
+    Texture）均无 sidebar/hud/frame 类名字。
+  - PackedImages 86 张图集里没有整块侧栏边框贴图。
+  - 结论：侧栏大边框贴图锁在哈希流里，暂不可得；记录在案待破解。
+- 但图集里有**可用的零售命令行真素材**（逐像素验证坐标）：
+  - 图集 001：扳手（修理）(171,167) 83x81、红X（出售）(0,30) 34x37
+    （红像素扫描定位）、飞机/信号/盾/方格/人/船/箭头等其它 topmenu 瓦片；
+  - 图集 002：$(资金) (1,1) 83x81；
+  - 图集 074：闪电（电力）(86,84) 82x82（苏军火力圈样式）。
+- 新工具 `tools/build_hud_skin.py`：按上表裁剪打包 `hud_tiles.png` +
+  `hud_tiles.json`（含 15dp 显示尺寸直接可用），进 assets。
+- BuildBar 命令行：🔧✖$⚡ 文本 glyph → 零售真图标 ImageView（缺失时回退
+  文本）；齿轮保留。实机确认四图标清晰、比例正确（docs/v51_hud_icons.png）。
+- 图集考古副产品（后续可用）：`FactionIcon*`（阵营徽章，图集号待定位）、
+  `VeterancyRank2..4_*`（军衔图标，经验系统直接可用）、`PowerIconAnim/
+  RepairIconAnim`（电力/修理动画帧）、RadarViewBoxEdge（雷达框边）、
+  stance/控制组小图标（图集 076/081/085）。
