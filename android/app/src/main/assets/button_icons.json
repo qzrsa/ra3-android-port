@@ -1,0 +1,446 @@
+{
+ "alliedairfield": [
+  0,
+  0
+ ],
+ "alliedantiairship": [
+  1,
+  0
+ ],
+ "alliedantigroundaircraft": [
+  2,
+  0
+ ],
+ "alliedantiinfantryinfantry": [
+  3,
+  0
+ ],
+ "alliedantiinfantryvehicle": [
+  4,
+  0
+ ],
+ "alliedantiinfantryvehicle_ground": [
+  5,
+  0
+ ],
+ "alliedantinavalscout": [
+  6,
+  0
+ ],
+ "alliedantinavyshiptech1": [
+  7,
+  0
+ ],
+ "alliedantistructureship": [
+  0,
+  1
+ ],
+ "alliedantistructurevehicle": [
+  1,
+  1
+ ],
+ "alliedantivehicleinfantry": [
+  2,
+  1
+ ],
+ "alliedantivehiclevehicletech1": [
+  3,
+  1
+ ],
+ "alliedantivehiclevehicletech3": [
+  4,
+  1
+ ],
+ "alliedbarracks": [
+  5,
+  1
+ ],
+ "alliedbasedefense": [
+  6,
+  1
+ ],
+ "alliedbasedefenseadvanced": [
+  7,
+  1
+ ],
+ "alliedbomberaircraft": [
+  0,
+  2
+ ],
+ "alliedcommandotech1": [
+  1,
+  2
+ ],
+ "alliedengineer": [
+  2,
+  2
+ ],
+ "alliedfighteraircraft": [
+  3,
+  2
+ ],
+ "alliedinfiltrationinfantry": [
+  4,
+  2
+ ],
+ "alliedmcv": [
+  5,
+  2
+ ],
+ "alliedmcv_naval": [
+  6,
+  2
+ ],
+ "alliedminer": [
+  7,
+  2
+ ],
+ "alliedminer_naval": [
+  0,
+  3
+ ],
+ "alliednavalyard": [
+  1,
+  3
+ ],
+ "alliedoutpost": [
+  2,
+  3
+ ],
+ "alliedpowerplant": [
+  3,
+  3
+ ],
+ "alliedrefinery": [
+  4,
+  3
+ ],
+ "alliedscoutinfantry": [
+  5,
+  3
+ ],
+ "alliedsuperweapon": [
+  6,
+  3
+ ],
+ "alliedsuperweaponadvanced": [
+  7,
+  3
+ ],
+ "alliedsupportaircraft": [
+  0,
+  4
+ ],
+ "alliedtechstructure": [
+  1,
+  4
+ ],
+ "alliedwarfactory": [
+  2,
+  4
+ ],
+ "japanantiinfantryinfantry": [
+  3,
+  4
+ ],
+ "japanantistructureship": [
+  4,
+  4
+ ],
+ "japanantistructurevehicle": [
+  5,
+  4
+ ],
+ "japanantivehicleinfantry": [
+  6,
+  4
+ ],
+ "japanantivehicleinfantrytech3": [
+  7,
+  4
+ ],
+ "japanantivehicleship": [
+  0,
+  5
+ ],
+ "japanantivehiclevehicletech1": [
+  1,
+  5
+ ],
+ "japanantivehiclevehicletech1_naval": [
+  2,
+  5
+ ],
+ "japanantivehiclevehicletech3": [
+  3,
+  5
+ ],
+ "japanbarracks": [
+  4,
+  5
+ ],
+ "japanbarracksegg": [
+  5,
+  5
+ ],
+ "japanbasedefense": [
+  6,
+  5
+ ],
+ "japanbasedefenseadvanced": [
+  7,
+  5
+ ],
+ "japanbasedefenseadvancedegg": [
+  0,
+  6
+ ],
+ "japanbasedefenseegg": [
+  1,
+  6
+ ],
+ "japancommandotech1": [
+  2,
+  6
+ ],
+ "japanengineer": [
+  3,
+  6
+ ],
+ "japaninfiltrationinfantry": [
+  4,
+  6
+ ],
+ "japanlighttransportvehicle": [
+  5,
+  6
+ ],
+ "japanmcv": [
+  6,
+  6
+ ],
+ "japanmcv_naval": [
+  7,
+  6
+ ],
+ "japanminer": [
+  0,
+  7
+ ],
+ "japanminer_naval": [
+  1,
+  7
+ ],
+ "japannavalyard": [
+  2,
+  7
+ ],
+ "japannavalyardegg": [
+  3,
+  7
+ ],
+ "japannavyscoutship": [
+  4,
+  7
+ ],
+ "japanpowerplant": [
+  5,
+  7
+ ],
+ "japanpowerplantegg": [
+  6,
+  7
+ ],
+ "japanrefinery": [
+  7,
+  7
+ ],
+ "japanrefineryegg": [
+  0,
+  8
+ ],
+ "japanscoutinfantry": [
+  1,
+  8
+ ],
+ "japansuperweapon": [
+  2,
+  8
+ ],
+ "japansuperweaponadvanced": [
+  3,
+  8
+ ],
+ "japansuperweaponadvancedegg": [
+  4,
+  8
+ ],
+ "japansuperweaponegg": [
+  5,
+  8
+ ],
+ "japantechstructureegg": [
+  6,
+  8
+ ],
+ "japanwarfactory": [
+  7,
+  8
+ ],
+ "japanwarfactoryegg": [
+  0,
+  9
+ ],
+ "sovietairfield": [
+  1,
+  9
+ ],
+ "sovietantiairship": [
+  2,
+  9
+ ],
+ "sovietantiairship_ground": [
+  3,
+  9
+ ],
+ "sovietantigroundaircraft": [
+  4,
+  9
+ ],
+ "sovietantiinfantryinfantry": [
+  5,
+  9
+ ],
+ "sovietantiinfantryvehicle": [
+  6,
+  9
+ ],
+ "sovietantinavyshiptech1": [
+  7,
+  9
+ ],
+ "sovietantinavyshiptech2": [
+  0,
+  10
+ ],
+ "sovietantistructureship": [
+  1,
+  10
+ ],
+ "sovietantistructurevehicle": [
+  2,
+  10
+ ],
+ "sovietantivehicleinfantry": [
+  3,
+  10
+ ],
+ "sovietantivehiclevehicletech1": [
+  4,
+  10
+ ],
+ "sovietantivehiclevehicletech3": [
+  5,
+  10
+ ],
+ "sovietbarracks": [
+  6,
+  10
+ ],
+ "sovietbasedefenseadvanced": [
+  7,
+  10
+ ],
+ "sovietbasedefenseair": [
+  0,
+  11
+ ],
+ "sovietbasedefenseground": [
+  1,
+  11
+ ],
+ "sovietbomberaircraft": [
+  2,
+  11
+ ],
+ "sovietbunker": [
+  3,
+  11
+ ],
+ "sovietcommandotech1": [
+  4,
+  11
+ ],
+ "sovietcrane": [
+  5,
+  11
+ ],
+ "sovietengineer": [
+  6,
+  11
+ ],
+ "sovietfighteraircraft": [
+  7,
+  11
+ ],
+ "sovietheavyantivehicleinfantry": [
+  0,
+  12
+ ],
+ "sovietmcv": [
+  1,
+  12
+ ],
+ "sovietmcv_naval": [
+  2,
+  12
+ ],
+ "sovietminer": [
+  3,
+  12
+ ],
+ "sovietminer_naval": [
+  4,
+  12
+ ],
+ "sovietnavalyard": [
+  5,
+  12
+ ],
+ "sovietpowerplantadvanced": [
+  6,
+  12
+ ],
+ "sovietrefinery": [
+  7,
+  12
+ ],
+ "sovietscoutinfantry": [
+  0,
+  13
+ ],
+ "sovietscoutvehicle": [
+  1,
+  13
+ ],
+ "sovietsuperweapon": [
+  2,
+  13
+ ],
+ "sovietsuperweaponadvanced": [
+  3,
+  13
+ ],
+ "sovietsurveyor": [
+  4,
+  13
+ ],
+ "soviettechstructure": [
+  5,
+  13
+ ],
+ "sovietwarfactory": [
+  6,
+  13
+ ]
+}

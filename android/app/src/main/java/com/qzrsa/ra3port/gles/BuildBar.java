@@ -1,6 +1,8 @@
 package com.qzrsa.ra3port.gles;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -8,14 +10,21 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import com.qzrsa.ra3port.GameData;
 
+import org.json.JSONObject;
+
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * The build sidebar, driven entirely by the decoded object table.
@@ -44,6 +53,13 @@ public class BuildBar extends LinearLayout {
     private static final int GOLD_TEXT = 0xFFFFD873;
     private static final int INK = 0xFF171310;
     private static final int[] SIDE_ACCENT = {0xFF4F88C8, 0xFFC43B3B, 0xFFB0413E};
+
+    // Official RA3 command-bar icons, cut from the retail PackedImages_NNN
+    // atlases (see tools/build_icons.py). The sheet packs one 106x106 RGBA
+    // tile per buildable type; the JSON maps type -> [col, row].
+    private static final int TILE_PX = 106;
+    private static Bitmap iconSheet;
+    private static final Map<String, int[]> ICON_MAP = new HashMap<>();
 
     private final TerrainRenderer renderer;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -85,6 +101,7 @@ public class BuildBar extends LinearLayout {
     public BuildBar(Context context, TerrainRenderer renderer) {
         super(context);
         this.renderer = renderer;
+        loadIcons(context);
         setOrientation(VERTICAL);
         // RA3 sidebar look: dark steel plate, gold hairline rim. The gradient
         // goes in via steelPlate() so the strip reads as one metal piece.
@@ -115,7 +132,7 @@ public class BuildBar extends LinearLayout {
         items.setOrientation(HORIZONTAL);
         scroll.addView(items, new HorizontalScrollView.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, dp(64)));
+        addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, dp(88)));
 
         final LinearLayout foot = new LinearLayout(context);
         foot.setOrientation(HORIZONTAL);
@@ -148,6 +165,46 @@ public class BuildBar extends LinearLayout {
     /** Display name of a type: the game's localised name when we have one. */
     private static String nameOf(String type) {
         return GameData.display(type);
+    }
+
+    /**
+     * Loads the official button icon sheet + tile index from assets. A
+     * failure here is not fatal - the bar falls back to text-only buttons,
+     * exactly as it looked before the icons were recovered.
+     */
+    private static void loadIcons(Context context) {
+        if (iconSheet != null) return;
+        try (InputStream in = context.getAssets().open("button_icons.png")) {
+            iconSheet = BitmapFactory.decodeStream(in);
+            JSONObject j = new JSONObject(
+                    readAll(context.getAssets().open("button_icons.json")));
+            Iterator<String> it = j.keys();
+            while (it.hasNext()) {
+                final String k = it.next();
+                ICON_MAP.put(k, new int[]{j.getJSONArray(k).getInt(0),
+                        j.getJSONArray(k).getInt(1)});
+            }
+        } catch (Exception e) {
+            iconSheet = null;
+        }
+    }
+
+    private static String readAll(InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        in.close();
+        return out.toString("UTF-8");
+    }
+
+    /** The official icon tile for a type, or null when unmapped. */
+    private static Bitmap iconOf(String type) {
+        if (iconSheet == null) return null;
+        final int[] cr = ICON_MAP.get(type);
+        if (cr == null) return null;
+        return Bitmap.createBitmap(iconSheet,
+                cr[0] * TILE_PX, cr[1] * TILE_PX, TILE_PX, TILE_PX);
     }
 
     private int dp(int v) {
@@ -211,17 +268,32 @@ public class BuildBar extends LinearLayout {
     }
 
     private View makeButton(final GameData.Row row) {
-        final TextView b = new TextView(getContext());
-        final String name = nameOf(row.type);
-        b.setText(String.format(Locale.US, "%s\n$%d · %.0fs", name,
-                (int) row.cost, row.time));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        b.setGravity(Gravity.CENTER);
+        // Vertical tile: official 106x106 icon on top, name + price below.
+        final LinearLayout b = new LinearLayout(getContext());
+        b.setOrientation(VERTICAL);
+        b.setGravity(Gravity.CENTER_HORIZONTAL);
+        b.setPadding(dp(3), dp(3), dp(3), dp(2));
+
+        final Bitmap icon = iconOf(row.type);
+        if (icon != null) {
+            final ImageView iv = new ImageView(getContext());
+            iv.setImageBitmap(icon);
+            b.addView(iv, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        }
+
+        final TextView label = new TextView(getContext());
+        label.setText(String.format(Locale.US, "%s\n$%d · %.0fs",
+                nameOf(row.type), (int) row.cost, row.time));
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        label.setGravity(Gravity.CENTER);
         // Three lines: two for a long name such as "Anti Infantry Infantry",
         // one for the price. Two clipped the price off the tall names.
-        b.setLines(3);
-        b.setPadding(dp(6), dp(2), dp(6), dp(2));
+        label.setLines(3);
         final boolean affordable = row.cost <= credits;
+        label.setTextColor(affordable ? 0xffe8e2d0 : 0xff7a8086);
+        b.addView(label, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
         // RA3 command buttons: square steel tiles with a gold rim; the active
         // faction's accent tints the rim, and unaffordable tiles dim out.
         final GradientDrawable tile = new GradientDrawable(
@@ -231,7 +303,6 @@ public class BuildBar extends LinearLayout {
         tile.setCornerRadius(dp(3));
         tile.setStroke(affordable ? 2 : 1,
                 affordable ? GOLD : 0x55C8A55A);
-        b.setTextColor(affordable ? 0xffe8e2d0 : 0xff7a8086);
         b.setBackground(tile);
         b.setOnClickListener(v -> start(row));
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(

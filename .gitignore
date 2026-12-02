@@ -17,3 +17,6 @@ __pycache__/
 static_manifest.raw
 static.bin.raw
 v*_tmp/
+
+# icon extraction scratch (PPM atlases, dumps, contact sheets)
+tools/icons_work/

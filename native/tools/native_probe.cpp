@@ -689,6 +689,119 @@ int main(int argc, char** argv) {
             std::cout << "distinct=" << distinct << "\n";
             return 0;
         }
+        if (cmd == "pairscan") {
+            // pairscan <staticbig> <manifest>
+            //
+            // Dumps the manifest bytes between the end of the named 48-byte
+            // record section and the name table as [u32 type][u32 id] pairs.
+            // Goal: find where the PackedImages atlas ids live, so a
+            // PackedTextureImage record can be tied to the atlas that stores
+            // its pixels.
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            std::vector<uint8_t> data = big.read(*entry);
+            if (is_refpack(data)) data = refpack_decompress(data).data;
+            const auto cat = catalog_manifest(data);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            const size_t gap_start = cat.records_end;
+            const size_t gap_end = cat.name_base;
+            std::cout << "gap " << (gap_end - gap_start) << " bytes at 0x"
+                      << std::hex << gap_start << "..0x" << gap_end << std::dec << "\n";
+            auto u32at = [&data](size_t off) {
+                return static_cast<uint32_t>(data[off]) |
+                       (static_cast<uint32_t>(data[off + 1]) << 8) |
+                       (static_cast<uint32_t>(data[off + 2]) << 16) |
+                       (static_cast<uint32_t>(data[off + 3]) << 24);
+            };
+            std::map<uint32_t, int> atlas_hits;
+            for (const auto& rec : cat.records)
+                if (rec.type_hash == 0x21e727dau &&
+                    rec.name.rfind("Texture:PackedImages_", 0) == 0)
+                    atlas_hits[rec.id_hash] = 0;
+            const size_t npairs = (gap_end - gap_start) / 8;
+            for (size_t i = 0; i < npairs; ++i) {
+                const uint32_t t = u32at(gap_start + i * 8);
+                const uint32_t id = u32at(gap_start + i * 8 + 4);
+                if (atlas_hits.count(id)) atlas_hits[id] = static_cast<int>(i);
+            }
+            int found = 0;
+            for (const auto& kv : atlas_hits)
+                if (kv.second) ++found;
+            std::cout << "atlas ids present in gap: " << found << " of "
+                      << atlas_hits.size() << "\n";
+            // Print a window around the first hit.
+            for (const auto& kv : atlas_hits) {
+                if (!kv.second) continue;
+                const size_t lo = kv.second > 6 ? kv.second - 6 : 0;
+                const size_t hi = kv.second + 7 < npairs ? kv.second + 7 : npairs;
+                for (size_t i = lo; i < hi; ++i) {
+                    const uint32_t t = u32at(gap_start + i * 8);
+                    const uint32_t id = u32at(gap_start + i * 8 + 4);
+                    std::printf("[%zu] %08x %08x%s\n", i, t, id,
+                                i == kv.second ? "  <-- atlas" : "");
+                }
+                break;
+            }
+            // Where do the Button image ids sit inside the gap, and what
+            // surrounds them? If each image id is followed by the atlas that
+            // stores it, this prints the binding directly.
+            std::map<uint32_t, const ManifestRecord*> btn;
+            for (const auto& rec : cat.records)
+                if (rec.type_hash == 0x56626220u &&
+                    rec.name.rfind("PackedTextureImage:Button_", 0) == 0)
+                    btn[rec.id_hash] = &rec;
+            std::vector<uint32_t> types;
+            std::map<uint32_t, int> type_counts;
+            for (size_t i = 0; i < npairs; ++i) {
+                const uint32_t t = u32at(gap_start + i * 8);
+                ++type_counts[t];
+                if (types.size() < 32 && type_counts.size() <= 32) {}
+            }
+            std::cout << "pair type histogram (top):" << "\n";
+            std::vector<std::pair<int, uint32_t>> hist;
+            for (const auto& kv : type_counts) hist.push_back({kv.second, kv.first});
+            std::sort(hist.rbegin(), hist.rend());
+            for (size_t i = 0; i < hist.size() && i < 12; ++i)
+                std::printf("  type %08x x%d\n", hist[i].second, hist[i].first);
+            int btn_found = 0;
+            for (size_t i = 0; i < npairs && btn_found < 5; ++i) {
+                const uint32_t id = u32at(gap_start + i * 8 + 4);
+                if (!btn.count(id)) continue;
+                ++btn_found;
+                std::printf("button %s at pair [%zu]:\n", btn[id]->name.c_str(), i);
+                const size_t lo = i > 4 ? i - 4 : 0;
+                const size_t hi = i + 9 < npairs ? i + 9 : npairs;
+                for (size_t j = lo; j < hi; ++j) {
+                    const uint32_t t = u32at(gap_start + j * 8);
+                    const uint32_t id2 = u32at(gap_start + j * 8 + 4);
+                    std::printf("  [%zu] %08x %08x%s\n", j, t, id2, j == i ? "  <-- this button" : "");
+                }
+            }
+            // Atlas texture id occurrence indices vs Button image id occurrence
+            // indices, so the chunk-order interleaving can be compared.
+            std::vector<size_t> texpos, imgpos;
+            for (size_t i = 0; i < npairs; ++i) {
+                const uint32_t t = u32at(gap_start + i * 8);
+                const uint32_t id = u32at(gap_start + i * 8 + 4);
+                if (t == 0x21e727dau && atlas_hits.count(id)) texpos.push_back(i);
+                if (t == 0x56626220u && btn.count(id)) imgpos.push_back(i);
+            }
+            std::cout << "atlas texture pair count: " << texpos.size()
+                      << " first=" << (texpos.empty() ? SIZE_MAX : texpos.front())
+                      << " last=" << (texpos.empty() ? SIZE_MAX : texpos.back()) << "\n";
+            std::cout << "button image pair count: " << imgpos.size()
+                      << " first=" << (imgpos.empty() ? SIZE_MAX : imgpos.front())
+                      << " last=" << (imgpos.empty() ? SIZE_MAX : imgpos.back()) << "\n";
+            std::cout << "atlas tex positions:";
+            for (size_t i = 0; i < texpos.size() && i < 90; ++i) std::printf(" %zu", texpos[i]);
+            std::cout << "\nbutton img positions:";
+            for (size_t i = 0; i < imgpos.size() && i < 90; ++i) std::printf(" %zu", imgpos[i]);
+            std::cout << "\n";
+            return 0;
+        }
+
         if (cmd == "manifest") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);
@@ -1242,6 +1355,36 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        if (cmd == "byid") {
+            // byid <staticbig> <manifest> <hexhash> - every record whose id_hash
+            // matches (used to resolve PackedTextureImage container refs to the
+            // atlas Texture record).
+            if (argc < 5) return 2;
+            BigArchive sbig(argv[2]);
+            const BigEntry* man_entry = sbig.find(argv[3]);
+            if (!man_entry) throw std::runtime_error("stream entry not found");
+            std::vector<uint8_t> man = sbig.read(*man_entry);
+            if (is_refpack(man)) man = refpack_decompress(man).data;
+            const auto cat = catalog_manifest(man);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            const uint32_t want = static_cast<uint32_t>(std::strtoul(argv[4], nullptr, 16));
+            int hits = 0;
+            for (const auto& rec : cat.records) {
+                if (rec.id_hash != want) continue;
+                ++hits;
+                const char* kind = "?";
+                if (rec.type_hash == 0xc2b1a262u) kind = "mesh";
+                else if (rec.type_hash == 0x21e727dau) kind = "tex";
+                else if (rec.type_hash == 0x61d7ea40u) kind = "hier";
+                else if (rec.type_hash == 0x2448ae30u) kind = "anim";
+                else if (rec.type_hash == 0x56626220u) kind = "img";
+                std::printf("%-4s %9u id=%08x cont=%08x  %s\n", kind, rec.size,
+                            rec.id_hash, rec.container_hash, rec.name.c_str());
+            }
+            std::cout << "hits=" << hits << std::endl;
+            return 0;
+        }
+
         if (cmd == "findrec") {
             // findrec <staticbig> <manifest> <substr> - name + type + size for
             // every record whose name contains the substring. Character art is
@@ -1264,7 +1407,9 @@ int main(int argc, char** argv) {
                 else if (rec.type_hash == 0x21e727dau) kind = "tex";
                 else if (rec.type_hash == 0x61d7ea40u) kind = "hier";
                 else if (rec.type_hash == 0x2448ae30u) kind = "anim";
-                std::printf("%-4s %9u  %s\n", kind, rec.size, rec.name.c_str());
+                else if (rec.type_hash == 0x56626220u) kind = "img";
+                std::printf("%-4s %9u  id=%08x cont=%08x data=%08x  %s\n", kind, rec.size,
+                            rec.id_hash, rec.container_hash, rec.data_hash, rec.name.c_str());
             }
             return 0;
         }
@@ -1316,6 +1461,69 @@ int main(int argc, char** argv) {
                             img.width, img.height, img.format.c_str(), r / n, g / n, b / n);
             }
             std::cout << "hits=" << hits << std::endl;
+            return 0;
+        }
+
+        if (cmd == "icons") {
+            // icons <staticbig> <manifest> <bin> [prefix] [outprefix]
+            //
+            // Dumps every PackedTextureImage record (default prefix
+            // "PackedTextureImage:Button_") as: name + raw 36-byte descriptor
+            // fields + decoded RGBA CRC. When [outprefix] is given, also writes
+            // every 256x256 PackedImages_* atlas as <outprefix>_<NNN>.ppm so the
+            // atlas a descriptor points at can be matched by eye / pixel diff.
+            // The descriptor layout below was verified by comparing crops:
+            //   [0]=0  [1]=1  [2]=w  [3]=h  [4]=x  [5]=y  [6]=atlasW  [7]=atlasH  [8]=0
+            //   but WarFactory and PowerPlant share (x,y), so the atlas id is
+            //   somewhere else — this dump exists to find it.
+            std::string prefix = argc > 5 ? argv[5] : "PackedTextureImage:Button_";
+            const char* outprefix = argc > 6 ? argv[6] : nullptr;
+            BigArchive sbig(argv[2]);
+            const BigEntry* man_entry = sbig.find(argv[3]);
+            const BigEntry* bin_entry = sbig.find(argv[4]);
+            if (!man_entry || !bin_entry) throw std::runtime_error("stream entry not found");
+            std::vector<uint8_t> man = sbig.read(*man_entry);
+            if (is_refpack(man)) man = refpack_decompress(man).data;
+            std::vector<uint8_t> bin = sbig.read(*bin_entry);
+            if (is_refpack(bin)) bin = refpack_decompress(bin).data;
+            const auto cat = catalog_manifest(man);
+            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            uint64_t cur = 4;
+            int imgs = 0, texs = 0;
+            for (const auto& rec : cat.records) {
+                const uint64_t start = cur;
+                cur += rec.size;
+                if (rec.type_hash == 0x21e727dau && outprefix &&
+                    rec.name.rfind("Texture:PackedImages_", 0) == 0) {
+                    std::vector<uint8_t> payload(bin.begin() + start,
+                                                 bin.begin() + start + rec.size);
+                    const auto img = ra3::decode_dds(payload);
+                    if (img.ok) {
+                        char path[512];
+                        std::snprintf(path, sizeof(path), "%s_%s.ppm", outprefix,
+                                      rec.name.c_str() + strlen("Texture:PackedImages_"));
+                        FILE* f = std::fopen(path, "wb");
+                        if (f) {
+                            std::fprintf(f, "P6\n%u %u\n255\n", img.width, img.height);
+                            for (size_t i = 0; i + 3 < img.rgba.size(); i += 4)
+                                std::fwrite(&img.rgba[i], 1, 3, f);
+                            std::fclose(f);
+                            ++texs;
+                        }
+                    }
+                    continue;
+                }
+                if (rec.type_hash != 0x56626220u) continue;
+                if (rec.name.find(prefix) != 0) continue;
+                std::vector<uint8_t> d(bin.begin() + start, bin.begin() + start + rec.size);
+                char buf[256];
+                int n = 0;
+                for (size_t i = 0; i < d.size() && n < 250; ++i)
+                    n += std::snprintf(buf + n, sizeof(buf) - n, "%02x", d[i]);
+                std::printf("%-60s %s\n", rec.name.c_str(), buf);
+                ++imgs;
+            }
+            std::cout << "images=" << imgs << " atlases=" << texs << std::endl;
             return 0;
         }
 

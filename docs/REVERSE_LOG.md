@@ -2177,3 +2177,65 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
 
 实机：横屏下从新侧栏点「新兵训练营」扣 $500、金色计时走完、兵营上屏自动选中
 （截图 `docs/landscape-ra3-ui.png`）。
+
+## V42：官方侧栏图标（PackedImages 图集提取）
+
+**目标**：侧栏按钮从纯文字牌升级为 RA3 官方按钮图标。
+
+**资产链路**
+
+- `StaticStream.big` 的 static.manifest 里有 763 条 `PackedTextureImage`（type
+  0x56626220）36 字节描述符，布局 `[0]=0 [1]=1 [2]=w [3]=h [4]=x [5]=y
+  [6]=256 [7]=256 [8]=0`——只有图内坐标，不含图集号。
+- 图集本体是 `Texture:PackedImages_001..086`，86 张 256×256 RGB32；由
+  `native_probe icons` 解码存 PPM（`tools/icons_work/atl/`）。
+- 106px 按钮按 2×2 装箱（TL(1,1)/TR(109,1)/BL(1,109)/BR(109,109)），82px
+  按 3×3（x,y∈{1,85,169}）。
+
+**装箱模型（实证）**
+
+- 记录按大小写不敏感字母序排列；TL 记录开新图集，同图集内记录按格子序
+  填充；打破循环的杂散记录（stray）不占槽。
+- 锚点 `Button_AlliedAirfield_on` 开图集 006（像素验证）。
+- **V42 修正**：82px 记录里藏了 6 个完整 3×3 玩家技能图集
+  （PlayerPower_*，BalloonAttack/CryoSatellite/DesolatorBomb/Paradrop/
+  FinalSquadron/Telekenetic 等），旧模型把它们全当 stray，图集号漏计 6，
+  导致苏军区锚点前移、图标错位成技能图。`build_icons.py` 加入 GRID_82
+  支持后：日本区编号不变（26-34 像素验证仍成立），苏军区整体 +6，
+  与渲染联络表吻合（atlas 49 TL=PresidentHeli 直升机、53 TL=SovietBarracks
+  红星绿楼）。
+- 哈希未破解：PackedTextureImage 的 id_hash 不匹配任何已知哈希函数
+  （CRC32 变体/FNV/djb2/sdbm/Jenkins/lookup3 全零命中），id↔名字绑定只能
+  走上述实证装箱模型。
+
+**产物**
+
+- `tools/build_icons.py`：dump→分组→按 gamedata.txt 119 个 constructible=1
+  类型映射（ALIAS 表处理缩写/egg/海军变体）→ 裁剪 106px RGBA 打包 8 列
+  瓦片图。111/119 映射成功；8 个缺失（alliedantiairvehicletech1、
+  alliedattackdrone、japanantiairship、japanantiairvehicletech1、
+  japanantiinfantryvehicle、sovietantivehiclevehicletech2、
+  sovietpowerplant、sovietsurveyor_naval）多为无按钮资产的变体。
+- `android/app/src/main/assets/button_icons.png`（1.9MB）+
+  `button_icons.json`（type→[col,row]）。
+
+**应用侧**
+
+- `BuildBar`：静态加载图标 sheet + JSON 索引（失败降级为纯文字按钮），
+  `makeButton` 改垂直布局：40dp 官方图标 + 三行文字，侧栏加高 64→88dp。
+
+**实机（192.168.11.111:5555）**
+
+- 盟军页签：新兵训练营/指挥中心/多功能步兵炮塔/发电厂/空军基地/海港，
+  蓝框官方图标清晰（`docs/v42_sidebar_icons.png`）。
+- 苏联页签：军营/战斗碉堡/高射炮/哨兵枪/机场全部红框苏军图标，无技能图
+  漂移（`docs/v42_sidebar_soviet.png`）；「反应堆」暂无图标（缺失类型）。
+- 旭日页签：旭日道场/道场核心/防卫者VX/帝国码头/码头核心，橙框正确
+  （`docs/v42_sidebar_japan.png`）。
+
+**坑**
+
+- `adb exec-out screencap -p` 输出混入「Multiple displays」警告破坏 PNG；
+  走 `shell screencap /sdcard/x.png` + pull，且 Git Bash 要
+  `MSYS_NO_PATHCONV=1` 防止 /sdcard 被转换成 Windows 路径。
+- `input tap` 用设备物理坐标（1920×1080），别拿截图缩放坐标直接点。
