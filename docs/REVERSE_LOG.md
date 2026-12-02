@@ -2025,3 +2025,69 @@ spawn alliedpowerplant model=28 at -0.066,0.074,0.061 (instances 7)
 
 **下一步**：解 `WeaponTemplate` 的子表边界拿伤害/装填，接上 V36 的护甲倍率就能算
 「一炮打多少血」；或者接 `gamestrings.csf` 把侧栏按钮换成中文名。
+
+## V38：武器伤害、弹头与自动交战
+
+上一轮留下的题目是「解 `WeaponTemplate` 的子表边界拿伤害/装填」。伤害拿到了，
+装填没有。
+
+**三层结构。** 载荷是「105 槽定长根表 → 子对象区 → 标量值堆」。根表容量不是猜
+的：根槽 0 的值偏移恒等于值堆起点（AK47 `1924`、BlankWeapon `1300`、Shotgun
+`2272`），且所有子对象记录的值偏移都 ≥ `12×105`，两个条件互相咬住。子对象之间
+用**全零记录**分隔，最后一个直接停在池前。
+
+早前「`∀i<T: off(i) ≥ 12T` 的最大 T」量出 105/185/189/216/236 五种容量，那是把
+子对象当成根表槽位在数——真正的根表恒 105 槽。
+
+```
+WeaponTemplate Alli...Tech1Cannon  payload 2272+ 字节
+  根表 0x00A8A3BBFE AttackRange = 150
+  子对象 1: 0x1182EA06 Radius=-1  0x46486FF1 DamageType=0x16 …  ← 弹头（无 Damage）
+```
+
+**伤害在弹头里，且可能不在武器本身。** 枪械的弹头就在武器子对象里（inline），
+坦克炮的伤害在独立的 `<武器 stem>Warhead` 资产里；两边 stem 会差一两个词
+（`…MissileGroundLauncher` 对 `…MissileLauncherGroundWarhead`），连接键取**最长
+公共前缀**（≥12 字符且 ≥ 名字 60%），换后缀会漏掉一半。弹头四个字段：
+`Damage 0x7C33E4E9`（float）、`Radius 0x1182EA06`（float，-1 = 无溅射）、
+`DamageType 0x46486FF1`（u32）、`DeathType 0xC608ED36`（u32）。
+
+**伤害类型与护甲表共用一套 id**，所以 V36 的倍率表直接可用，并且能反过来给这批
+id 命名：`0x15` 枪弹（载具 ×0.50）、`0x16` 坦克炮（载具 ×1.00、步兵 ×1.50）、
+`0x1D` 速射炮（载具 ×0.25）——三张护甲表里 `21:0.5 / 22:1 / 29:0.25` 这一组
+数正好对上三种武器的用途。
+
+**闭环。** 守卫者 60 炮 vs 海啸 20 炮，载具护甲 `cannon` 1.00：380 ÷ 60 = 6.33
+炮，装填 1 秒 → 6.3 秒；设备实测 `destroyed JapanAntiVehicleVehicleTech1` 落在
+**6.2 秒**。三条独立解出来的表（GameObject 血量、弹头伤害、护甲倍率）能对上，
+说明三个字段都没认错。
+
+**客户端。** `WeaponData.java` 读 `weapondata.txt` / `armordata.txt`；主武器选择
+按「伤害 → 溅射 → **名字短** → 射程」，名字短优先是必须的，否则守卫者会选到
+共享同一发炮弹的 `…Tech1TargetPainter`（射程 300）。`stepCombat()` 5 Hz 选最近
+敌方、冷却到点开火、按倍率扣血、有 `Radius` 就溅射；血条按比例绿→黄→红，开火画
+0.35 秒曳光带。
+
+修的两个渲染问题：①`glDrawArrays` 按 `tracerCount * 6` 下发，但长度算不出来的
+弹道（两端重合）会被 `continue` 跳过、不写顶点，于是末尾几个顶点是缓冲区残留，
+改成按下发前实际写入的四边形数计；②长距离射击在起伏地形上大半截埋在土里被深度
+测试裁掉，曳光带改成关深度测试绘制（一次性特效，压在最上层才是对的）。
+
+**实机。**
+
+```
+weapondata: 123 armed types from 299 rows      armordata: 87 armour tables
+combat: 5 of 5 instances armed
+shot AlliedAntiVehicleVehicleTech1 -> JapanAntiVehicleVehicleTech1 dmg 60 at 0.0861
+shot JapanAntiVehicleVehicleTech1 -> AlliedAntiVehicleVehicleTech1 dmg 20 at 0.0861
+tracers 12 quads=12 hw=0.00441 life=3.00s
+```
+
+截图 `docs/unit-combat.png`（列宁格勒图，满血绿条 + 残血红条 + 曳光带）。
+
+**还没解**：装填时间（`ClipReloadTime`/`ClipSize`）没有量纲对得上的根字段，
+客户端用 `CADENCE = 1.0f` 占位，所以 DPS 只能比单发伤害；伤害衰减曲线未定位；
+`0x1E` 未命名；对象↔武器/护甲仍是命名连接。
+
+**下一步**：找装填时间让 DPS 成立，或者接 `gamestrings.csf` 把侧栏与单位名换成
+中文。

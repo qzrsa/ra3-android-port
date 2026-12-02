@@ -92,8 +92,9 @@ AlliedAirfield                 2000.0   1000   15.0
   大写/UTF-16LE/BE 编码，对 151 组「类型名 → 类型哈希」（`GameObject`=`0x942FFF2D`、
   `Texture`=`0x21E727DA`…）全部零命中。字段只能按行为命名。
   `stringhashes.xml` 的 60,792 组对照是资源实例 id，与键哈希不是同一空间。
-- **武器与护甲**。`WeaponTemplate` 334 条、`ArmorTemplate` 154 条在同一张清单里，
-  伤害/射程/装填/伤害倍率表都还没解，交战的数值闭环只差这一层。
+- **武器与护甲**：数值链已闭合（`docs/COMBAT.md`），剩下的是装填时间
+  （`ClipReloadTime`）与伤害衰减曲线两个字段，以及对象↔武器/护甲的哈希引用
+  本身——现在靠命名约定连。
 - `0xE2FBAA33` 在全部 505 条里恒为 150，语义未知，不是血量。
 - **苏军建筑的 BuildTime 全是 0**（盟军/日本建筑正常：兵营 10、机场 15、建造场
   25）。43 个苏军可建造对象里，单位都有真实时间（征召兵 4、镰锤 10、天启 20、
@@ -208,17 +209,17 @@ python tools/object_defs.py --armor '*'  # 154 张护甲表全导出
 | 6 `side` | `allied` / `soviet` / `japan` / `neutral` | 名字前缀 |
 | 7 `kind` | `structure` / `infantry` / `vehicle` / `aircraft` / `naval` / `other` | 先看建筑词表，再看 `infantry` 与 `vehicle` **谁在后面**（`AntiInfantryVehicle` 是车，`AntiVehicleInfantry` 是人）；`engineer`/`commando` 归步兵，`mcv`/`miner`/`surveyor`/`drone` 归载具 |
 | 8 `tech` | 0–3 | 名字里的 `Tech1/2/3` |
-| 9 `weapons` | 逗号分隔的 `WeaponTemplate` 名 | 前缀匹配：`SovietAntiInfantryInfantry` → `SovietAntiInfantryInfantryAK47` 等，125 个可建造类型里 59 个有命中（建筑本来就没有武器） |
+| 9 `weapons` | 逗号分隔的 `WeaponTemplate` 名 | 前缀匹配：`SovietAntiInfantryInfantry` → `SovietAntiInfantryInfantryAK47` 等，125 个可建造类型里 60 个有命中（建筑本来就没有武器） |
 | 10 `label` | `Power Plant` | 去阵营前缀 + 拆驼峰，**保留原始大小写**（第 1 列必须小写，侧栏要能看） |
 
 武器这一列是「名义连接」：对象→武器的引用是 32 位哈希，载荷里既没有武器名，按
 清单哈希回搜也零命中（见 §5 末尾），但仓库里每条武器都按 `<单位名><用途>` 命名，
-所以前缀就是可靠的连接键。它让选中单位时能显示主武器名，也给下一步解
-`WeaponTemplate` 的伤害/射程留好了入口。
+所以前缀就是可靠的连接键。下划线的变体（`SovietAntiInfantryInfantry_Upgrade`）
+按第一段再匹配一次。
 
-`WeaponTemplate` 的载荷是同一套 12 字节记录表，但**每条载荷的槽数不一样**
-（105 / 189 / 216 …），判据是「表里的值偏移必须都在表尾之后」：取满足
-`∀i<T: off(i) ≥ 12T` 的最大 T。按这个规则量到的根字段里，`0xA8A3BBFE` 与
-`0xE16286CB` 分别落在「射程」和「弹速」的量纲上（AK47 150 / 1e6、燃烧瓶
-200 / 150），伤害还没定位到根表——它在嵌套子表里，暂不外推。
+`WeaponTemplate` 的载荷结构与伤害字段见 **`docs/COMBAT.md`**：根表恒 105 槽、
+其后是以「全零记录」分隔的子对象区，伤害在弹头子对象的 `0x7C33E4E9` 上，溅射
+半径 `0x1182EA06`、伤害类型 `0x46486FF1`；护甲表与弹头共用同一套伤害类型 id，
+于是「一炮打多少血」= 弹头伤害 × `ArmorTemplate[目标][伤害类型]`，已用两辆坦克
+对射实测验证。
 

@@ -27,7 +27,7 @@ import java.util.Locale;
  * {@code docs/OBJECT_DEFS.md}; side and kind come from the type name.
  *
  * <p>Production runs one item at a time. When the timer expires the type is
- * handed to {@link TerrainRenderer#requestSpawn(String)}, which stands a real
+ * handed to {@link TerrainRenderer#requestSpawn(String, int)}, which stands a real
  * mesh on the map next to the camera target. There is no ore economy yet, so
  * credits start at a fixed balance and are only ever spent.
  */
@@ -61,7 +61,9 @@ public class BuildBar extends LinearLayout {
                 producing = null;
                 produceLeft = 0f;
                 progress.setProgress(0);
-                renderer.requestSpawn(done);
+                // The delivery belongs to the tab it was ordered from, so a
+                // Soviet unit built from the Soviet tab fights Allied ones.
+                renderer.requestSpawn(done, teamOf(side));
                 status.setText("已交付 " + nameOf(done) + "，右键拖动框选后点地面即可下令");
             } else {
                 progress.setProgress((int) (100f * (1f - produceLeft / produceTotal)));
@@ -116,6 +118,14 @@ public class BuildBar extends LinearLayout {
 
         buildTabs();
         rebuild();
+    }
+
+    /** Side id of the active tab as the renderer's team index. */
+    private static int teamOf(String id) {
+        for (int i = 0; i < SIDES.length; ++i) {
+            if (SIDES[i].equals(id)) return i;
+        }
+        return -1;
     }
 
     /** Display name of a type, from the table's label column. */

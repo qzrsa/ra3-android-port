@@ -145,23 +145,28 @@ def stats(payload: bytes):
     return tuple(out)
 
 
-# Damage-type ids as they appear in an ArmorTemplate's multiplier table. Every
-# entry is 8 bytes: u32 damage type id, float multiplier. The names come from
-# cross-checking the published armour tables for the Peacekeeper (100/150/100/
-# 100/20/10/20/100/1000/100 %) and its riot shield (20/20/5/0/5/5/5/5/20/5000 %)
-# against the two decoded tables - see docs/OBJECT_DEFS.md. 0x22 and 0x20 are
-# still unnamed: nothing in the two reference tables pins them down.
+# Damage-type ids. The same id space is used by a warhead's `DamageType` and by
+# an ArmorTemplate's multiplier rows, so one table serves both. The names are
+# read off the weapons that carry each id (V38), which is stronger evidence than
+# the armour percentages V36 used - see docs/OBJECT_DEFS.md.
 DAMAGE_TYPES = {
-    0x0D: "torpedo",
-    0x14: "ap",
+    0x01: "crush",
+    0x05: "repair",
+    0x06: "suicide",
+    0x0D: "sonic",
+    0x0E: "none",
+    0x14: "rocket",
     0x15: "small_arms",
-    0x16: "rocket",
+    0x16: "cannon",
+    0x17: "detonate",
     0x18: "sniper",
     0x1C: "melee",
-    0x1D: "cannon",
-    0x1E: "spectrum",
+    0x1D: "gun",
+    0x1E: "0x1e",
     0x1F: "high_explosive",
+    0x20: "torpedo",
     0x21: "fragment",
+    0x22: "spectrum",
     0x23: "electric",
     0x25: "toxin",
 }
@@ -283,7 +288,181 @@ def weapons_for(name: str, weapons) -> list:
     `SovietAntiInfantryInfantryAK47`, so the prefix is a reliable join for
     combat units. Buildings have no weapon of their own and come back empty.
     """
-    return sorted(w for w in weapons if w.startswith(name))
+    return sorted(w for w in weapons if w.startswith(name)
+                  or ("_" in name and w.startswith(name.split("_")[0])))
+
+
+# --- WeaponTemplate ---------------------------------------------------------
+# A weapon payload has the same three-part shape as a GameObject's, only the
+# root table is 105 slots instead of 127:
+#
+#   0x000 .. 0x4EC  root table, 105 x (key, type, value offset)
+#   0x4EC .. pool-4  sub-objects: runs of 12-byte records, each run closed by an
+#                    all-zero record, the last one just stops at the pool
+#   pool            scalar values, dense, in root order
+#
+# The pool start is not a header field: root slot 0 always points at it, and
+# every sub-object's own records have to land below it, which is what makes the
+# split self-consistent on all 334 records.
+WEAPON_SLOTS = 105
+W_ATTACK_RANGE = 0xA8A3BBFE
+W_MIN_RANGE = 0x9797D067
+W_SPEED = 0xE16286CB
+
+# The warhead lives in its own sub-object ("nugget" in the SDK docs) - a weapon
+# can carry several, e.g. a direct hit plus a splash. `Damage` and `Radius` are
+# floats, `Radius` -1 meaning "no splash"; `DamageType` shares the id space of
+# the ArmorTemplate multiplier tables, which is how these ids are named below.
+NUG_DAMAGE = 0x7C33E4E9
+NUG_RADIUS = 0x1182EA06
+NUG_DAMAGE_TYPE = 0x46486FF1
+NUG_DEATH_TYPE = 0xC608ED36
+
+
+def load_weapons(manifest: str, binpath: str):
+    """{instance name: payload} for every `WeaponTemplate` record."""
+    data = open(binpath, "rb").read()
+    out = {}
+    for _type_hash, name, off, size in read_records(manifest):
+        if name.startswith("WeaponTemplate:"):
+            out[name[15:]] = data[off:off + size]
+    return out
+
+
+def pool_start(payload: bytes) -> int:
+    """Offset where the scalar value heap begins (root slot 0's value)."""
+    _k, _t, off = struct.unpack_from("<III", payload, 0)
+    if 12 * WEAPON_SLOTS <= off < len(payload):
+        return off
+    # Fall back to the lowest value offset in the root table.
+    offs = [struct.unpack_from("<III", payload, i * 12)[2]
+            for i in range(WEAPON_SLOTS)]
+    offs = [o for o in offs if o >= 12 * WEAPON_SLOTS]
+    return min(offs) if offs else len(payload)
+
+
+def sub_objects(payload: bytes):
+    """Yield each sub-object as a list of (key, type, offset) records."""
+    stop = pool_start(payload) - 4
+    off = 12 * WEAPON_SLOTS
+    while off < stop:
+        recs = []
+        while off < stop:
+            key, typ, val = struct.unpack_from("<III", payload, off)
+            if key == 0 and typ == 0 and val == 0:
+                off += 12
+                break
+            recs.append((key, typ, val))
+            off += 12
+        if recs:
+            yield recs
+
+
+def _as_float(payload: bytes, off: int):
+    if off <= 0 or off + 4 > len(payload):
+        return None
+    return round(struct.unpack_from("<f", payload, off)[0], 4)
+
+
+def _as_uint(payload: bytes, off: int):
+    if off <= 0 or off + 4 > len(payload):
+        return None
+    return struct.unpack_from("<I", payload, off)[0]
+
+
+def weapon_nuggets(payload: bytes):
+    """[(damage, radius, damage_type, death_type)] in payload order."""
+    out = []
+    for recs in sub_objects(payload):
+        fields = {k: (t, o) for k, t, o in recs}
+        if NUG_DAMAGE not in fields:
+            continue
+        dmg = _as_float(payload, fields[NUG_DAMAGE][1])
+        rad = _as_float(payload, fields[NUG_RADIUS][1]) if NUG_RADIUS in fields else None
+        dtype = _as_uint(payload, fields[NUG_DAMAGE_TYPE][1]) if NUG_DAMAGE_TYPE in fields else None
+        death = _as_uint(payload, fields[NUG_DEATH_TYPE][1]) if NUG_DEATH_TYPE in fields else None
+        out.append((dmg, rad, dtype, death))
+    return out
+
+
+def weapon_header(payload: bytes):
+    """(attack range, minimum range, projectile speed) from the root table."""
+    vals = {}
+    for i in range(WEAPON_SLOTS):
+        key, _typ, off = struct.unpack_from("<III", payload, i * 12)
+        if key in (W_ATTACK_RANGE, W_MIN_RANGE, W_SPEED):
+            vals[key] = _as_float(payload, off)
+    return (vals.get(W_ATTACK_RANGE), vals.get(W_MIN_RANGE), vals.get(W_SPEED))
+
+
+# Warheads are separate assets named `<weapon stem>Warhead`; a weapon that fires
+# a projectile keeps its damage there instead of inline. The stems differ by a
+# word or two (`...MissileGroundLauncher` -> `...MissileLauncherGroundWarhead`),
+# so the join takes the longest shared prefix rather than an exact suffix swap.
+def warhead_for(name: str, warheads):
+    best, best_len = None, 0
+    for wh in warheads:
+        stem = wh[:-len("Warhead")]
+        n = 0
+        while n < len(stem) and n < len(name) and stem[n] == name[n]:
+            n += 1
+        if n > best_len and n >= 12 and n >= len(name) * 3 // 5:
+            best, best_len = wh, n
+    return best
+
+
+def weapon_rows(manifest: str, binpath: str):
+    """One row per (object type, weapon) with its decoded damage numbers.
+
+    Columns: type, weapon, range, damage, radius, damage type, death type,
+    source ("inline" when the warhead sits in the weapon's own payload,
+    "warhead" when it is a separate asset, empty when neither exists).
+    """
+    objects = load(manifest, binpath)
+    weapons = load_weapons(manifest, binpath)
+    warheads = sorted(n for n in weapons if n.endswith("Warhead"))
+    names = sorted(weapons)
+    rows = []
+    for type_name in objects:
+        for wname in weapons_for(type_name, names):
+            if wname.endswith("Warhead"):
+                continue        # a warhead asset, not something a unit fires
+            payload = weapons[wname]
+            rng, _min_rng, _speed = weapon_header(payload)
+            nuggets = weapon_nuggets(payload)
+            source = "inline"
+            if not nuggets:
+                wh = warhead_for(wname, warheads)
+                if wh is None:
+                    continue
+                nuggets = weapon_nuggets(weapons[wh])
+                source = "warhead"
+            if not nuggets:
+                continue
+            # A warhead can list several nuggets (direct hit plus splash); the
+            # biggest one is the weapon's headline damage.
+            dmg, rad, dtype, death = max(nuggets, key=lambda n: n[0] or 0)
+            rows.append((type_name, wname, rng or 0, dmg or 0, rad if rad is not None else -1,
+                         dtype or 0, death or 0, source))
+    return rows
+
+
+def armor_by_type(manifest: str, binpath: str):
+    """{object type: [(damage type id, multiplier)]} via the `<type>Armor` asset.
+
+    Units do not name their armour anywhere readable - the link is a hash - but
+    every armoured object ships an ArmorTemplate called `<type>Armor`, and that
+    name is the join. 452 of the 505 objects match.
+    """
+    armors = armor_templates(manifest, binpath)
+    objects = load(manifest, binpath)
+    out = {}
+    for type_name in objects:
+        table = armors.get(type_name + "Armor")
+        if table is None:
+            continue
+        out[type_name] = armor_table(table)
+    return out
 
 
 def dump(name: str, payload: bytes):
@@ -330,10 +509,39 @@ def main():
                     help="dump ArmorTemplate damage multipliers ('*' for all)")
     ap.add_argument("--builds", action="store_true",
                     help="list every object a Command_Construct can produce")
+    ap.add_argument("--weapondata", metavar="PATH",
+                    help="write type weapon range damage radius dtype death source")
+    ap.add_argument("--armordata", metavar="PATH",
+                    help="write per-type damage multipliers the app applies")
     args = ap.parse_args()
 
     objs = load(args.manifest, args.bin)
     print("loaded %d GameObject definitions" % len(objs), file=sys.stderr)
+
+    if args.weapondata:
+        rows = weapon_rows(args.manifest, args.bin)
+        with open(args.weapondata, "w", encoding="utf-8") as fh:
+            fh.write("# type\tweapon\trange\tdamage\tradius\tdtype\tdeath\tsource\n")
+            for r in rows:
+                fh.write("%s\t%s\t%g\t%g\t%g\t%d\t%d\t%s\n"
+                         % (r[0].lower(), r[1], r[2], r[3], r[4], r[5], r[6], r[7]))
+        sources = {}
+        for r in rows:
+            sources[r[7]] = sources.get(r[7], 0) + 1
+        print("wrote %s (%d rows, %s)" % (args.weapondata, len(rows), sources),
+              file=sys.stderr)
+
+    if args.armordata:
+        tables = armor_by_type(args.manifest, args.bin)
+        with open(args.armordata, "w", encoding="utf-8") as fh:
+            fh.write("# type\tdtype:mult,...\n")
+            for name in sorted(tables):
+                cells = ",".join("%d:%g" % (tid, mul) for tid, mul in tables[name])
+                fh.write("%s\t%s\n" % (name.lower(), cells))
+        print("wrote %s (%d types)" % (args.armordata, len(tables)), file=sys.stderr)
+
+    if (args.weapondata or args.armordata) and not (args.csv or args.stats):
+        return
 
     if args.dump:
         payload = objs.get(args.dump)

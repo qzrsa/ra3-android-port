@@ -30,6 +30,10 @@ public class TerrainViewerActivity extends Activity {
     public static final String EXTRA_MODELPACK = "modelpack";
     /** Object stats table written by tools/object_defs.py --stats. */
     public static final String EXTRA_GAMEDATA = "gamedata";
+    /** Weapon damage table written by tools/object_defs.py --weapondata. */
+    public static final String EXTRA_WEAPONDATA = "weapondata";
+    /** Armour multiplier table written by tools/object_defs.py --armordata. */
+    public static final String EXTRA_ARMORDATA = "armordata";
     /** Optional object type name; the camera drops onto the first placement of it. */
     public static final String EXTRA_FOCUS = "focus";
     /**
@@ -90,6 +94,16 @@ public class TerrainViewerActivity extends Activity {
         }
         final int statCount = com.qzrsa.ra3port.GameData.load(gameData);
         Log.i(TAG, "gamedata rows: " + statCount + " (" + gameData + ")");
+        // Firepower and armour, decoded from the warhead nuggets and the
+        // `<type>Armor` tables (tools/object_defs.py --weapondata/--armordata).
+        final String weaponData = getIntent().getStringExtra(EXTRA_WEAPONDATA) != null
+                ? getIntent().getStringExtra(EXTRA_WEAPONDATA)
+                : getExternalFilesDir(null) + "/weapondata.txt";
+        final String armorData = getIntent().getStringExtra(EXTRA_ARMORDATA) != null
+                ? getIntent().getStringExtra(EXTRA_ARMORDATA)
+                : getExternalFilesDir(null) + "/armordata.txt";
+        com.qzrsa.ra3port.WeaponData.loadWeapons(weaponData);
+        com.qzrsa.ra3port.WeaponData.loadArmor(armorData);
         final String focusType = getIntent().getStringExtra(EXTRA_FOCUS);
         final float focusDistance = getIntent().getFloatExtra("dist", 0f);
         final float focusPitch = getIntent().getFloatExtra("pitch", -1f);
@@ -119,6 +133,23 @@ public class TerrainViewerActivity extends Activity {
         // each unit of the same type samples its clip at its own phase.
         renderer.setStaggerAnimation(getIntent().getBooleanExtra("stagger", true));
         renderer.setStaggerLog(getIntent().getBooleanExtra("staggerlog", false));
+        // --ez combat false holds fire. On by default: armed units of different
+        // sides engage each other inside their own AttackRange, which is the
+        // only way to see the decoded damage numbers work.
+        renderer.setCombat(getIntent().getBooleanExtra("combat", true));
+        // Debug: `--ei tracerms 2500` stretches the shot flash so a screenshot
+        // taken over adb can catch it.
+        if (getIntent().getIntExtra("tracerms", 0) > 0) {
+            renderer.setTracerLife(getIntent().getIntExtra("tracerms", 0) / 1000f);
+        }
+        // Debug: `--es fight a,b` drops two units of opposite sides next to the
+        // camera so a fight can be watched without clicking through the sidebar.
+        final String fight = getIntent().getStringExtra("fight");
+        if (fight != null && !fight.isEmpty()) {
+            for (String t : fight.split(",")) {
+                if (!t.trim().isEmpty()) renderer.requestSpawnAuto(t.trim());
+            }
+        }
         // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.
         // Infantry meshes are double walled and the inner wall's UVs land on the
         // empty half of the sheet, which is what turns a soldier into a striped

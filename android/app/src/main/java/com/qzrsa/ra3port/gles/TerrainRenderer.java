@@ -1,11 +1,13 @@
 package com.qzrsa.ra3port.gles;
 
+import android.os.SystemClock;
 import android.opengl.GLES20;
 import android.opengl.Matrix;
 import android.util.Log;
 import android.opengl.GLSurfaceView;
 
 import com.qzrsa.ra3port.GameData;
+import com.qzrsa.ra3port.WeaponData;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -1213,9 +1215,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * once per selection. The horizontal axis is the camera's right vector.
      */
     private void drawHpBars() {
-        if (selectedCount == 0 || unitMove == null || modelScale <= 0f) return;
-        final int count = Math.min(selectedCount, MAX_HP_BARS);
-        final int maxVerts = count * 12;
+        if (unitHp == null || unitMove == null || modelScale <= 0f) return;
+        final int n = Math.min(instanceCount, unitHp.length);
+        final int maxVerts = Math.min(n, MAX_HP_BARS) * 12;
+        if (maxVerts == 0) return;
         if (hpBars == null || hpBars.capacity() < maxVerts * FLOATS_PER_VERTEX) {
             hpBars = ByteBuffer.allocateDirect(maxVerts * FLOATS_PER_VERTEX * 4)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
@@ -1224,11 +1227,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float rx = -(float) Math.cos(yaw);
         final float rz = (float) Math.sin(yaw);
         int written = 0;
-        for (int j = 0; j < count; ++j) {
-            final int i = selectedList[j];
+        for (int i = 0; i < n && written / 12 < MAX_HP_BARS; ++i) {
+            if (unitDead[i] || unitHpMax[i] <= 0f || unitHp[i] <= 0f) continue;
+            // Selected units always show a bar; anything that has taken a hit
+            // shows one too, which is the only feedback a fight has without a
+            // projectile model.
+            if (!unitSelected[i] && unitHp[i] >= unitHpMax[i]) continue;
             final int o = i * 5;
-            final String name = unitTypeName(i);
-            if (GameData.hp(name) <= 0f) continue;
             final float cx = instanceData[o + 1];
             final float cz = instanceData[o + 3];
             final float half = modelPass.radiusOf((int) instanceData[o]) * modelScale;
@@ -1239,10 +1244,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // used to span a quarter of the screen.
             final float hw = Math.min(Math.max(half * 1.15f, 8f * modelScale), 0.022f);
             final float hh = Math.min(Math.max(half * 0.22f, 2.4f * modelScale), 0.009f);
+            final float frac = Math.max(0f, Math.min(1f, unitHp[i] / unitHpMax[i]));
             // The trough is larger than the fill so the bar keeps a visible
             // frame even at full health, where the fill covers it.
             putBarQuad(cx, cy, cz, rx, rz, hw * 1.08f, hh * 1.7f, 0f, 0f, 0f, 0.6f);
-            putBarQuad(cx, cy, cz, rx, rz, hw, hh, 0.30f, 0.90f, 0.35f, 1f);
+            final float fill = hw * frac;
+            final float shift = fill - hw;
+            final float cr = frac > 0.6f ? 0.30f : frac > 0.3f ? 0.85f : 0.85f;
+            final float cg = frac > 0.6f ? 0.90f : frac > 0.3f ? 0.70f : 0.22f;
+            final float cb = frac > 0.6f ? 0.35f : 0.15f;
+            putBarQuad(cx + rx * shift, cy, cz + rz * shift, rx, rz,
+                    fill, hh, cr, cg, cb, 1f);
             written += 12;
         }
         if (written == 0) return;
@@ -1402,6 +1414,33 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int modelPackCull = 0;
     private boolean modelPackAlphaTest = false;
 
+    // --- combat ---------------------------------------------------------------
+    // Per-instance state, grown alongside `instanceData`. A unit that dies is
+    // dropped below the terrain instead of being spliced out of the instance
+    // array: the arrays are indexed by instance everywhere (selection list,
+    // patrol homes, paths) and compacting them mid-frame would invalidate all
+    // of those indices.
+    private float[] unitHp;
+    private float[] unitHpMax;
+    private byte[] unitTeam;           // 0 Allied, 1 Soviet, 2 Japan, -1 neutral
+    private float[] unitCool;          // seconds until the next shot
+    private boolean[] unitDead;
+    private float combatClock;
+    private boolean combatOn = true;
+    private int kills;
+    private int shotsLogged;
+    /** Active tracers: x0,y0,z0,x1,y1,z1,secondsLeft per shot. */
+    private float[] tracers = new float[0];
+    private int tracerCount;
+    private FloatBuffer tracerBuf;
+    private static final int MAX_TRACERS = 64;
+    /** How often target acquisition runs; 5 Hz is plenty for a viewer. */
+    private static final float COMBAT_STEP = 0.2f;
+    /** How long a shot stays on screen; `--ei tracerms` overrides it. */
+    private float tracerLife = 0.35f;
+    /** Throttles the tracer diagnostic line to one per second. */
+    private long tracerLogAt;
+
     /** Diagnostic switch: draw the pack's own vertices and stop the unit demo. */
     public void setAnimationEnabled(boolean on) {
         modelPass.setAnimationEnabled(on);
@@ -1476,14 +1515,287 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             ++units;
         }
         Log.i("ra3port", "unit pass: " + units + " of " + n + " instances can travel");
+        initCombat(n);
+    }
+
+    // --- combat ---------------------------------------------------------------
+
+    /** Side of a type from its name; RA3 names every object after its owner. */
+    private static int teamOf(String type) {
+        if (type == null) return -1;
+        if (type.startsWith("Allied") || type.startsWith("allied")) return 0;
+        if (type.startsWith("Soviet") || type.startsWith("soviet")) return 1;
+        if (type.startsWith("Japan") || type.startsWith("japan")) return 2;
+        return -1;
+    }
+
+    /** Allocates hp/team/cooldown for {@code n} instances and fills them. */
+    private void initCombat(int n) {
+        unitHp = new float[n];
+        unitHpMax = new float[n];
+        unitTeam = new byte[n];
+        unitCool = new float[n];
+        unitDead = new boolean[n];
+        kills = 0;
+        tracerCount = 0;
+        for (int i = 0; i < n; ++i) {
+            resetCombatSlot(i);
+        }
+        int armed = 0;
+        for (int i = 0; i < n; ++i) {
+            if (WeaponData.weapon(unitTypeName(i)) != null) ++armed;
+        }
+        Log.i("ra3port", "combat: " + armed + " of " + n + " instances armed");
+    }
+
+    private void resetCombatSlot(int i) {
+        final String name = unitTypeName(i);
+        final float hp = GameData.hp(name);
+        unitHpMax[i] = hp;
+        unitHp[i] = hp;
+        unitTeam[i] = (byte) teamOf(name);
+        unitCool[i] = (float) (Math.random() * WeaponData.CADENCE);
+    }
+
+    /** Debug: stretches the shot flash so it survives a screenshot. */
+    public void setTracerLife(float seconds) {
+        if (seconds > 0.02f) tracerLife = seconds;
+    }
+
+    /** Turns automatic engagement on or off ({@code --ez combat false}). */
+    public void setCombat(boolean on) {
+        combatOn = on;
+    }
+
+    /** One line for the status bar: who is fighting and how many died. */
+    public String combatStats() {
+        if (unitHp == null) return "";
+        int alive = 0, hurt = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHpMax[i] <= 0f || unitTeam[i] < 0) continue;
+            ++alive;
+            if (unitHp[i] < unitHpMax[i]) ++hurt;
+        }
+        return String.format(Locale.US, "交战中 %d · 带伤 %d · 击毁 %d", alive, hurt, kills);
+    }
+
+    /** Current/max HP of one instance, for the info panel. */
+    private String hpText(int i) {
+        if (unitHp == null || i < 0 || i >= unitHp.length || unitHpMax[i] <= 0f) return "";
+        return String.format(Locale.US, "%.0f/%.0f", unitHp[i], unitHpMax[i]);
+    }
+
+    /**
+     * Runs one combat tick: every armed unit picks the nearest hostile inside
+     * its own AttackRange and fires when its cooldown is up.
+     *
+     * <p>Damage is {@code weapon damage x the target's armour multiplier}, both
+     * decoded from the payloads (see {@link WeaponData}). A weapon with a
+     * splash radius also hurts every other hostile inside that radius for full
+     * damage - RA3 falls the damage off with distance, which needs the curve
+     * from the warhead and is not decoded yet.
+     */
+    private void stepCombat(float dt) {
+        if (!combatOn || unitHp == null || modelScale <= 0f) return;
+        combatClock += dt;
+        if (combatClock < COMBAT_STEP) return;
+        final float step = combatClock;
+        combatClock = 0f;
+
+        final int n = instanceCount;
+        for (int i = 0; i < n; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitCool[i] > 0f) unitCool[i] -= step;
+            final String atkType = unitTypeName(i);
+            final WeaponData.Weapon w = WeaponData.weapon(atkType);
+            if (w == null || w.damage <= 0f || w.range <= 0f) continue;
+            if (unitCool[i] > 0f) continue;
+
+            final float range = w.range * modelScale;
+            final float ax = instanceData[i * 5 + 1];
+            final float ay = instanceData[i * 5 + 2];
+            final float az = instanceData[i * 5 + 3];
+            int best = -1;
+            float bestD2 = range * range;
+            for (int j = 0; j < n; ++j) {
+                if (j == i || unitDead[j] || unitHp[j] <= 0f) continue;
+                if (unitTeam[j] < 0 || unitTeam[j] == unitTeam[i]) continue;
+                final float dx = instanceData[j * 5 + 1] - ax;
+                final float dz = instanceData[j * 5 + 3] - az;
+                final float d2 = dx * dx + dz * dz;
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    best = j;
+                }
+            }
+            if (best < 0) continue;
+
+            unitCool[i] = WeaponData.CADENCE;
+            final String tgtType = unitTypeName(best);
+            if (kills == 0 && shotsLogged < 12) {
+                ++shotsLogged;
+                Log.i("ra3port", String.format(Locale.US,
+                        "shot %s -> %s dmg %.0f at %.4f", atkType, tgtType,
+                        w.damage * WeaponData.multiplier(tgtType, w.damageType),
+                        Math.sqrt(bestD2)));
+            }
+            final float dmg = w.damage * WeaponData.multiplier(tgtType, w.damageType);
+            // Fired from turret height, not from the ground plane: a flat line
+            // under the hull gets eaten by the terrain's depth test.
+            addTracer(ax, ay + 0.030f, az,
+                    instanceData[best * 5 + 1], instanceData[best * 5 + 2] + 0.030f,
+                    instanceData[best * 5 + 3]);
+            applyDamage(best, dmg);
+            if (w.radius > 0f) {
+                final float r2 = (w.radius * modelScale) * (w.radius * modelScale);
+                for (int j = 0; j < n; ++j) {
+                    if (j == best || unitDead[j] || unitHp[j] <= 0f) continue;
+                    if (unitTeam[j] < 0 || unitTeam[j] == unitTeam[i]) continue;
+                    final float dx = instanceData[j * 5 + 1] - instanceData[best * 5 + 1];
+                    final float dz = instanceData[j * 5 + 3] - instanceData[best * 5 + 3];
+                    if (dx * dx + dz * dz <= r2) {
+                        applyDamage(j, w.damage * WeaponData.multiplier(unitTypeName(j), w.damageType));
+                    }
+                }
+            }
+        }
+    }
+
+    private void applyDamage(int idx, float dmg) {
+        if (unitHp == null || idx < 0 || idx >= unitHp.length || dmg <= 0f) return;
+        if (unitDead[idx] || unitHp[idx] <= 0f) return;
+        unitHp[idx] -= dmg;
+        if (unitHp[idx] > 0f) return;
+        unitHp[idx] = 0f;
+        unitDead[idx] = true;
+        ++kills;
+        // Drop it below the map: cheaper than splicing the instance array and
+        // it stays culled by the terrain.
+        instanceData[idx * 5 + 2] = -50f;
+        unitSelected[idx] = false;
+        Log.i("ra3port", "destroyed " + unitTypeName(idx));
+    }
+
+    private void addTracer(float x0, float y0, float z0, float x1, float y1, float z1) {
+        if (tracers.length < MAX_TRACERS * 7) {
+            tracers = java.util.Arrays.copyOf(tracers, MAX_TRACERS * 7);
+        }
+        if (tracerCount >= MAX_TRACERS) {
+            System.arraycopy(tracers, 7, tracers, 0, (MAX_TRACERS - 1) * 7);
+            tracerCount = MAX_TRACERS - 1;
+        }
+        final int o = tracerCount * 7;
+        tracers[o] = x0;
+        tracers[o + 1] = y0;
+        tracers[o + 2] = z0;
+        tracers[o + 3] = x1;
+        tracers[o + 4] = y1;
+        tracers[o + 5] = z1;
+        tracers[o + 6] = tracerLife;
+        ++tracerCount;
+    }
+
+    private void ageTracers(float dt) {
+        int w = 0;
+        for (int i = 0; i < tracerCount; ++i) {
+            final int o = i * 7;
+            final float left = tracers[o + 6] - dt;
+            if (left <= 0f) continue;
+            if (w != i) System.arraycopy(tracers, o, tracers, w * 7, 7);
+            tracers[w * 7 + 6] = left;
+            ++w;
+        }
+        tracerCount = w;
+    }
+
+    /**
+     * Draws each live tracer as a thin ribbon between the two units.
+     *
+     * <p>Same vertex layout and program as the health bars, so it costs nothing
+     * to slot in next to them: a quad whose side vector is the horizontal
+     * perpendicular of the shot direction. Every vertex must carry exactly
+     * {@link #FLOATS_PER_VERTEX} floats (pos3 + colour4 + uv2 + normal3) or the
+     * stride desynchronises and the ribbon collapses into garbage triangles.
+     */
+    private void drawTracers() {
+        if (tracerCount == 0) return;
+        final int maxVerts = tracerCount * 6;
+        if (tracerBuf == null || tracerBuf.capacity() < maxVerts * FLOATS_PER_VERTEX) {
+            tracerBuf = ByteBuffer.allocateDirect(maxVerts * FLOATS_PER_VERTEX * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+        tracerBuf.clear();
+        // Thicker than a real bullet: at this camera distance a 1:1 ribbon is
+        // sub-pixel and the fight reads as if nothing is happening. Capped so a
+        // point-blank shot does not turn into a fat stripe.
+        final float hw = Math.min(Math.max(modelScale * 14f, 0.0012f), modelScale * 60f);
+        int quads = 0;
+        for (int i = 0; i < tracerCount; ++i) {
+            final int o = i * 7;
+            final float dx = tracers[o + 3] - tracers[o];
+            final float dz = tracers[o + 5] - tracers[o + 2];
+            final float len = (float) Math.hypot(dx, dz);
+            if (len < 1e-6f) continue;
+            final float px = -dz / len * hw;
+            final float pz = dx / len * hw;
+            final float a = Math.min(1f, tracers[o + 6] / tracerLife);
+            final float[] sx = {tracers[o] - px, tracers[o] + px, tracers[o] + px,
+                    tracers[o] - px, tracers[o] + px, tracers[o] - px};
+            final float[] sz = {tracers[o + 2] - pz, tracers[o + 2] + pz, tracers[o + 2] + pz,
+                    tracers[o + 2] - pz, tracers[o + 2] + pz, tracers[o + 2] - pz};
+            final float[] sy = {tracers[o + 1], tracers[o + 1], tracers[o + 4],
+                    tracers[o + 1], tracers[o + 4], tracers[o + 4]};
+            for (int v = 0; v < 6; ++v) {
+                tracerBuf.put(sx[v]).put(sy[v]).put(sz[v]);
+                tracerBuf.put(1f).put(0.95f).put(0.55f).put(a);
+                tracerBuf.put(0f).put(0f);
+                tracerBuf.put(0f).put(1f).put(0f);
+            }
+            ++quads;
+        }
+        if (quads == 0) return;
+        tracerBuf.position(0);
+        GLES20.glUniform1f(texturedHandle, 0f);
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        // Drawn on top: a long shot on hilly ground spends most of its length
+        // inside a hill and would otherwise be clipped away by the depth test.
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDepthMask(false);
+        bindVertexLayout(tracerBuf, 0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, quads * 6);
+        GLES20.glDepthMask(true);
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        tracerBuf.position(0);
+        if (tracerLogAt == 0L || SystemClock.uptimeMillis() - tracerLogAt > 1000L) {
+            tracerLogAt = SystemClock.uptimeMillis();
+            Log.i("ra3port", String.format(Locale.US,
+                    "tracers %d quads=%d hw=%.5f life=%.2fs first=%.4f,%.4f -> %.4f,%.4f",
+                    tracerCount, quads, hw, tracerLife,
+                    tracers[0], tracers[2], tracers[3], tracers[5]));
+        }
     }
 
     /** Queues one unit of {@code type} for delivery on the next drawn frame. */
     public void requestSpawn(String type) {
+        requestSpawn(type, -1);
+    }
+
+    /**
+     * Queues a delivery owned by {@code team} (0 Allied, 1 Soviet, 2 Japan).
+     * Units of different sides fight automatically once armed.
+     */
+    public void requestSpawn(String type, int team) {
         if (type == null || type.isEmpty()) return;
         synchronized (pendingSpawns) {
-            pendingSpawns.add(type.toLowerCase(Locale.US));
+            pendingSpawns.add(team + "|" + type.toLowerCase(Locale.US));
         }
+    }
+
+    /** Queues a delivery whose side is taken from its type name. */
+    public void requestSpawnAuto(String type) {
+        requestSpawn(type, teamOf(type));
     }
 
     /** Type of the most recent delivery, shown in the status line. */
@@ -1498,12 +1810,23 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     private void drainSpawns() {
         for (;;) {
-            final String type;
+            final String entry;
             synchronized (pendingSpawns) {
-                type = pendingSpawns.poll();
+                entry = pendingSpawns.poll();
             }
-            if (type == null) return;
-            spawnUnit(type);
+            if (entry == null) return;
+            final int bar = entry.indexOf('|');
+            if (bar < 0) {
+                spawnUnit(entry, -1);
+                continue;
+            }
+            int team = -1;
+            try {
+                team = Integer.parseInt(entry.substring(0, bar));
+            } catch (NumberFormatException ignored) {
+                team = -1;
+            }
+            spawnUnit(entry.substring(bar + 1), team);
         }
     }
 
@@ -1516,7 +1839,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * map's own object list, so a build order has to extend them rather than
      * reuse a slot.
      */
-    private void spawnUnit(String type) {
+    private void spawnUnit(String type, int team) {
         if (instanceData == null || modelPass == null || !modelPass.ready()) return;
         final int model = modelIndexForIgnoreCase(type);
         if (model < 0) {
@@ -1525,7 +1848,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             return;
         }
         final float angle = spawnCounter * 2.399f;
-        final float radius = 0.060f + 0.030f * (spawnCounter % 3);
+        // Ring radius follows the model: soldiers can stand close enough to be
+        // inside each other's AttackRange, buildings get a berth wide enough
+        // not to intersect.
+        final float radius = Math.max(0.012f,
+                modelPass.radiusOf(model) * modelScale * 2.5f);
         final float x = targetX + (float) Math.cos(angle) * radius;
         final float z = targetZ + (float) Math.sin(angle) * radius;
         final float y = groundY(x, z) + SPAWN_LIFT;
@@ -1555,10 +1882,23 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitPhase[old] = old * 2.399f;
         unitSelected[old] = true;
         selectedList[selectedCount++] = old;
+        // Combat state grows with the instance array. A delivery inherits the
+        // side that ordered it, which is what makes two built units fight when
+        // they come from different tabs.
+        unitHp = java.util.Arrays.copyOf(unitHp == null ? new float[0] : unitHp, old + 1);
+        unitHpMax = java.util.Arrays.copyOf(unitHpMax == null ? new float[0] : unitHpMax, old + 1);
+        unitTeam = java.util.Arrays.copyOf(unitTeam == null ? new byte[0] : unitTeam, old + 1);
+        unitCool = java.util.Arrays.copyOf(unitCool == null ? new float[0] : unitCool, old + 1);
+        unitDead = java.util.Arrays.copyOf(unitDead == null ? new boolean[0] : unitDead, old + 1);
+        resetCombatSlot(old);
+        if (team >= 0) unitTeam[old] = (byte) team;
+        final WeaponData.Weapon w = WeaponData.weapon(type);
         ++spawnCounter;
         lastSpawn = type;
         Log.i("ra3port", "spawn " + type + " model=" + model + " at "
                 + String.format(Locale.US, "%.3f,%.3f,%.3f", x, y, z)
+                + (w == null ? " (unarmed)" : String.format(Locale.US,
+                        " (dmg %.0f %s, range %.0f)", w.damage, w.typeName, w.range))
                 + " (instances " + instanceCount + ")");
     }
 
@@ -1737,9 +2077,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public String getUnitSelectionInfo() {
         if (selectedCount == 0) return "";
         if (selectedCount == 1) {
-            final String type = unitTypeName(selectedList[0]);
-            return String.format(Locale.US, "选中 #%d %s%s", selectedList[0], type,
-                    unitStats(type));
+            final int unit = selectedList[0];
+            final String type = unitTypeName(unit);
+            final String hp = hpText(unit);
+            return String.format(Locale.US, "选中 #%d %s%s%s", unit, type,
+                    hp.isEmpty() ? "" : " · HP " + hp, unitStats(type));
         }
         final java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
         float totalHp = 0f;
@@ -1779,6 +2121,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (!weapons.isEmpty()) {
             final int comma = weapons.indexOf(',');
             sb.append(" · 武器 ").append(shortWeapon(comma < 0 ? weapons : weapons.substring(0, comma)));
+        }
+        // Decoded firepower: the strongest weapon's damage after the target's
+        // own armour, against the three armour families the sidebar mixes.
+        final WeaponData.Weapon w = WeaponData.weapon(type);
+        if (w != null) {
+            sb.append(String.format(Locale.US, " · 伤害 %.0f(%s) 射程 %.0f", w.damage, w.typeName, w.range));
+            final String[] probe = {"AlliedAntiInfantryInfantry", "AlliedAntiVehicleVehicleTech1",
+                    "AlliedBarracks"};
+            final StringBuilder vs = new StringBuilder();
+            for (String p : probe) {
+                if (vs.length() > 0) vs.append('/');
+                vs.append(String.format(Locale.US, "%.0f", w.damage
+                        * WeaponData.multiplier(p, w.damageType)));
+            }
+            sb.append(" 对步/车/建 ").append(vs);
         }
         return sb.toString();
     }
@@ -2097,6 +2454,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
             updateUnits(dt);
+            stepCombat(dt);
+            ageTracers(dt);
             modelPass.draw(mvp, instanceData, instanceCount, modelScale,
                     lightDir, modelAmbient, modelDiffuse);
             // The model pass owns its own program and attribute state.
@@ -2105,6 +2464,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             GLES20.glUniform1f(texturedHandle, 0f);
             drawUnitMarkers();
             drawHpBars();
+            drawTracers();
         }
         if (frameCount >= 120) {
             Log.i("ra3port", String.format(Locale.US,

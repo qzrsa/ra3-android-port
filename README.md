@@ -48,6 +48,8 @@
 | 容器与部件 | V32 把 V31 剩下的 58 个类型逐条对回清单，发现其中 40 种网格名是 `W3DMesh:<名字>.<部件>`（如 `ST_BUILDING01.NEWSKIN_CIV01`、33 个部件的 `YU_ShuttleBus01` 巴士）、8 种人行道只有 `*_SIDEWALKSEGMENT*` 可按城市前缀取用、若干 `_01/_02` 只是换皮肤。包格式升到 `RA3MPK06`（部件数 + 各部件长度），JNI 逐部件解出后合并进同一缓冲、索引按顶点数偏移，`*FILL*`/`*contact_point*`/`*night_glow*` 三类辅助部件丢弃；贴图按「同名 → 同城市同名词 → 同城市道具图集 → 跨城市同名词」四级回填，122/124 命中。模型包 99→144 类型 / 177,229 面 / 59 MB，城墙拱洞改用逐模型 cutout（保留 alpha + `discard`）后真镂空，见 `docs/MODEL_RENDER.md` §10、`docs/decor-street.png` |
 | 对象定义 | `static.manifest` 是统一资产清单，92 种类型里 `GameObject` **505 条**就是单位与建筑的完整定义；载荷是「12 字节属性记录（键哈希 / 类型 / 值偏移）+ 值堆」的编译形态，根表定长 127 槽。`tools/object_defs.py` 读出三个字段并与公开数值逐条吻合：血量 `0x39BC62CF`（征召 100、守护者 480、驱逐舰 1200、建造场 4000）、造价 `0x5011B1A4`（兵营 500、机场 1000、建造场 5000）、建造时间 `0xCA4CE4C8`（征召 4s、机场 15s）。`--stats` 导出的表由客户端 `GameData` 读取，选中单位显示 HP/造价/工期并在头顶画血条，见 `docs/unit-hp-bar.png` |
 | 建造栏 | 侧栏的按钮就是清单里 `Command_Construct<类型>` 的 125 条，价格/工期来自 V35 的三个字段，阵营/类别/科技级由类型名推出，显示名与武器名由 `--stats` 一起导出。点一项开始计时，走完把真实模型立到相机焦点旁的地面上并自动选中，可继续框选下令（`docs/BUILD_BAR.md`，截图 `docs/build-bar.png`） |
+| 伤害数值链 | V38 解出 `WeaponTemplate` 的三层结构（105 槽根表 / 以全零记录分隔的子对象区 / 标量值堆）与弹头字段：`Damage 0x7C33E4E9`、溅射 `Radius 0x1182EA06`、`DamageType 0x46486FF1`；伤害实际在独立的 `<武器>Warhead` 资产里（坦克炮）或武器自身的子对象里（枪械）。弹头的伤害类型与 V36 的护甲表共用同一套 id，于是 `一炮伤害 = Damage × ArmorTemplate[目标][类型]`。守卫者 60 炮 vs 海啸 20 炮、载具护甲 `cannon` 1.00，实测 6.2 秒击毁 vs 理论 6.33 秒，见 `docs/COMBAT.md` |
+| 自动交战 | `WeaponData` 读 `weapondata.txt` / `armordata.txt`，`TerrainRenderer` 5 Hz 选最近敌方目标、按冷却开火、扣血带溅射、血量归零沉入地下计击杀；血条按比例绿→黄→红，每次开火画 0.35 秒曳光带。`--es fight 'a,b'` 一键投下双方开打，`--ez combat false` 关闭，见 `docs/unit-combat.png` |
 | 多地图 | V34 拿戛纳（`camp_a02_cannes_smith`）反测 V32 的贴图规则，发现城市映射过拟合：`PROP_NOUNS` 白名单只认列宁格勒的街具，木箱/油桶/沙袋/集装箱/球网等 51 种杂物拿不到图。修正为「图集后缀逐级尝试 + 区域图集 + 兜底任意图集」，并补「唯一后缀匹配」解地图类型丢城市前缀的情况。戛纳 112→159/163 有图，列宁格勒 124/124；实机 190 类型 / 184,893 面 / 18–21 fps，见 `docs/cannes-scene.png` |
 | 选中反馈 | 选中环与目标十字贴地绘制：48 段折线、半径由该模型的 bind 顶点算出（坦克的圈明显大于士兵）、抬高 0.0012 世界单位并保持深度测试，透视下自然压成椭圆，见 `docs/unit-marker.png` 与 `docs/W3D_ANIMATION.md` §7.6b |
 | 姿态诊断 | 每个条目在烘焙静止姿态后打印实际包围盒（`model pack <i> <type> … box=…`），`minY` 必须为 0、横向尺寸不超过高度 1.3 倍。三阵营反载具步兵量出来都是 20 上下（普通兵 5.6），据此把 V19 记的「角色前倾」判定为误读——那是肩扛发射筒，见 `docs/W3D_ANIMATION.md` §7.5b |
@@ -80,6 +82,10 @@
 - `tools/analyze_pe.py` / `tools/extract_type_names.py`：二进制静态 triage 与类型名导出。
 - `analysis/`：PE 静态分析 JSON 与引擎类型名清单。
 - `docs/BIG4_FORMAT.md`：容器格式说明。
+- `docs/OBJECT_DEFS.md`：`GameObject` 载荷布局、已确认的 HP/造价/工期字段、
+  `ArmorTemplate` 倍率表与可建造清单。
+- `docs/COMBAT.md`：`WeaponTemplate` 三层结构、弹头伤害字段、伤害类型枚举与
+  「伤害 × 护甲倍率」的闭环验证。
 - `docs/REVERSE_LOG.md`：逆向移植的实时本地记录（追加写入）。
 - `docs/NATIVE_PORT_PLAN.md`：基于逆向事实的原生移植分期方案。
 - `docs/NATIVE_LAYER.md`：C++17 原生层、JNI 打包与设备实测结果。
@@ -161,6 +167,30 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 点一项即开始计时，走完把**真实模型**立到相机焦点旁的地面上并选中，可以接着框选、
 点地面下令。按钮、价格、工期、显示名全部来自解出来的资产，不是手写表：
 `docs/BUILD_BAR.md`，截图 `docs/build-bar.png` / `docs/build-bar-spawn.png`。
+
+### 伤害与交战（打一炮掉多少血）
+
+把两张表推进应用目录：`--weapondata`（类型 / 武器 / 射程 / 伤害 / 溅射 / 伤害类型 /
+弹头来源）与 `--armordata`（按对象类型展开的倍率表）。
+
+```bash
+python tools/object_defs.py --weapondata weapondata.txt
+python tools/object_defs.py --armordata armordata.txt
+adb -s 192.168.11.111:5555 push weapondata.txt armordata.txt \
+    /sdcard/Android/data/com.qzrsa.ra3port/files/
+
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainViewerActivity \
+  --es bigpath /sdcard/Android/data/com.qzrsa.ra3port/files/s01.big \
+  --es mapname 'data/maps/official/camp_s01_leningradcanals_rao/camp_s01_leningradcanals_rao.map' \
+  --ef dist 0.40 --ez freeze true \
+  --es fight 'alliedantivehiclevehicletech1,japanantivehiclevehicletech1'
+```
+
+`--es fight a,b` 投下双方各一个，剩下的自己打：最近的敌方在射程内就开火，扣血
+`伤害 × 护甲倍率`，有溅射半径的武器连带周围敌方，血量归零沉入地下并计击杀。
+守卫者（60 炮）对海啸（20 炮）实测 6.2 秒击毁，与 380 HP ÷ 60 的理论值吻合。
+细节与字段表见 `docs/COMBAT.md`，截图 `docs/unit-combat.png`。
+`--ez combat false` 关掉自动交战，`--ei tracerms 3000` 把曳光带寿命拉到 3 秒便于抓图。
 
 ## 真正跑起原版游戏还需要的条件
 1. 安装 Winlator/Mobox 或 Termux + Box64 + Wine（含 D3D9 支持）；APK 只检测并生成脚本，不捆绑这些运行库。
