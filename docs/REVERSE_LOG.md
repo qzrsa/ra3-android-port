@@ -2132,3 +2132,23 @@ spawn alliedbarracks model=34 at 0.059,-0.044,0.000 (unarmed)
 
 **下一步**：`DESC:` 接单位说明、`TOOLTIP:` 做长按提示；或者回头找装填时间
 （现在是 `CADENCE = 1.0f` 占位，DPS 只能比单发伤害）。
+
+## V40：攻击命令
+
+点选敌方不再只是换选中——已有单位被选中时，点敌方就是把整个编队派去打它。
+
+`orderAttack()` 把目标记进每单位的 `unitTarget[]`；`stepCombat()` 里有命令在身
+就跳过自动索敌，向目标收拢到射程内开火，目标死了命令作废回到自动；点地面移动
+则清掉攻击命令。双击重置不变。
+
+顺手修了一个 selection 缺陷：拾取原来要求 `unitMove`，建筑和没有行走动画的模型
+（这套包里的海啸坦克就没有）点不中，自然也没法指定为目标。拾取与框选改判
+「参战与否」（有阵营且未阵亡），移动仍然按 move clip 把关。
+
+实机：选中守护者 → 点海啸，日志 `order: 1 units attack
+JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一发
+`shot Allied... -> JapanAntiVehicleVehicleTech1 dmg 60` 正好落在被指定的实例上。
+
+测试时踩的两个坑记录在案：地图预置单位开场就混战，gallery 单位 8 秒内就会被
+打沉，命令要抢在 5 秒内下完；两次 `input tap` 间隔小于 320ms 会触发双击重置，
+把第二次点击吞掉。
