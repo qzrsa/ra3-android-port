@@ -341,6 +341,11 @@ def main() -> int:
         dot = name.find(".", 8)
         if dot > 0:
             part_prefix.setdefault(name[8:dot], []).append(name)
+    # Every stem a mesh can be addressed by: containers ("ST_BUILDING01") and
+    # single records ("ST_STATUE01") alike.
+    all_stems = sorted(part_prefix) + sorted(
+        n[8:] for n in all_names
+        if n.startswith("w3dmesh:") and "." not in n[8:])
 
     def parts_for(stem: str):
         """Container parts of `stem`, minus helpers, in a stable order."""
@@ -377,14 +382,37 @@ def main() -> int:
             if by_name.get("w3dmesh:" + SIDEWALK_FALLBACK):
                 return ["w3dmesh:" + SIDEWALK_FALLBACK], key
         # Some map types drop the city prefix the mesh keeps:
-        # `ObservationPostTechStructure` vs `NUObservationPostTechStructure`.
-        # Accept a unique mesh whose name ends with the type key, never a guess
-        # between several candidates.
-        if len(key) >= 8:
-            tails = [n for n in all_names
-                     if n.startswith("w3dmesh:") and n.endswith(key)]
-            if len(tails) == 1:
-                return [tails[0]], key
+        # `ObservationPostTechStructure` vs `NUObservationPostTechStructure`,
+        # `OilDerrick` vs `NBOILDERRICK`. Match on the stem's tail and only
+        # accept a unique hit, so nothing is guessed between candidates.
+        for candidate in (key,):
+            if len(candidate) < 6:
+                continue
+            tails = [s for s in all_stems if s.endswith(candidate)]
+            if len(tails) != 1:
+                continue
+            stem = tails[0]
+            parts = parts_for(stem)
+            if parts:
+                return parts, key
+            if by_name.get("w3dmesh:" + stem):
+                return ["w3dmesh:" + stem], key
+        # Props assembled from separately named pieces rather than parts of one
+        # container: `SA_Billboard01` is `SA_BILLBOARDBOT` + `MID` + `UPP`. Only
+        # accept a group whose remainders are short and purely alphabetic, so
+        # `ST_WALL01..08` (numbered siblings) never collapses into one object.
+        base = key.rstrip("0123456789")
+        if len(base) >= 6 and base != key:
+            group = [s for s in all_stems
+                     if s.startswith(base) and s != base
+                     and s[len(base):].isalpha() and len(s) - len(base) <= 6]
+            if len(group) >= 2:
+                names = []
+                for stem in sorted(group):
+                    names.extend(parts_for(stem) or
+                                 (["w3dmesh:" + stem] if by_name.get("w3dmesh:" + stem) else []))
+                if names:
+                    return names, key
         return [], key
 
     added = 0

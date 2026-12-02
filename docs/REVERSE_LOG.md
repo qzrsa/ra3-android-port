@@ -1856,3 +1856,24 @@ V32 的人行道映射、四级贴图回退全部是在列宁格勒一张图上�
 
 **下一步**：开 `WBStatic_12.big` 补这几个建筑网格；然后回到 V33 的子表解析，
 把单位血量解出来。
+
+**补记（同日）**：剩下 30 个「无网格」里其实有两个是能解的，问题出在匹配方式上。
+
+- `ObservationPostTechStructure` 的网格叫 `NUOBSERVATIONPOSTTECHSTRUCTURE.NEWSKIN`，
+  `OilDerrick` 的叫 `NBOILDERRICK.NEWSKIN`——地图类型省掉了两字母城市前缀。
+  原先按「记录名以类型名结尾」匹配，可记录名以 `.NEWSKIN` 结尾，永远不中。改成
+  按 **stem**（点号前的部分）比较末尾，并要求唯一命中。
+- `SA_Billboard01` 不是单个网格，是三件拼的：`SA_BILLBOARDBOT` + `SA_BILLBOARDMID`
+  + `SA_BILLBOARDUPP`，没有共同的前缀点号。加一条「前缀 + 纯字母短描述词」的成组
+  匹配；描述词必须全字母且 ≤6 字符，这样 `ST_WALL01..08` 这种带编号的兄弟件
+  不会被误当成一个物体的部件而叠在一起。
+
+戛纳从 190 条 / 161 有图 / 30 无网格，变成 **195 条 / 164 有图 / 25 无网格**，
+新进来的是石油钻井（`NBOILDERRICK`，14705 面那个是观测所）与三块广告牌。
+实机 `model pass loaded 195 meshes, 25 animated`，18–21 fps，无 FATAL。
+
+剩下 25 条确认无网格：11 个环境音/waypoint/`CampaignSequencer`、`OreNode`、
+5 条贴地标线（`*RoadMarkings`、`HavanaWhiteLine`、`YucatanFootpath`）、`Scorch`、
+`HealCrate`/`VeterancyCrate`（只有碰撞盒与层级，没有可见网格），以及
+`SovietBaseDefenseAdvanced`（缺「去掉 Advanced 再试」的别名，资产叫
+`SBBASEDEFENSE.BASEDEFENSE`）与 `AlliedRadarDish`。
