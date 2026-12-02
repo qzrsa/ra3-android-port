@@ -445,25 +445,48 @@ final class HudSkin {
         c.drawText("$", cx, baseline, tp);
     }
 
-    /** Radiation trefoil: three 60-degree blades around a solid core, the
-     * blade roots sitting almost on the core as in the retail mark. */
+    /** The special-power key. Not a radiation trefoil, which is what the
+     * first pass drew: the retail mark is a solid core ringed by four hooked
+     * lobes at the diagonals, plus a short spike out each side on the
+     * horizontal axis. Blown up twelve times the reference reads clearly -
+     * four crescents hugging the centre, two thin spikes left and right. */
     private static void drawRad(Canvas c, Paint p, float cx, float cy,
                                 float g) {
-        final float rOut = g * 0.50f;
-        final float rIn = g * 0.225f;
-        final Path path = new Path();
-        for (int k = 0; k < 3; ++k) {
-            final float a0 = -90f + k * 120f;
-            path.arcTo(new RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut),
-                    a0 + 30f, 60f, true);
-            path.arcTo(new RectF(cx - rIn, cy - rIn, cx + rIn, cy + rIn),
-                    a0 + 90f, -60f, false);
-            path.close();
+        // The lobes are round-capped arcs, not annular sectors: the retail
+        // crescents end in a bullet nose, and a sector's flat cut edge reads
+        // as a sawn-off ring instead.
+        final float rMid = g * 0.372f;
+        final float thick = g * 0.166f;
+        final RectF orbit = new RectF(cx - rMid, cy - rMid,
+                cx + rMid, cy + rMid);
+        final Paint ap = new Paint(p);
+        ap.setStyle(Paint.Style.STROKE);
+        ap.setStrokeCap(Paint.Cap.ROUND);
+        ap.setStrokeWidth(thick + g * 0.070f);
+        ap.setColor(0xFF2A0402);
+        for (int k = 0; k < 4; ++k) {
+            c.drawArc(orbit, 45f + k * 90f - 23f, 46f, false, ap);
         }
-        fillGlyph(c, p, path, g);
+        ap.setStrokeWidth(thick);
+        ap.setColor(GLYPH_RED);
+        for (int k = 0; k < 4; ++k) {
+            c.drawArc(orbit, 45f + k * 90f - 23f, 46f, false, ap);
+        }
+
+        // The side spikes, drawn separately so the cut-line separates them
+        // from the lobes the way the retail mark is separated.
+        final Path spikes = new Path();
+        for (int s = -1; s <= 1; s += 2) {
+            spikes.moveTo(cx + s * g * 0.175f, cy - g * 0.048f);
+            spikes.lineTo(cx + s * g * 0.505f, cy);
+            spikes.lineTo(cx + s * g * 0.175f, cy + g * 0.048f);
+            spikes.close();
+        }
+        fillGlyph(c, p, spikes, g);
+
         p.setStyle(Paint.Style.FILL);
         p.setColor(GLYPH_RED);
-        c.drawCircle(cx, cy, g * 0.155f, p);
+        c.drawCircle(cx, cy, g * 0.196f, p);
     }
 
     /**
