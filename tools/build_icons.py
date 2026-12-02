@@ -74,7 +74,7 @@ ALIAS = {
     "sovietscoutvehicle": "Button_SovietScoutVehicle_small",
     "sovietsciencelab": None,
     # no dedicated button asset exists for these; nearest visible variant
-    "alliedattackdrone": "Button_PlayerPower_PointDefenseDrones",
+    "alliedattackdrone": "UnitTypeIcon_BurstDrone",
     "sovietpowerplant": "Button_SovietPowerPlant_small",
     "sovietantivehiclevehicletech2": "Button_SovietAntiVehicleVehicleTech3_small",
     "alliedantiairvehicletech1": "Button_AlliedAntiInfantryVehicle_on",
@@ -190,6 +190,14 @@ def build_index(dump_path):
         atlas = ANCHOR_ATLAS + gi
         for r in g["members"]:
             index[r["name"]] = (atlas, r["x"], r["y"], r["w"], r["h"])
+    # Unit-type icons live in atlases past the Button block (6..66).  The
+    # BurstDrone icon (25x32 @ 1,200) was located by pixel scan: atlas 078
+    # shows the white drone silhouette at exactly this rect.  Used for
+    # alliedattackdrone, which has no Button_* asset at all (it is a
+    # carrier-launched pseudo unit, $10 / 0s, never in the real build bar).
+    for r in recs:
+        if r["name"] == "UnitTypeIcon_BurstDrone":
+            index[r["name"]] = (78, r["x"], r["y"], r["w"], r["h"])
     return index, strays
 
 
@@ -273,9 +281,24 @@ def main():
     for i, t in enumerate(order):
         atlas, x, y, w, h = mapping[t]
         px = crop(atlas, x, y, w, h)
+        # tiny unit-type icons (e.g. 25x32 BurstDrone) get an integer
+        # nearest-neighbour upscale so they stay crisp at button size
+        f = max(1, min((TILE - 8) // w, (TILE - 8) // h))
+        if f > 1:
+            up = bytearray()
+            for r in range(h):
+                row = px[r * w * 4:(r + 1) * w * 4]
+                line = bytearray()
+                for cix in range(w):
+                    line += row[cix * 4:(cix + 1) * 4] * f
+                up += line * f
+            px, w, h = bytes(up), w * f, h * f
         cx, cy = (i % cols) * TILE, (i // cols) * TILE
+        # centre smaller tiles (82px skills, 25px unit icons) inside the
+        # 106px cell - the app crops fixed 106x106 cells off this sheet
+        dx, dy = (TILE - w) // 2, (TILE - h) // 2
         for r in range(h):
-            dst = ((cy + r) * W + cx) * 4
+            dst = ((cy + dy + r) * W + cx + dx) * 4
             sheet[dst:dst + w * 4] = px[r * w * 4:(r + 1) * w * 4]
         jidx[t] = [i % cols, i // cols]
     import os

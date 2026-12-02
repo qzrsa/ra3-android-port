@@ -2270,3 +2270,18 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
 - 坑补记：`input swipe` 滚动侧栏必须落在按钮条内（1920×1080 下 y≈850），
   y=725 是页签行；起止点都要在条内且位移足够慢，否则事件被 GL surface
   抢走转相机。
+
+## V42d：Attack Drone 图标换正确的
+
+- 用户指出 Attack Drone 图标不对：原用 `Button_PlayerPower_PointDefenseDrones`
+  （单点防御纳米机器人指挥技能图，红色技能风，与盟军蓝框按钮不搭）。
+- 全资产库无 AlliedAttackDrone 任何按钮/头像（$10/0s 的伪单位——航母放出
+  的舰载无人机，正版建造栏不出现）；CSF 证实爆裂机器人=JapanScoutInfantry
+  （帝国侦察机），与盟军无关。
+- 改用 `UnitTypeIcon_BurstDrone`（图集 078 @(1,200) 25×32，白色无人机
+  俯视剪影，像素扫描定位）。打包时小瓦片按最近邻整数倍放大（f=min((106-8)//w,
+  (106-8)//h)，25×32→75×96）保持像素清晰；82px 技能瓦片与 25px 单位图标
+  一律在 106px 格内居中——顺带修了 app 侧固定裁 106 格会切到非 106 瓦片
+  邻格边缘的 bug。
+- 实机验证：Attack Drone 按钮显示清晰白色无人机剪影
+  （docs/v42_attack_drone.png）。
