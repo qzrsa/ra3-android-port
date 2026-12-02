@@ -46,7 +46,9 @@ public class TerrainViewerActivity extends Activity {
     private TerrainRenderer renderer;
     private ScaleGestureDetector scaleDetector;
     private TextView info;
+    private TextView title;
     private BuildBar buildBar;
+    private boolean debugHud;
     private String baseInfo = "";
     private String pickedInfo = "";
     private float lastX;
@@ -108,15 +110,22 @@ public class TerrainViewerActivity extends Activity {
         final float focusDistance = getIntent().getFloatExtra("dist", 0f);
         final float focusPitch = getIntent().getFloatExtra("pitch", -1f);
         final String gallerySpec = getIntent().getStringExtra(EXTRA_GALLERY);
-        TextView title = new TextView(this);
+        // The decode wall (terrain summary, atlas, model counts) is dev
+        // diagnostics; the game look is a single RA3-style hint line, so the
+        // wall only shows behind --ez debug true.
+        debugHud = getIntent().getBooleanExtra("debug", false);
+        title = new TextView(this);
         title.setText("RA3 原生地形 / GLES 场景（单击选中·长按拖动框选·点地面追加路径·双击复位）");
-        title.setTextColor(0xffffffff);
-        title.setTextSize(14f);
-        title.setPadding(12, 12, 12, 6);
+        title.setTextColor(0xffc8a55a);
+        title.setTextSize(12f);
+        title.setPadding(12, 8, 12, 4);
+        title.setVisibility(debugHud ? View.VISIBLE : View.GONE);
         info = new TextView(this);
-        info.setTextColor(0xffffffff);
+        info.setTextColor(0xffe8dfc8);
         info.setTextSize(12f);
-        info.setPadding(12, 0, 12, 8);
+        info.setPadding(12, debugHud ? 0 : 6, 12, 6);
+        // Two lines in game mode: the selection line plus its flavour text.
+        info.setMaxLines(debugHud ? Integer.MAX_VALUE : 3);
         GLSurfaceView view = new GLSurfaceView(this);
         view.setEGLContextClientVersion(2);
         renderer = new TerrainRenderer();
@@ -182,7 +191,9 @@ public class TerrainViewerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(0xB0000000);
+        // RA3 look: a slim dark strip with a gold hairline under it, not a
+        // solid text wall covering the top of the map.
+        panel.setBackgroundColor(debugHud ? 0xB0000000 : 0x66000000);
         panel.addView(title);
         panel.addView(info);
         root.addView(panel, new FrameLayout.LayoutParams(
@@ -195,6 +206,17 @@ public class TerrainViewerActivity extends Activity {
         barParams.gravity = Gravity.BOTTOM;
         root.addView(buildBar, barParams);
         setContentView(root);
+        // RA3 is a fullscreen game: hide the status and navigation bars and
+        // keep them hidden; the sticky-immersive flag reapplies after each
+        // system reveal (a toast, a notification) without resizing the GL
+        // surface, so the viewport - and with it every tap coordinate - stays.
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
 
         scaleDetector = new ScaleGestureDetector(this,
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -462,11 +484,30 @@ public class TerrainViewerActivity extends Activity {
     }
 
     private void applyInfo() {
-        final String picked = pickedInfo;
-        // The unit paths already open with 选中/框选, so prefixing "选中: " made
-        // the line read "选中: 选中 #1155 ...".
-        info.setText(baseInfo + (picked.isEmpty() ? "" : "\n" + picked)
-                + "\n" + renderer.getStatus());
+        if (debugHud) {
+            final String picked = pickedInfo;
+            // The unit paths already open with 选中/框选, so prefixing "选中: " made
+            // the line read "选中: 选中 #1155 ...".
+            info.setText(baseInfo + (picked.isEmpty() ? "" : "\n" + picked)
+                    + "\n" + renderer.getStatus());
+        } else {
+            // Game look: only the selection / order feedback, one slim line.
+            info.setText(pickedInfo);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
     }
 
     @Override

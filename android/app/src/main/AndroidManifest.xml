@@ -4,7 +4,7 @@
         android:allowBackup="true"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -12,7 +12,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".gles.TextureViewerActivity" android:exported="true" />
-        <activity android:name=".gles.TerrainViewerActivity" android:exported="true" />
+        <activity android:name=".gles.TerrainViewerActivity" android:exported="true"
+            android:screenOrientation="sensorLandscape" />
         <activity android:name=".gles.ModelViewerActivity" android:exported="true" />
     </application>
 </manifest>

@@ -37,6 +37,14 @@ public class BuildBar extends LinearLayout {
     private static final int START_CREDITS = 10000;
     private static final int TICK_MS = 100;
 
+    // RA3 sidebar palette: near-black steel, a warm gold hairline for
+    // structure and text, and one accent colour per faction.
+    private static final int STEEL_LIGHT = 0x2A3A4350;
+    private static final int GOLD = 0xFFC8A55A;
+    private static final int GOLD_TEXT = 0xFFFFD873;
+    private static final int INK = 0xFF171310;
+    private static final int[] SIDE_ACCENT = {0xFF4F88C8, 0xFFC43B3B, 0xFFB0413E};
+
     private final TerrainRenderer renderer;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinearLayout items;
@@ -78,8 +86,14 @@ public class BuildBar extends LinearLayout {
         super(context);
         this.renderer = renderer;
         setOrientation(VERTICAL);
-        setBackgroundColor(0xC8101418);
-        setPadding(8, 4, 8, 6);
+        // RA3 sidebar look: dark steel plate, gold hairline rim. The gradient
+        // goes in via steelPlate() so the strip reads as one metal piece.
+        GradientDrawable steel = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xF21C2229, 0xF00E1216});
+        steel.setStroke(1, GOLD);
+        setBackground(steel);
+        setPadding(dp(10), dp(5), dp(10), dp(6));
 
         final LinearLayout head = new LinearLayout(context);
         head.setOrientation(HORIZONTAL);
@@ -89,8 +103,9 @@ public class BuildBar extends LinearLayout {
         head.addView(tabs, new LinearLayout.LayoutParams(0,
                 LayoutParams.WRAP_CONTENT, 1f));
         creditsText = new TextView(context);
-        creditsText.setTextColor(0xffffd479);
-        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        creditsText.setTextColor(GOLD_TEXT);
+        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        creditsText.setPadding(dp(10), 0, 0, 0);
         head.addView(creditsText);
         addView(head, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
@@ -107,9 +122,11 @@ public class BuildBar extends LinearLayout {
         foot.setGravity(Gravity.CENTER_VERTICAL);
         progress = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
+        progress.getProgressDrawable().setColorFilter(GOLD,
+                android.graphics.PorterDuff.Mode.SRC_IN);
         foot.addView(progress, new LinearLayout.LayoutParams(0, dp(10), 1f));
         status = new TextView(context);
-        status.setTextColor(0xffc8d2dc);
+        status.setTextColor(0xffd9cdb0);
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         status.setPadding(dp(8), 0, 0, 0);
         foot.addView(status, new LinearLayout.LayoutParams(
@@ -141,13 +158,21 @@ public class BuildBar extends LinearLayout {
         tabs.removeAllViews();
         for (int i = 0; i < SIDES.length; ++i) {
             final String id = SIDES[i];
+            final int accent = SIDE_ACCENT[i];
+            final boolean active = id.equals(side);
             final TextView tab = new TextView(getContext());
             tab.setText(SIDE_LABELS[i]);
             tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(10), dp(3), dp(10), dp(3));
-            tab.setTextColor(id.equals(side) ? 0xff101418 : 0xffffffff);
-            tab.setBackground(plate(id.equals(side) ? 0xffd8b45a : 0x30ffffff, 4));
+            tab.setPadding(dp(14), dp(4), dp(14), dp(4));
+            tab.setTextColor(active ? INK : GOLD_TEXT);
+            // Active tab: the faction accent plate with a gold rim; idle tabs
+            // sit recessed into the steel with a thin gold hairline.
+            final GradientDrawable d = new GradientDrawable();
+            d.setCornerRadius(dp(3));
+            d.setColor(active ? accent : STEEL_LIGHT);
+            d.setStroke(active ? 2 : 1, active ? GOLD : 0x66C8A55A);
+            tab.setBackground(d);
             tab.setOnClickListener(v -> {
                 if (id.equals(side)) return;
                 side = id;
@@ -156,7 +181,7 @@ public class BuildBar extends LinearLayout {
             });
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            lp.rightMargin = dp(6);
+            lp.rightMargin = dp(8);
             tabs.addView(tab, lp);
         }
     }
@@ -195,14 +220,23 @@ public class BuildBar extends LinearLayout {
         // Three lines: two for a long name such as "Anti Infantry Infantry",
         // one for the price. Two clipped the price off the tall names.
         b.setLines(3);
-        b.setPadding(dp(8), dp(2), dp(8), dp(2));
+        b.setPadding(dp(6), dp(2), dp(6), dp(2));
         final boolean affordable = row.cost <= credits;
-        b.setTextColor(affordable ? 0xffe8eef4 : 0xff7a828a);
-        b.setBackground(plate(affordable ? 0x33ffffff : 0x18ffffff, 5));
+        // RA3 command buttons: square steel tiles with a gold rim; the active
+        // faction's accent tints the rim, and unaffordable tiles dim out.
+        final GradientDrawable tile = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{affordable ? 0x443A4450 : 0x222C333C,
+                          affordable ? 0x33182028 : 0x18111418});
+        tile.setCornerRadius(dp(3));
+        tile.setStroke(affordable ? 2 : 1,
+                affordable ? GOLD : 0x55C8A55A);
+        b.setTextColor(affordable ? 0xffe8e2d0 : 0xff7a8086);
+        b.setBackground(tile);
         b.setOnClickListener(v -> start(row));
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 dp(88), LayoutParams.MATCH_PARENT);
-        lp.rightMargin = dp(5);
+        lp.rightMargin = dp(6);
         b.setLayoutParams(lp);
         return b;
     }
