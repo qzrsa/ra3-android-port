@@ -68,9 +68,44 @@ public class TerrainViewerActivity extends Activity {
     private float boxY0;
     private SelectionOverlay boxOverlay;
     private MinimapView minimap;
+    private TextView emblem;
 
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** One of the two square switches the retail HUD keeps left of the map. */
+    private View hudSwitch(String glyph) {
+        final TextView t = new TextView(this);
+        t.setText(glyph);
+        t.setGravity(Gravity.CENTER);
+        t.setTextColor(HudSkin.BRASS_LIT);
+        t.setTextSize(13f);
+        t.setBackground(HudSkin.button(dp(24), dp(24),
+                getResources().getDisplayMetrics().density, 0));
+        t.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
+        return t;
+    }
+
+    /**
+     * Repaints the bottom-right emblem plate for the open faction: the retail
+     * plate is a red well with the faction mark on it, so the well takes the
+     * faction colour and the name stands in for the missing emblem art.
+     */
+    private void updateEmblem(String label, int index) {
+        if (emblem == null) return;
+        emblem.setText(label);
+        final int[] stops = index == 0
+                ? new int[]{0xFF2C62A8, 0xFF0B1F3C}
+                : index == 1 ? new int[]{0xFFB21515, 0xFF5C0606}
+                : new int[]{0xFFA8301E, 0xFF480C06};
+        final android.graphics.drawable.GradientDrawable well =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                        stops);
+        well.setCornerRadius(dp(3));
+        well.setStroke(Math.max(1, dp(1)), 0xFFE8C46A);
+        emblem.setBackground(well);
     }
 
     /** The sidebar gear: quality settings. MSAA flips require the EGL
@@ -268,62 +303,132 @@ public class TerrainViewerActivity extends Activity {
         panel.addView(info);
         root.addView(panel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        // RA3 layout: one right-hand sidebar column - minimap on top, the
-        // build bar below it, exactly the retail sidebar's stacking order.
+        // ---- Retail RA3 HUD: separate floating brass blocks, not one
+        // continuous column. The right edge stacks the minimap module over
+        // the command/build blocks with the battlefield showing between
+        // them; the faction emblem sits in the bottom-right corner and the
+        // rank gauge in the bottom-left, exactly the retail arrangement.
+        //
+        // Screen height decides how many grid rows fit. A 1080p phone at
+        // 480dpi is only 360dp tall in landscape, so every block is sized as
+        // a fraction of what is actually available rather than a fixed dp -
+        // fixed values overflow the screen and clip the bottom of the column.
+        final int screenH = getResources().getConfiguration().screenHeightDp;
+        final int topDp = Math.max(24, Math.min(48, screenH / 12));
+        final int avail = screenH - topDp - 4;
+        final int mapDp = Math.max(84, Math.min(152, Math.round(screenH * 0.27f)));
+        final int emblemDp = 30;
+        // Fixed blocks under the map: command row, tabs, progress, emblem and
+        // the 4dp gaps between them.
+        final int fixed = mapDp + 4 + 28 + 4 + 26 + 4 + 12 + 3 + emblemDp;
+        final int gridDp = Math.max(58, avail - fixed);
+        final int columnDp = 192;
+
         minimap = new MinimapView(this);
-        buildBar = new BuildBar(this, renderer);
-        final LinearLayout sidebar = new LinearLayout(this);
-        sidebar.setOrientation(LinearLayout.VERTICAL);
-        // Retail RA3 sidebar: steel blue-gray metallic panel with gold rim.
-        // Pixel-sampled from original: R~34 G~47 B~53 (cool blue-gray steel).
-        final android.graphics.drawable.GradientDrawable steel =
-                new android.graphics.drawable.GradientDrawable(
-                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                        new int[]{0xFF2A3845, 0xFF1A2530});
-        steel.setStroke(2, 0xFFC8A55A);
-        sidebar.setBackground(steel);
-        sidebar.addView(minimap, new LinearLayout.LayoutParams(dp(150), dp(150)));
-        sidebar.addView(buildBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        buildBar = new BuildBar(this, renderer, gridDp);
         buildBar.setSettingsListener(this::showQualitySettings);
-        // Retail sidebar takes ~25% of screen width on 1920px display.
-        final FrameLayout.LayoutParams sidebarParams = new FrameLayout.LayoutParams(
-                dp(280), ViewGroup.LayoutParams.MATCH_PARENT);
-        sidebarParams.gravity = Gravity.END;
-        sidebarParams.topMargin = dp(50);
-        sidebarParams.bottomMargin = dp(8);
-        root.addView(sidebar, sidebarParams);
-        // Bottom-left: the veteran rank meter (RA3's bottom-left gauge).
-        // Decorative placeholder until the experience system lands.
-        final LinearLayout rank = new LinearLayout(this);
+        buildBar.setSideListener((id, index, label) -> updateEmblem(label, index));
+
+        // Minimap module: the two square switches, the power column, the map.
+        final HudPanel mapBlock = new HudPanel(this,
+                HudSkin.STRIPES_LEFT | HudSkin.RIVETS);
+        mapBlock.setOrientation(LinearLayout.HORIZONTAL);
+        mapBlock.setPadding(dp(5), dp(5), dp(5), dp(5));
+
+        final LinearLayout switches = new LinearLayout(this);
+        switches.setOrientation(LinearLayout.VERTICAL);
+        switches.addView(hudSwitch("◍"));
+        switches.addView(hudSwitch("⇄"));
+        mapBlock.addView(switches, new LinearLayout.LayoutParams(
+                dp(24), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        final PowerBar power = new PowerBar(this);
+        final LinearLayout.LayoutParams powerLp = new LinearLayout.LayoutParams(
+                dp(9), ViewGroup.LayoutParams.MATCH_PARENT);
+        powerLp.leftMargin = dp(4);
+        powerLp.rightMargin = dp(5);
+        mapBlock.addView(power, powerLp);
+
+        mapBlock.addView(minimap, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        final LinearLayout rightColumn = new LinearLayout(this);
+        rightColumn.setOrientation(LinearLayout.VERTICAL);
+        rightColumn.addView(mapBlock, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(mapDp)));
+        final LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        bbLp.topMargin = dp(6);
+        rightColumn.addView(buildBar, bbLp);
+
+        // Faction emblem, at the foot of the column: the retail plate lives
+        // in the bottom-right corner, and this keeps it there without taking
+        // a separate block out of an already short screen.
+        final HudPanel emblemPanel = new HudPanel(this,
+                HudSkin.COMPACT | HudSkin.RIVETS);
+        emblemPanel.setPadding(dp(5), dp(3), dp(5), dp(3));
+        emblem = new TextView(this);
+        emblem.setGravity(Gravity.CENTER);
+        emblem.setTextColor(0xFFFFE9AE);
+        emblem.setTextSize(12f);
+        emblem.setTypeface(null, android.graphics.Typeface.BOLD);
+        updateEmblem("苏联", 1);
+        emblemPanel.addView(emblem, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        final LinearLayout.LayoutParams emblemLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(emblemDp));
+        emblemLp.topMargin = dp(6);
+        rightColumn.addView(emblemPanel, emblemLp);
+
+        final FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(
+                dp(columnDp), ViewGroup.LayoutParams.WRAP_CONTENT);
+        rightLp.gravity = Gravity.END | Gravity.TOP;
+        rightLp.topMargin = dp(topDp);
+        rightLp.rightMargin = dp(4);
+        root.addView(rightColumn, rightLp);
+
+        // ---- Bottom-left: the rank disc and the experience gauge.
+        final HudPanel rank = new HudPanel(this, HudSkin.RIVETS);
         rank.setOrientation(LinearLayout.HORIZONTAL);
         rank.setGravity(Gravity.CENTER_VERTICAL);
-        rank.setBackgroundColor(0xF21C2229);
-        rank.setPadding(dp(6), dp(4), dp(6), dp(4));
+        rank.setPadding(dp(5), dp(4), dp(8), dp(4));
+
         final TextView level = new TextView(this);
         level.setText("1");
         level.setGravity(Gravity.CENTER);
-        level.setTextColor(0xFFFFD873);
-        level.setTextSize(14f);
+        level.setTextColor(0xFF2A1C08);
+        level.setTextSize(15f);
         level.setTypeface(null, android.graphics.Typeface.BOLD);
-        final android.graphics.drawable.GradientDrawable ring =
-                new android.graphics.drawable.GradientDrawable();
-        ring.setShape(android.graphics.drawable.GradientDrawable.OVAL);
-        ring.setColor(0x33181114);
-        ring.setStroke(2, 0xFFC8A55A);
-        level.setBackground(ring);
-        rank.addView(level, new LinearLayout.LayoutParams(dp(26), dp(26)));
-        final android.widget.ProgressBar xp =
-                new android.widget.ProgressBar(this, null,
-                        android.R.attr.progressBarStyleHorizontal);
-        xp.setMax(100);
-        xp.setProgress(0);
-        xp.getProgressDrawable().setColorFilter(0xFFFFD873,
-                android.graphics.PorterDuff.Mode.SRC_IN);
-        final LinearLayout.LayoutParams xpParams = new LinearLayout.LayoutParams(
-                dp(110), dp(10));
-        xpParams.leftMargin = dp(6);
-        rank.addView(xp, xpParams);
+        final android.graphics.drawable.GradientDrawable disc =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0xFFFFE9A0, 0xFFD9A62E, 0xFF8A6410});
+        disc.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        disc.setStroke(Math.max(1, dp(1)), 0xFF3A2A10);
+        level.setBackground(disc);
+        rank.addView(level, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+        // Tick marks rather than a smooth bar: the retail gauge is a row of
+        // separate cells, which also reads better at this size.
+        final LinearLayout ticks = new LinearLayout(this);
+        ticks.setOrientation(LinearLayout.HORIZONTAL);
+        ticks.setGravity(Gravity.CENTER_VERTICAL);
+        final LinearLayout.LayoutParams ticksLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ticksLp.leftMargin = dp(6);
+        for (int i = 0; i < 16; ++i) {
+            final View tick = new View(this);
+            tick.setBackgroundColor(i == 0 ? 0xFFFFD873 : 0xFF2C3024);
+            final LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                    dp(3), dp(11));
+            tp.rightMargin = dp(2);
+            ticks.addView(tick, tp);
+        }
+        rank.addView(ticks, ticksLp);
+
         final FrameLayout.LayoutParams rankParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -775,7 +880,7 @@ public class TerrainViewerActivity extends Activity {
 
         MinimapView(android.app.Activity activity) {
             super(activity);
-            backing.setColor(0xF21C2229);
+            backing.setColor(0xFF0E100B);
             border.setColor(0xFFC8A55A);
             border.setStyle(Paint.Style.STROKE);
             border.setStrokeWidth(2f);
@@ -826,7 +931,15 @@ public class TerrainViewerActivity extends Activity {
             final float pad = dp(4);
             final float inner = Math.max(1f, w - pad * 2);
             canvas.drawRect(0, 0, w, h, backing);
-            canvas.drawRect(0, 0, w, h, border);
+            // Recessed lip: the map sits sunk into the brass frame, so a dark
+            // inner shadow runs just inside the rim before the brass hairline.
+            border.setColor(0xFF0A0C07);
+            border.setStrokeWidth(Math.max(1f, dp(1)));
+            canvas.drawRect(pad - dp(1), pad - dp(1),
+                    w - pad + dp(1), h - pad + dp(1), border);
+            border.setColor(0xFF9A8248);
+            border.setStrokeWidth(Math.max(1f, dp(0.8f)));
+            canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, border);
             // Scene is a square [-1..1]² but the map grid may be rectangular:
             // fit the bitmap into the square with its true scene extent.
             final int maxDim = Math.max(1, Math.max(mapW, mapH));
