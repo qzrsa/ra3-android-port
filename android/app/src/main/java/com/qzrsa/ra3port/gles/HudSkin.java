@@ -296,6 +296,176 @@ final class HudSkin {
         return new BitmapDrawable(null, bmp);
     }
 
+    // ---- Command-row keys -------------------------------------------------
+    //
+    // The foot of the retail sidebar carries three olive keys with flat crimson
+    // silhouettes: an open-end wrench (repair), a dollar sign (sell) and the
+    // radiation trefoil (special power). The packaged atlases only hold these
+    // as 31x32 thumbnails, and at command-row size the blow-up turns the
+    // wrench jaw and the trefoil blades into red mush, so all three are drawn.
+
+    /** Repair: a double open-end wrench lying across the key. */
+    static final int GLYPH_WRENCH = 0;
+    /** Sell: a heavy dollar sign. */
+    static final int GLYPH_DOLLAR = 1;
+    /** Special power: the radiation trefoil. */
+    static final int GLYPH_RAD = 2;
+
+    /**
+     * One command key: the same worn-olive raised plate as
+     * {@link #sellButton}, carrying a crimson glyph.
+     *
+     * @param wPx     pixel width of the key (the retail keys are slightly
+     *                wider than tall)
+     * @param hPx     pixel height
+     * @param density display density
+     * @param glyph   one of the {@code GLYPH_*} constants
+     */
+    static BitmapDrawable commandButton(int wPx, int hPx, float density,
+                                        int glyph) {
+        final int w = Math.max(10, wPx);
+        final int h = Math.max(10, hPx);
+        final float s = Math.min(w, h);
+        final Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(bmp);
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final float rOut = s * 0.19f;
+
+        // 1. Body: lit olive along the top, weathered into shadow at the foot.
+        p.setShader(new LinearGradient(0, 0, 0, h,
+                new int[]{0xFFBCC199, 0xFF878C5D, 0xFF474A2E},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(new RectF(0, 0, w, h), rOut, rOut, p);
+        p.setShader(null);
+
+        // 2. Rim: lit hairline, then the dark seam that milled metal shows.
+        final float rim = Math.max(1.2f, 0.055f * s);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1.4f, rim * 0.72f));
+        p.setColor(0xE8DEE0C4);
+        c.drawRoundRect(new RectF(rim * 0.5f, rim * 0.5f,
+                w - rim * 0.5f, h - rim * 0.5f), rOut, rOut, p);
+        p.setColor(0xD22A2C1C);
+        c.drawRoundRect(new RectF(rim, rim, w - rim, h - rim),
+                rOut * 0.85f, rOut * 0.85f, p);
+        p.setStyle(Paint.Style.FILL);
+
+        // 3. Inner face, a touch darker than the rim so the key reads raised.
+        final float ins = s * 0.10f;
+        final RectF face = new RectF(ins, ins, w - ins, h - ins);
+        final float rIn = s * 0.13f;
+        p.setColor(0xFF565A3A);
+        c.drawRoundRect(face, rIn, rIn, p);
+        p.setShader(new LinearGradient(0, ins, 0, ins + s * 0.30f,
+                new int[]{0x5A000000, 0x00000000}, null, Shader.TileMode.CLAMP));
+        c.drawRoundRect(face, rIn, rIn, p);
+        p.setShader(null);
+
+        // 4. The glyph, measured per-shape: the wrench lies across the key so
+        //    it is scaled off the width, the taller marks off the height.
+        final float cx = w * 0.5f;
+        final float cy = h * 0.5f;
+        switch (glyph) {
+            case GLYPH_WRENCH: drawWrench(c, p, cx, cy, w * 0.76f); break;
+            case GLYPH_DOLLAR: drawDollar(c, p, cx, cy, h * 0.74f); break;
+            default:           drawRad(c, p, cx, cy, h * 0.88f); break;
+        }
+
+        return new BitmapDrawable(null, bmp);
+    }
+
+    /** Crimson used by every command glyph. */
+    private static final int GLYPH_RED = 0xFFC0160A;
+
+    /** Flat crimson fill with a dark cut-line, so the glyph sits *in* the
+     * key rather than floating on it. */
+    private static void fillGlyph(Canvas c, Paint p, Path path, float size) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1f, 0.045f * size));
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setColor(0xFF2A0402);
+        c.drawPath(path, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(GLYPH_RED);
+        c.drawPath(path, p);
+    }
+
+    /** Double open-end wrench, jaws biting left and right.
+     *
+     * @param w overall width of the mark; the jaws are thick-walled with a
+     *          narrow bite, which is what separates a wrench from a figure
+     *          eight at 22dp
+     */
+    private static void drawWrench(Canvas c, Paint p, float cx, float cy,
+                                   float w) {
+        final float rOut = w * 0.190f;       // jaw outer radius
+        final float rIn = w * 0.052f;        // bore: a heavy wall, thin hole
+        final float shaft = w * 0.072f;      // half-height of the handle
+        final float jawX = w * 0.312f;       // jaw centres, handle between
+
+        final Path path = new Path();
+        final RectF bar = new RectF(cx - jawX, cy - shaft,
+                cx + jawX, cy + shaft);
+        path.addRoundRect(bar, shaft, shaft, Path.Direction.CW);
+        path.op(openJaw(cx - jawX, cy, rOut, rIn, 36f, 180f), Path.Op.UNION);
+        path.op(openJaw(cx + jawX, cy, rOut, rIn, 36f, 0f), Path.Op.UNION);
+        fillGlyph(c, p, path, w);
+    }
+
+    /** A ring with a wedge bitten out, its opening pointing at {@code dirDeg}. */
+    private static Path openJaw(float cx, float cy, float rOut, float rIn,
+                                float gapDeg, float dirDeg) {
+        final float half = gapDeg * 0.5f;
+        final Path path = new Path();
+        path.arcTo(new RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut),
+                dirDeg + half, 360f - gapDeg, true);
+        path.arcTo(new RectF(cx - rIn, cy - rIn, cx + rIn, cy + rIn),
+                dirDeg - half, -(360f - gapDeg), false);
+        path.close();
+        return path;
+    }
+
+    /** The dollar key. A single weight of stroke only - outlining a bold
+     * system glyph and filling it as well closes up the waist of the S. */
+    private static void drawDollar(Canvas c, Paint p, float cx, float cy,
+                                   float g) {
+        final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tp.setTypeface(android.graphics.Typeface.create(
+                android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD));
+        tp.setTextAlign(Paint.Align.CENTER);
+        tp.setTextSize(g * 1.30f);
+        tp.setStrokeJoin(Paint.Join.ROUND);
+        tp.setStrokeCap(Paint.Cap.ROUND);
+        final float baseline = cy - (tp.descent() + tp.ascent()) * 0.5f;
+        tp.setStrokeWidth(g * 0.090f);
+        tp.setColor(GLYPH_RED);
+        tp.setStyle(Paint.Style.STROKE);
+        c.drawText("$", cx, baseline, tp);
+        tp.setStyle(Paint.Style.FILL);
+        c.drawText("$", cx, baseline, tp);
+    }
+
+    /** Radiation trefoil: three 60-degree blades around a solid core, the
+     * blade roots sitting almost on the core as in the retail mark. */
+    private static void drawRad(Canvas c, Paint p, float cx, float cy,
+                                float g) {
+        final float rOut = g * 0.50f;
+        final float rIn = g * 0.225f;
+        final Path path = new Path();
+        for (int k = 0; k < 3; ++k) {
+            final float a0 = -90f + k * 120f;
+            path.arcTo(new RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut),
+                    a0 + 30f, 60f, true);
+            path.arcTo(new RectF(cx - rIn, cy - rIn, cx + rIn, cy + rIn),
+                    a0 + 90f, -60f, false);
+            path.close();
+        }
+        fillGlyph(c, p, path, g);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(GLYPH_RED);
+        c.drawCircle(cx, cy, g * 0.155f, p);
+    }
+
     /**
      * One arrow, pointing along {@code (ux,uy)} from the centre: a wide head
      * on a short shaft, with a shallow V bitten out of the tail.

@@ -59,6 +59,9 @@ public class BuildBar extends LinearLayout {
      * fills the panel - a fixed 54dp tile was wider than the whole column
      * once the column came down to a phone-sized share of the screen. */
     private final int tileDp;
+    /** Command-key width in dp: three keys share the row with the balance,
+     * so they stretch with the sidebar instead of leaving dead plate. */
+    private final int keyDp;
 
     private final TerrainRenderer renderer;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -183,6 +186,8 @@ public class BuildBar extends LinearLayout {
         this.renderer = renderer;
         // Grid padding is 4dp a side, each tile carries a 3dp right margin.
         tileDp = Math.max(30, (columnDp - 8 - GRID_COLS * GRID_GAP) / GRID_COLS);
+        // 7dp of row padding, two 2dp gaps, ~10dp gear and ~26dp of digits.
+        keyDp = Math.max(24, (columnDp - 7 - 2 - 10 - 26) / 3);
         IconSheets.load(context);
         setOrientation(VERTICAL);
 
@@ -192,23 +197,28 @@ public class BuildBar extends LinearLayout {
         cmd.setOrientation(HORIZONTAL);
         cmd.setGravity(Gravity.CENTER_VERTICAL);
         cmd.setPadding(dp(4), dp(2), dp(3), dp(2));
-        cmd.addView(hudIcon("wrench"));
-        cmd.addView(sellIcon());
-        cmd.addView(hudIcon("funds"));
+        // The retail key row: repair, sell, special power - three matching
+        // olive keys with crimson silhouettes, then the bare balance.
+        cmd.addView(commandKey(HudSkin.GLYPH_WRENCH, "维修：选中受损建筑后使用"));
+        cmd.addView(commandKey(HudSkin.GLYPH_DOLLAR, "出售：选中本方建筑后使用"));
+        cmd.addView(commandKey(HudSkin.GLYPH_RAD, "特殊能力：从左侧技能栏使用"));
         // Balance: the retail readout is bare digits on the plate, not a
         // prefixed coin line, and the $ glyph to its left already says it.
         creditsText = new TextView(context);
         creditsText.setTextColor(HudSkin.BRASS_LIT);
-        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        creditsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
         creditsText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         creditsText.setTypeface(null, android.graphics.Typeface.BOLD);
         cmd.addView(creditsText, new LinearLayout.LayoutParams(0,
                 LayoutParams.WRAP_CONTENT, 1f));
         final TextView gear = new TextView(context);
         gear.setText("⚙");
-        gear.setTextColor(HudSkin.BRASS_DIM);
-        gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        gear.setPadding(dp(2), 0, 0, 0);
+        // Kept as the only way into the settings sheet, but dimmed to a worn
+        // brass sliver: the retail row is three keys and bare digits, nothing
+        // else competing with the balance.
+        gear.setTextColor(0xFF7C7A58);
+        gear.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        gear.setPadding(dp(1), 0, 0, 0);
         gear.setOnClickListener(v -> {
             if (settingsListener != null) settingsListener.run();
         });
@@ -278,47 +288,31 @@ public class BuildBar extends LinearLayout {
     }
 
     /**
-     * The sell button, painted at command-row resolution.
+     * One key from the retail command row.
      *
-     * <p>Not taken from the atlas: the only copy is a 31x32 thumbnail, and at
-     * 22dp that is a 2x blow-up in which the arrowheads smear into the plate
-     * edge. {@link HudSkin#sellButton} redraws the same artwork vector-crisp.
+     * <p>All three are painted by {@link HudSkin#commandButton} rather than
+     * sampled: the packaged copies are 31x32 thumbnails, and at this size the
+     * wrench jaw, the dollar stroke and the trefoil blades all smear into the
+     * plate. Sized a shade wider than tall, as the retail keys are.
      */
-    private View sellIcon() {
+    private View commandKey(int glyph, final String label) {
         final ImageView iv = new ImageView(getContext());
-        final int px = dp(22);
-        iv.setImageDrawable(HudSkin.sellButton(px,
-                getResources().getDisplayMetrics().density));
+        final int hPx = dp(22);
+        final int wPx = dp(keyDp);
+        iv.setImageDrawable(HudSkin.commandButton(wPx, hPx,
+                getResources().getDisplayMetrics().density, glyph));
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px, px);
-        lp.rightMargin = dp(2);
+        final LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(wPx, hPx);
+        // No gap at all: the retail keys butt up, their rounded corners
+        // leaving the only seam.
+        lp.rightMargin = 0;
         iv.setLayoutParams(lp);
+        iv.setOnClickListener(v -> {
+            android.util.Log.i("ra3port", "cmd key " + glyph + " -> " + label);
+            toastLine(label);
+        });
         return iv;
-    }
-
-    /** One command-row glyph from the retail skin, or a text fallback. */
-    private View hudIcon(String name) {
-        final Bitmap tile = IconSheets.hud(getContext(), name);
-        if (tile != null) {
-            final ImageView iv = new ImageView(getContext());
-            iv.setImageBitmap(tile);
-            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    dp(22), dp(22));
-            lp.rightMargin = dp(2);
-            iv.setLayoutParams(lp);
-            return iv;
-        }
-        final TextView t = new TextView(getContext());
-        switch (name) {
-            case "wrench": t.setText("🔧"); break;
-            case "sellX": t.setText("✖"); t.setTextColor(0xFFC43B3B); break;
-            case "funds": t.setText("$"); t.setTextColor(HudSkin.BRASS_LIT); break;
-            default: t.setText("⚡"); t.setTextColor(0xFF8FB8E8); break;
-        }
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        t.setPadding(0, 0, dp(4), 0);
-        return t;
     }
 
     /** Side id as the renderer's team index. */
