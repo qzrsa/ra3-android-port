@@ -280,14 +280,15 @@ def label(name: str) -> str:
     return tail
 
 
-def display_names(csf_path: str) -> dict:
-    """{TYPE_UPPER: localised name} from `gamestrings.csf`'s `NAME:<TYPE>` labels.
+def csf_by_prefix(csf_path: str, prefix: str) -> dict:
+    """{TYPE_UPPER: text} for every `gamestrings.csf` label under `prefix`.
 
     The game itself joins object -> display string the same way: the label is
     the type name upper cased, so `AlliedBarracks` is `NAME:ALLIEDBARRACKS`
-    (新兵训练营). Only 129 of the 505 objects carry one, which is not a gap in
-    the parsing - the rest are debris, upgrades and scripted props that never
-    show a name on screen. See `docs/CSF_STRINGS.md`.
+    (新兵训练营) and `DESC:ALLIEDBARRACKS` is its flavour text. Only 129 of the
+    505 objects carry a name, which is not a gap in the parsing - the rest are
+    debris, upgrades and scripted props that never show a name on screen.
+    See `docs/CSF_STRINGS.md`.
     """
     if not csf_path:
         return {}
@@ -297,9 +298,13 @@ def display_names(csf_path: str) -> dict:
     _version, labels = csf.read(csf_path)
     out = {}
     for name, values in labels:
-        if name.startswith("NAME:") and values:
-            out[name[len("NAME:"):]] = csf.decode(values[0])
+        if name.startswith(prefix) and values:
+            out[name[len(prefix):]] = csf.decode(values[0])
     return out
+
+
+def display_names(csf_path: str) -> dict:
+    return csf_by_prefix(csf_path, "NAME:")
 
 
 def weapons_for(name: str, weapons) -> list:
@@ -621,16 +626,18 @@ def main():
         can_build = buildables(args.manifest)
         weapons = weapon_names(args.manifest)
         zh = display_names(args.csf) if args.csf else {}
+        desc = csf_by_prefix(args.csf, "DESC:") if args.csf else {}
         with open(args.stats, "w", encoding="utf-8") as fh:
             fh.write("# type\thp\tcost\ttime\tconstructible\tside\tkind\ttech"
-                     "\tweapons\tlabel\tzh\n")
+                     "\tweapons\tlabel\tzh\tdesc\n")
             for name, hp, cost, time in rows:
                 side, kind, tech = classify(name)
                 wl = ",".join(weapons_for(name, weapons))
-                fh.write("%s\t%g\t%g\t%g\t%d\t%s\t%s\t%d\t%s\t%s\t%s\n"
+                fh.write("%s\t%g\t%g\t%g\t%d\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n"
                          % (name.lower(), hp or 0, cost or 0, time or 0,
                             1 if name in can_build else 0, side, kind, tech, wl,
-                            label(name), zh.get(name.upper(), "")))
+                            label(name), zh.get(name.upper(), ""),
+                            desc.get(name.upper(), "")))
         matched = sum(1 for name, _hp, _cost, _time in rows
                       if name.upper() in zh)
         print("wrote %s%s" % (args.stats,

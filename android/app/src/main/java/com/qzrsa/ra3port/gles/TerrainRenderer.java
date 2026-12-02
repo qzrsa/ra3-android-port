@@ -2126,9 +2126,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final int unit = selectedList[0];
             final String type = unitTypeName(unit);
             final String hp = hpText(unit);
-            return String.format(Locale.US, "选中 #%d %s%s%s", unit,
+            final String desc = GameData.description(type);
+            return String.format(Locale.US, "选中 #%d %s%s%s%s", unit,
                     GameData.display(type),
-                    hp.isEmpty() ? "" : " · HP " + hp, unitStats(type));
+                    hp.isEmpty() ? "" : " · HP " + hp, unitStats(type),
+                    desc.isEmpty() ? "" : "\n" + desc);
         }
         final java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
         float totalHp = 0f;
@@ -2355,8 +2357,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             setSingleSelection(unit);
             Log.i("ra3port", "order: selected instance " + unit + " (" + unitTypeName(unit) + ")");
             final String type = unitTypeName(unit);
-            return String.format(Locale.US, "选中 #%d %s%s", unit,
-                    GameData.display(type), unitStats(type));
+            final String desc = GameData.description(type);
+            return String.format(Locale.US, "选中 #%d %s%s%s", unit,
+                    GameData.display(type), unitStats(type),
+                    desc.isEmpty() ? "" : "\n" + desc);
         }
         if (selectedCount == 0) return null;
         final float[] ground = groundPoint(screenX, screenY);

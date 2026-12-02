@@ -94,7 +94,9 @@ adb push gamedata.txt /sdcard/Android/data/com.qzrsa.ra3port/files/gamedata.txt
 
 ## 5. 还能接着用
 
-- `DESC:` 是单位说明文，可以直接接到选中面板的第二行。
+- `DESC:` 是单位说明文，可以直接接到选中面板的第二行。——已接（V40.5）：
+  `--stats` 多导第 12 列 `desc`，`GameData.description()` 进选中信息，
+  截图 `docs/selection-desc.png`。
 - `TOOLTIP:` 给按钮做长按提示。
 - `HOTKEYNAME:` 是热键名，做键位映射时要。
 - `GUI:` 里有原版按钮文案（`GUI:BUILD` 之类），比自造的界面词更贴近原作。

@@ -2152,3 +2152,13 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
 测试时踩的两个坑记录在案：地图预置单位开场就混战，gallery 单位 8 秒内就会被
 打沉，命令要抢在 5 秒内下完；两次 `input tap` 间隔小于 320ms 会触发双击重置，
 把第二次点击吞掉。
+
+## V40.5：单位说明
+
+`DESC:<类型名大写>` 与 `NAME:` 同一命名规则（703 条），`--stats` 多导第 12 列，
+`GameData.description()` 接进选中信息第二行。守护者坦克选中后显示
+「坚固的战斗坦克，能够有效击退敌方装甲并精准重创敌方弱点。」
+（截图 `docs/selection-desc.png`）。
+
+中途发现选中信息有两份拼串代码（`commandAt` 与 `getUnitSelectionInfo`），只改
+一份时另一份照旧——这次顺手统一都走 desc。

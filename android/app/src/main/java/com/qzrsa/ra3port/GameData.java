@@ -48,6 +48,8 @@ public final class GameData {
          * object has no {@code NAME:} label (debris, upgrades, scripted props).
          */
         public String zh = "";
+        /** Localised flavour text from the {@code DESC:} label, empty if absent. */
+        public String desc = "";
 
         Row(String type) {
             this.type = type;
@@ -95,6 +97,7 @@ public final class GameData {
                     row.label = parts.length > 9 && !parts[9].trim().isEmpty()
                             ? parts[9].trim() : row.type;
                     if (parts.length > 10) row.zh = parts[10].trim();
+                    if (parts.length > 11) row.desc = parts[11].trim();
                     ROWS.put(row.type, row);
                     ++rows;
                 } catch (NumberFormatException ignored) {
@@ -122,6 +125,15 @@ public final class GameData {
         final Row r = row(type);
         if (r == null) return type == null ? "" : type;
         return r.zh.isEmpty() ? r.label : r.zh;
+    }
+
+    /**
+     * Flavour text to show under a selection, from the {@code DESC:} label.
+     * Empty when the type has none, so callers can skip the line entirely.
+     */
+    public static String description(String type) {
+        final Row r = row(type);
+        return r == null ? "" : r.desc;
     }
 
     /** Max health, or 0 when this type has no definition. */
