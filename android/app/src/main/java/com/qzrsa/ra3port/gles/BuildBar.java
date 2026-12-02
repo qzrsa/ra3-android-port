@@ -305,6 +305,18 @@ public class BuildBar extends LinearLayout {
                 affordable ? GOLD : 0x55C8A55A);
         b.setBackground(tile);
         b.setOnClickListener(v -> start(row));
+        // Long-press: the game's own flavour text (CSF DESC:<TYPE>), the
+        // same line the selection info shows on the battlefield.
+        final String tip = GameData.description(row.type);
+        b.setLongClickable(true);
+        b.setOnLongClickListener(v -> {
+            android.widget.Toast t = android.widget.Toast.makeText(getContext(),
+                    tip.isEmpty() ? nameOf(row.type) : nameOf(row.type) + "\n" + tip,
+                    android.widget.Toast.LENGTH_LONG);
+            t.setGravity(android.view.Gravity.CENTER, 0, dp(120));
+            t.show();
+            return true;
+        });
         final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 dp(88), LayoutParams.MATCH_PARENT);
         lp.rightMargin = dp(6);

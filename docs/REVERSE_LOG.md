@@ -2285,3 +2285,15 @@ JapanAntiVehicleVehicleTech1`，状态栏「攻击 海啸坦克 ×1」，下一�
   邻格边缘的 bug。
 - 实机验证：Attack Drone 按钮显示清晰白色无人机剪影
   （docs/v42_attack_drone.png）。
+
+## V43：长按提示
+
+- 原计划接 CSF `TOOLTIP:`（379 条），实际排查全是联机大厅/菜单 UI 提示，
+  单位说明没有 TOOLTIP 键；`DIALOGEVENT:MAIN_<单位>` 是教学关语音长文案，
+  只覆盖 21 个单位。
+- 改用现成的 `DESC:<类型>`（108/119 覆盖，gamedata.txt 第 12 列，
+  `GameData.Row.desc` V40.5 已加载）——`BuildBar` 按钮加
+  `OnLongClickListener`，长按弹 Toast（标题=显示名，正文=desc，
+  屏中偏下位置，LENGTH_LONG）。
+- 实机验证：长按谭雅按钮弹出「谭雅 / 一名使用双自动手枪和炸药，可歼灭
+  小规模…」（docs/v43_tooltip.png）。
