@@ -15,7 +15,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.qzrsa.ra3port.Economy;
 import com.qzrsa.ra3port.NativeBridge;
+import com.qzrsa.ra3port.Rank;
 
 /**
  * Displays a native-decoded RA3 map as an interactive GLES scene: terrain mesh
@@ -68,9 +70,125 @@ public class TerrainViewerActivity extends Activity {
     private float boxY0;
     private SelectionOverlay boxOverlay;
     private MinimapView minimap;
+    private AbilityBar abilityBar;
+    private TextView levelText;
+    private TextView xpText;
+    private View[] rankTicks;
+    /** Ticks in the bottom-left experience gauge. */
+    private static final int RANK_TICKS = 12;
+    /** Kills already paid out as experience, so a poll only banks the delta. */
+    private int bankedKills;
+    private final android.os.Handler hud = new android.os.Handler(
+            android.os.Looper.getMainLooper());
 
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** Side index of the open tab, matching the renderer's team ids. */
+    private int sideIndex() {
+        if (buildBar == null) return 0;
+        switch (buildBar.side()) {
+            case "soviet": return 1;
+            case "japan": return 2;
+            default: return 0;
+        }
+    }
+
+    /**
+     * Banks the commander's kill experience and repaints the rank gauge.
+     *
+     * <p>Kills are counted by the renderer per side; only the delta since the
+     * last poll is paid out, so the total can never double-count.
+     */
+    private final Runnable progressTick = new Runnable() {
+        @Override
+        public void run() {
+            if (renderer != null) {
+                final int killed = renderer.killsOf(sideIndex());
+                if (killed > bankedKills) {
+                    Rank.add((killed - bankedKills) * 120);
+                    bankedKills = killed;
+                }
+            }
+            refreshRank();
+            hud.postDelayed(this, 500);
+        }
+    };
+
+    private void refreshRank() {
+        if (levelText == null || rankTicks == null) return;
+        final int lv = Rank.level();
+        final Object tag = levelText.getTag();
+        if (!(tag instanceof Integer) || (Integer) tag != lv) {
+            levelText.setTag(lv);
+            levelText.setText(String.valueOf(lv));
+        }
+        if (xpText != null) xpText.setText(Rank.readout());
+        final int lit = Math.round(RANK_TICKS * Rank.progress());
+        for (int i = 0; i < rankTicks.length; ++i) {
+            rankTicks[i].setBackgroundColor(i < lit ? 0xFFFFD873 : 0xFF2C3024);
+        }
+    }
+
+    /**
+     * Resolves an armed commander power at the tapped point. The money is only
+     * spent once a valid target exists, so a mis-tap costs nothing.
+     */
+    private void castAbility(int index, float sx, float sy) {
+        if (renderer == null || abilityBar == null) return;
+        final float[] ground = renderer.groundAt(sx, sy);
+        if (ground == null) {
+            abilityBar.clearArmed();
+            pickedInfo = "目标点不在战场上";
+            applyInfo();
+            return;
+        }
+        final int side = sideIndex();
+        String paraUnit = null;
+        if (index == 0) {
+            paraUnit = renderer.firstWithMesh(
+                    AbilityBar.paraCandidates(buildBar.side()));
+            if (paraUnit == null) {
+                abilityBar.clearArmed();
+                pickedInfo = "本图模型包没有可空降的步兵";
+                applyInfo();
+                return;
+            }
+        }
+        // Payment after the target checks: a mis-tap or a missing mesh must
+        // not cost the player anything.
+        if (!abilityBar.fire(index)) {
+            pickedInfo = "资金不足，无法施放" + AbilityBar.NAMES[index];
+            applyInfo();
+            return;
+        }
+        switch (index) {
+            case 0: {
+                // Three riflemen on the marker, spread so they do not spawn
+                // inside each other.
+                for (int k = 0; k < 3; ++k) {
+                    final float a = k * 2.094f;
+                    renderer.requestSpawnAt(paraUnit, side,
+                            ground[0] + (float) Math.cos(a) * 0.02f,
+                            ground[1] + (float) Math.sin(a) * 0.02f);
+                }
+                pickedInfo = "空降部队抵达";
+                break;
+            }
+            case 1: {
+                final int hits = renderer.strikeAt(ground[0], ground[1],
+                        0.12f, 300f, side);
+                pickedInfo = "定点轰炸命中 " + hits + " 个目标";
+                break;
+            }
+            default: {
+                final int n = renderer.healAt(ground[0], ground[1], 0.15f, 400f, side);
+                pickedInfo = "战地维修 " + n + " 个单位";
+                break;
+            }
+        }
+        applyInfo();
     }
 
     /** One of the two square switches the retail HUD keeps left of the map. */
@@ -330,6 +448,13 @@ public class TerrainViewerActivity extends Activity {
                 dp(20), ViewGroup.LayoutParams.MATCH_PARENT));
 
         final PowerBar power = new PowerBar(this);
+        buildBar.setPowerBar(power);
+        power.setOnClickListener(v -> {
+            final android.widget.Toast t = android.widget.Toast.makeText(this,
+                    power.readout(), android.widget.Toast.LENGTH_SHORT);
+            t.setGravity(Gravity.CENTER, 0, dp(60));
+            t.show();
+        });
         final LinearLayout.LayoutParams powerLp = new LinearLayout.LayoutParams(
                 dp(8), ViewGroup.LayoutParams.MATCH_PARENT);
         powerLp.leftMargin = dp(3);
@@ -359,20 +484,39 @@ public class TerrainViewerActivity extends Activity {
         rank.setGravity(Gravity.CENTER_VERTICAL);
         rank.setPadding(dp(5), dp(4), dp(8), dp(4));
 
-        final TextView level = new TextView(this);
-        level.setText("1");
-        level.setGravity(Gravity.CENTER);
-        level.setTextColor(0xFF2A1C08);
-        level.setTextSize(15f);
-        level.setTypeface(null, android.graphics.Typeface.BOLD);
+        levelText = new TextView(this);
+        levelText.setText("1");
+        levelText.setGravity(Gravity.CENTER);
+        levelText.setTextColor(0xFF2A1C08);
+        levelText.setTextSize(15f);
+        levelText.setTypeface(null, android.graphics.Typeface.BOLD);
         final android.graphics.drawable.GradientDrawable disc =
                 new android.graphics.drawable.GradientDrawable(
                         android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
                         new int[]{0xFFFFE9A0, 0xFFD9A62E, 0xFF8A6410});
         disc.setShape(android.graphics.drawable.GradientDrawable.OVAL);
         disc.setStroke(Math.max(1, dp(1)), 0xFF3A2A10);
-        level.setBackground(disc);
-        rank.addView(level, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        levelText.setBackground(disc);
+        rank.addView(levelText, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+        // Right of the disc: the experience figure and the segmented gauge,
+        // both driven by Rank - the gauge is not a decorative tick strip.
+        final LinearLayout gauge = new LinearLayout(this);
+        gauge.setOrientation(LinearLayout.VERTICAL);
+        gauge.setGravity(Gravity.CENTER_VERTICAL);
+        final LinearLayout.LayoutParams gaugeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        gaugeLp.leftMargin = dp(6);
+
+        xpText = new TextView(this);
+        xpText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 8f);
+        xpText.setTextColor(HudSkin.BRASS_LIT);
+        xpText.setTypeface(null, android.graphics.Typeface.BOLD);
+        xpText.setText("0 / 600");
+        gauge.addView(xpText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Tick marks rather than a smooth bar: the retail gauge is a row of
         // separate cells, which also reads better at this size.
@@ -382,16 +526,27 @@ public class TerrainViewerActivity extends Activity {
         final LinearLayout.LayoutParams ticksLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        ticksLp.leftMargin = dp(6);
-        for (int i = 0; i < 16; ++i) {
+        ticksLp.topMargin = dp(2);
+        rankTicks = new View[RANK_TICKS];
+        for (int i = 0; i < RANK_TICKS; ++i) {
             final View tick = new View(this);
-            tick.setBackgroundColor(i == 0 ? 0xFFFFD873 : 0xFF2C3024);
+            tick.setBackgroundColor(0xFF2C3024);
             final LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                    dp(3), dp(11));
+                    dp(3), dp(9));
             tp.rightMargin = dp(2);
             ticks.addView(tick, tp);
+            rankTicks[i] = tick;
         }
-        rank.addView(ticks, ticksLp);
+        gauge.addView(ticks, ticksLp);
+        rank.addView(gauge, gaugeLp);
+        rank.setOnClickListener(v -> {
+            final android.widget.Toast t = android.widget.Toast.makeText(this,
+                    String.format(java.util.Locale.US, "等级 %d · %s · 累计经验 %d",
+                            Rank.level(), Rank.readout(), Rank.xp()),
+                    android.widget.Toast.LENGTH_SHORT);
+            t.setGravity(Gravity.CENTER, 0, dp(60));
+            t.show();
+        });
 
         final FrameLayout.LayoutParams rankParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -400,7 +555,27 @@ public class TerrainViewerActivity extends Activity {
         rankParams.leftMargin = dp(6);
         rankParams.bottomMargin = dp(6);
         root.addView(rank, rankParams);
+
+        // ---- Commander powers, as a strip on the left edge above the rank
+        // gauge. Armed abilities wait for the next tap on the map.
+        abilityBar = new AbilityBar(this);
+        abilityBar.setListener(index -> {
+            pickedInfo = "选择目标：" + AbilityBar.NAMES[index];
+            applyInfo();
+        });
+        abilityBar.setSide(buildBar.side());
+        buildBar.setSideListener((id, index, label) -> abilityBar.setSide(id));
+        final FrameLayout.LayoutParams abLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        abLp.gravity = Gravity.START | Gravity.BOTTOM;
+        abLp.leftMargin = dp(6);
+        abLp.bottomMargin = dp(46);
+        root.addView(abilityBar, abLp);
+
         setContentView(root);
+        refreshRank();
+        hud.post(progressTick);
         // RA3 is a fullscreen game: hide the status and navigation bars and
         // keep them hidden; the sticky-immersive flag reapplies after each
         // system reveal (a toast, a notification) without resizing the GL
@@ -507,6 +682,13 @@ public class TerrainViewerActivity extends Activity {
                                     applyInfo();
                                     return true;
                                 }
+                            }
+                            // An armed commander power eats the tap: the
+                            // point the player picked is the target.
+                            if (abilityBar != null && abilityBar.armed() >= 0) {
+                                castAbility(abilityBar.armed(),
+                                        event.getX(), event.getY());
+                                return true;
                             }
                             // A tap that lands on a unit (or while units are
                             // selected) is an order, not an object pick.
@@ -753,7 +935,9 @@ public class TerrainViewerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        hud.removeCallbacksAndMessages(null);
         if (buildBar != null) buildBar.dispose();
+        if (abilityBar != null) abilityBar.dispose();
         super.onDestroy();
     }
 

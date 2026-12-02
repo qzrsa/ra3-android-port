@@ -8,6 +8,8 @@ Positions below were verified pixel-by-pixel against the decoded atlases
   sellX   atlas 001 (3,36)    31x32   retail sell button (red X on olive plate)
   funds   atlas 002 (1,1)     83x81   retail credits glyph ($)
   power   atlas 074 (86,84)   82x82   retail power-off glyph (orange bolt)
+  bombard atlas 072 (1,193)  60x60   ability tile: strike marker onto ground
+  shock   atlas 074 (129,129) 60x60   ability tile: electric discharge
 
 The sell tile is the whole little button, frame included: cropping from y=30
 (the old box) caught the black plate above it, which is what put a dark bar
@@ -30,6 +32,10 @@ TILES = {
     "sellX": (1, 3, 36, 31, 32),
     "funds": (2, 1, 1, 83, 81),
     "power": (74, 86, 84, 82, 82),
+    # Commander-power tiles, picked out of the red ability set: a drop marker
+    # over cargo for the paradrop and a blast streak for the artillery call.
+    "bombard": (72, 1, 193, 60, 60),
+    "shock": (74, 129, 129, 60, 60),
 }
 
 

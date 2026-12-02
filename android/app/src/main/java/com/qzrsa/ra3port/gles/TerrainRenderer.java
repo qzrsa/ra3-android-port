@@ -1568,6 +1568,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private float combatClock;
     private boolean combatOn = true;
     private int kills;
+    /** Kills credited to each side, index 0 allied / 1 soviet / 2 japan. */
+    private final int[] killsByTeam = new int[3];
     private int shotsLogged;
     /**
      * Instance index each unit was told to attack, or -1 for "pick your own".
@@ -1688,6 +1690,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHarvNode = new int[n];
         unitHarvHold = new float[n];
         kills = 0;
+        java.util.Arrays.fill(killsByTeam, 0);
         tracerCount = 0;
         for (int i = 0; i < n; ++i) {
             resetCombatSlot(i);
@@ -1736,6 +1739,108 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private String hpText(int i) {
         if (unitHp == null || i < 0 || i >= unitHp.length || unitHpMax[i] <= 0f) return "";
         return String.format(Locale.US, "%.0f/%.0f", unitHp[i], unitHpMax[i]);
+    }
+
+    /** Kills credited to one side, for the commander's experience. */
+    public int killsOf(int team) {
+        return team >= 0 && team < killsByTeam.length ? killsByTeam[team] : 0;
+    }
+
+    /**
+     * Supply and demand of one side's standing structures, in the guide's
+     * power units, as {@code {provided, consumed}}.
+     *
+     * <p>Read from the instances rather than tracked as a counter: a structure
+     * that is destroyed or a plant still in the queue then cannot leave the
+     * grid out of step with the battlefield.
+     */
+    public int[] powerOf(int team) {
+        int provided = 0;
+        int consumed = 0;
+        if (unitHp != null && unitTeam != null) {
+            for (int i = 0; i < instanceCount; ++i) {
+                if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+                final int p = com.qzrsa.ra3port.Power.of(unitTypeName(i));
+                if (p > 0) provided += p;
+                else consumed -= p;
+            }
+        }
+        return new int[]{provided, consumed};
+    }
+
+    /** True when the loaded model pack can draw this type. */
+    public boolean hasMesh(String type) {
+        return type != null && modelIndexForIgnoreCase(type) >= 0;
+    }
+
+    /**
+     * First candidate the pack can actually draw.
+     *
+     * <p>Commander powers spawn real objects, and a campaign pack only ships
+     * the models its map needs - a paradrop of a type with no mesh would
+     * silently deliver nothing, so the caller asks first.
+     */
+    public String firstWithMesh(String[] types) {
+        if (types == null) return null;
+        for (String t : types) {
+            if (hasMesh(t)) return t;
+        }
+        return null;
+    }
+
+    /** World point under a screen pixel, or null when the ray misses the map. */
+    public float[] groundAt(float screenX, float screenY) {
+        return groundPoint(screenX, screenY);
+    }
+
+    /**
+     * Commander power: hits every unit of another side inside {@code radius}.
+     * Returns how many were caught, which is what the toast reports.
+     */
+    public int strikeAt(float x, float z, float radius, float damage, int byTeam) {
+        int hits = 0;
+        if (unitHp == null) return 0;
+        final float r2 = radius * radius;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+            final float dx = instanceData[i * 5 + 1] - x;
+            final float dz = instanceData[i * 5 + 3] - z;
+            if (dx * dx + dz * dz > r2) continue;
+            applyDamage(i, damage, byTeam);
+            ++hits;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "power strike %.3f,%.3f r %.3f -> %d hits", x, z, radius, hits));
+        return hits;
+    }
+
+    /** Commander power: repairs friendly units inside {@code radius}. */
+    public int healAt(float x, float z, float radius, float amount, int team) {
+        int healed = 0;
+        if (unitHp == null) return 0;
+        final float r2 = radius * radius;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitHp[i] >= unitHpMax[i]) continue;
+            final float dx = instanceData[i * 5 + 1] - x;
+            final float dz = instanceData[i * 5 + 3] - z;
+            if (dx * dx + dz * dz > r2) continue;
+            unitHp[i] = Math.min(unitHpMax[i], unitHp[i] + amount);
+            ++healed;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "power repair %.3f,%.3f -> %d units", x, z, healed));
+        return healed;
+    }
+
+    /** Delivery that lands at a chosen point instead of the camera target. */
+    public void requestSpawnAt(String type, int team, float x, float z) {
+        if (type == null || type.isEmpty()) return;
+        synchronized (pendingSpawns) {
+            pendingSpawns.add(team + "|" + type.toLowerCase(Locale.US)
+                    + "|" + x + "|" + z);
+        }
     }
 
     /**
@@ -1824,7 +1929,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             addTracer(ax, ay + 0.030f, az,
                     instanceData[best * 5 + 1], instanceData[best * 5 + 2] + 0.030f,
                     instanceData[best * 5 + 3]);
-            applyDamage(best, dmg);
+            applyDamage(best, dmg, unitTeam[i]);
             if (w.radius > 0f) {
                 final float r2 = (w.radius * modelScale) * (w.radius * modelScale);
                 for (int j = 0; j < n; ++j) {
@@ -1833,7 +1938,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     final float dx = instanceData[j * 5 + 1] - instanceData[best * 5 + 1];
                     final float dz = instanceData[j * 5 + 3] - instanceData[best * 5 + 3];
                     if (dx * dx + dz * dz <= r2) {
-                        applyDamage(j, w.damage * WeaponData.multiplier(unitTypeName(j), w.damageType));
+                        applyDamage(j, w.damage * WeaponData.multiplier(unitTypeName(j), w.damageType),
+                                unitTeam[i]);
                     }
                 }
             }
@@ -1841,6 +1947,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     private void applyDamage(int idx, float dmg) {
+        applyDamage(idx, dmg, -1);
+    }
+
+    /**
+     * @param byTeam side that pulled the trigger (0/1/2), or -1 for damage the
+     *               map itself dealt - the per-side tally is what the commander
+     *               earns experience from, so it must not credit neutral kills.
+     */
+    private void applyDamage(int idx, float dmg, int byTeam) {
         if (unitHp == null || idx < 0 || idx >= unitHp.length || dmg <= 0f) return;
         if (unitDead[idx] || unitHp[idx] <= 0f) return;
         unitHp[idx] -= dmg;
@@ -1848,6 +1963,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHp[idx] = 0f;
         unitDead[idx] = true;
         ++kills;
+        if (byTeam >= 0 && byTeam < killsByTeam.length) ++killsByTeam[byTeam];
         // Drop it below the map: cheaper than splicing the instance array and
         // it stays culled by the terrain.
         instanceData[idx * 5 + 2] = -50f;
@@ -1994,18 +2110,27 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 entry = pendingSpawns.poll();
             }
             if (entry == null) return;
-            final int bar = entry.indexOf('|');
-            if (bar < 0) {
+            final String[] parts = entry.split("\\|", 4);
+            if (parts.length < 2) {
                 spawnUnit(entry, -1);
                 continue;
             }
             int team = -1;
             try {
-                team = Integer.parseInt(entry.substring(0, bar));
+                team = Integer.parseInt(parts[0]);
             } catch (NumberFormatException ignored) {
                 team = -1;
             }
-            spawnUnit(entry.substring(bar + 1), team);
+            if (parts.length >= 4) {
+                try {
+                    spawnUnit(parts[1], team,
+                            Float.parseFloat(parts[2]), Float.parseFloat(parts[3]));
+                    continue;
+                } catch (NumberFormatException ignored) {
+                    // fall through to the camera-centred drop
+                }
+            }
+            spawnUnit(parts[1], team);
         }
     }
 
@@ -2019,6 +2144,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * reuse a slot.
      */
     private void spawnUnit(String type, int team) {
+        spawnUnit(type, team, Float.NaN, Float.NaN);
+    }
+
+    /** @param ox landing point, {@code NaN} to drop on the camera target. */
+    private void spawnUnit(String type, int team, float ox, float oz) {
         if (instanceData == null || modelPass == null || !modelPass.ready()) return;
         final int model = modelIndexForIgnoreCase(type);
         if (model < 0) {
@@ -2032,8 +2162,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // not to intersect.
         final float radius = Math.max(0.012f,
                 modelPass.radiusOf(model) * modelScale * 2.5f);
-        final float x = targetX + (float) Math.cos(angle) * radius;
-        final float z = targetZ + (float) Math.sin(angle) * radius;
+        final float cx = Float.isNaN(ox) ? targetX : ox;
+        final float cz = Float.isNaN(oz) ? targetZ : oz;
+        final float x = cx + (float) Math.cos(angle) * radius;
+        final float z = cz + (float) Math.sin(angle) * radius;
         final float y = groundY(x, z) + SPAWN_LIFT;
         final int old = instanceCount;
         ensureUnitArrays(old);

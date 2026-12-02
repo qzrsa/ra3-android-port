@@ -2,7 +2,6 @@ package com.qzrsa.ra3port.gles;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,15 +16,10 @@ import android.widget.TextView;
 
 import com.qzrsa.ra3port.Economy;
 import com.qzrsa.ra3port.GameData;
+import com.qzrsa.ra3port.Rank;
 
-import org.json.JSONObject;
-
-import java.io.InputStream;
-import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 /**
  * The build block, laid out like the retail RA3 command panel: a command row
@@ -54,16 +48,8 @@ public class BuildBar extends LinearLayout {
     private static final int[] SIDE_ACCENT = {0xFF4F88C8, 0xFFC43B3B, 0xFFB0413E};
     private static final int ORANGE = 0xFFE8912E;
 
-    // Official RA3 command-bar icons, cut from the retail PackedImages_NNN
-    // atlases (see tools/build_icons.py). One 106x106 RGBA tile per type.
-    private static final int TILE_PX = 106;
-    private static Bitmap iconSheet;
-    private static final Map<String, int[]> ICON_MAP = new HashMap<>();
-
-    // Retail command-row glyphs (wrench / sell / funds / power), cut from the
-    // same atlases - see tools/build_hud_skin.py.
-    private static Bitmap hudSheet;
-    private static final Map<String, int[]> HUD_MAP = new HashMap<>();
+    // Both retail sheets (unit cameos and command glyphs) come from
+    // IconSheets, which the ability bar shares.
 
     /** Three columns of square tiles, as the retail grid shows. */
     private static final int GRID_COLS = 3;
@@ -81,6 +67,12 @@ public class BuildBar extends LinearLayout {
     private final View progressFill;
     private final LinearLayout tabs;
     private Runnable settingsListener;
+    private PowerBar powerBar;
+    /** Last grid reading for the open side, refreshed with the balance. */
+    private int powerProvided;
+    private int powerConsumed;
+    private int lastPowerProvided = -1;
+    private int lastPowerConsumed = -1;
 
     private String side = SIDES[0];
     private String producing;
@@ -94,6 +86,21 @@ public class BuildBar extends LinearLayout {
         void onSideChanged(String id, int index, String label);
     }
 
+    /** Hands the power gauge over so the bar follows the standing base. */
+    public void setPowerBar(PowerBar p) {
+        powerBar = p;
+    }
+
+    /** Side id currently open in the tabs: "allied", "soviet" or "japan". */
+    public String side() {
+        return side;
+    }
+
+    /** True while the base draws more than it makes: production crawls. */
+    private boolean lowPower() {
+        return powerConsumed > powerProvided;
+    }
+
     public void setSideListener(SideListener l) {
         sideListener = l;
         if (l != null) l.onSideChanged(side, 0, SIDE_LABELS[0]);
@@ -103,7 +110,9 @@ public class BuildBar extends LinearLayout {
         @Override
         public void run() {
             if (producing == null) return;
-            produceLeft -= TICK_MS / 1000f;
+            // RA3 halves-ish production under a brown-out; 0.6x keeps the
+            // penalty visible without stalling the queue.
+            produceLeft -= TICK_MS / 1000f * (lowPower() ? 0.6f : 1f);
             if (produceLeft <= 0f) {
                 final String done = producing;
                 producing = null;
@@ -112,6 +121,9 @@ public class BuildBar extends LinearLayout {
                 // The delivery belongs to the tab it was ordered from, so a
                 // Soviet unit built from the Soviet tab fights Allied ones.
                 renderer.requestSpawn(done, teamOf(side));
+                // Every finished item is experience for the commander, priced
+                // the same way the retail rank bar fills.
+                Rank.add(20 + (int) (GameData.cost(done) / 20f));
                 toastLine("已交付 " + nameOf(done));
             } else {
                 setProgress(1f - produceLeft / produceTotal);
@@ -134,6 +146,24 @@ public class BuildBar extends LinearLayout {
         @Override
         public void run() {
             creditsText.setText(String.format(Locale.US, "%d", Economy.get()));
+            // The grid is read here rather than on the GL thread: it only has
+            // to be as fresh as the balance, and both feed the same plate.
+            final int[] grid = renderer.powerOf(teamOf(side));
+            if (grid != null && grid.length >= 2) {
+                powerProvided = grid[0];
+                powerConsumed = grid[1];
+                if (powerBar != null) powerBar.setGrid(grid[0], grid[1]);
+                if (grid[0] != lastPowerProvided || grid[1] != lastPowerConsumed) {
+                    lastPowerProvided = grid[0];
+                    lastPowerConsumed = grid[1];
+                    final int[] a = renderer.powerOf(0);
+                    final int[] v = renderer.powerOf(1);
+                    final int[] j = renderer.powerOf(2);
+                    android.util.Log.i("ra3port", "grid allied " + a[1] + "/" + a[0]
+                            + "  soviet " + v[1] + "/" + v[0]
+                            + "  japan " + j[1] + "/" + j[0]);
+                }
+            }
             handler.postDelayed(this, 500);
         }
     };
@@ -144,7 +174,7 @@ public class BuildBar extends LinearLayout {
         this.renderer = renderer;
         // Grid padding is 4dp a side, each tile carries a 3dp right margin.
         tileDp = Math.max(30, (columnDp - 8 - GRID_COLS * GRID_GAP) / GRID_COLS);
-        loadIcons(context);
+        IconSheets.load(context);
         setOrientation(VERTICAL);
 
         // ---- Command row: the widest retail block, directly under the map.
@@ -240,11 +270,10 @@ public class BuildBar extends LinearLayout {
 
     /** One command-row glyph from the retail skin, or a text fallback. */
     private View hudIcon(String name) {
-        if (hudSheet != null && HUD_MAP.containsKey(name)) {
-            final int[] r = HUD_MAP.get(name);
+        final Bitmap tile = IconSheets.hud(getContext(), name);
+        if (tile != null) {
             final ImageView iv = new ImageView(getContext());
-            iv.setImageBitmap(Bitmap.createBitmap(hudSheet,
-                    r[0], r[1], r[2], r[3]));
+            iv.setImageBitmap(tile);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     dp(22), dp(22));
@@ -276,62 +305,13 @@ public class BuildBar extends LinearLayout {
         return GameData.display(type);
     }
 
-    /**
-     * Loads the official icon sheet and HUD glyph sheet from assets. A failure
-     * is not fatal - the block falls back to text-only buttons.
-     */
-    private static void loadIcons(Context context) {
-        if (iconSheet != null) return;
-        try (InputStream in = context.getAssets().open("button_icons.png")) {
-            iconSheet = BitmapFactory.decodeStream(in);
-            JSONObject j = new JSONObject(
-                    readAll(context.getAssets().open("button_icons.json")));
-            Iterator<String> it = j.keys();
-            while (it.hasNext()) {
-                final String k = it.next();
-                ICON_MAP.put(k, new int[]{j.getJSONArray(k).getInt(0),
-                        j.getJSONArray(k).getInt(1)});
-            }
-        } catch (Exception e) {
-            iconSheet = null;
-        }
-        try (InputStream in = context.getAssets().open("hud_tiles.png")) {
-            hudSheet = BitmapFactory.decodeStream(in);
-            JSONObject j = new JSONObject(
-                    readAll(context.getAssets().open("hud_tiles.json")));
-            Iterator<String> it = j.keys();
-            while (it.hasNext()) {
-                final String k = it.next();
-                HUD_MAP.put(k, new int[]{j.getJSONArray(k).getInt(0),
-                        j.getJSONArray(k).getInt(1),
-                        j.getJSONArray(k).getInt(2),
-                        j.getJSONArray(k).getInt(3)});
-            }
-        } catch (Exception e) {
-            hudSheet = null;
-        }
-    }
-
-    private static String readAll(InputStream in) throws Exception {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        in.close();
-        return out.toString("UTF-8");
-    }
-
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
-    /** The official icon tile for a type, or null when unmapped. */
-    private static Bitmap iconOf(String type) {
-        if (iconSheet == null) return null;
-        final int[] cr = ICON_MAP.get(type);
-        if (cr == null) return null;
-        return Bitmap.createBitmap(iconSheet,
-                cr[0] * TILE_PX, cr[1] * TILE_PX, TILE_PX, TILE_PX);
+    /** The official cameo for a type, or null when unmapped. */
+    private Bitmap iconOf(String type) {
+        return IconSheets.unit(getContext(), type);
     }
 
     public void setSettingsListener(Runnable r) {
