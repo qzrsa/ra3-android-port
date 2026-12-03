@@ -182,6 +182,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final float UNIT_SPEED = 0.08f;
     /** How close a tap has to land to a unit's centre to select it, in pixels. */
     private static final float TAP_RADIUS_PX = 44f;
+    /**
+     * Ceiling on the model-follows tolerance. A barracks is hundreds of pixels
+     * wide, and without a cap a tap meant as a move order would land on the
+     * building behind the finger.
+     */
+    private static final float TAP_RADIUS_MAX_PX = 140f;
+    /** Beyond this the nearest-unit probe is noise, so a miss stays quiet. */
+    private static final float MISS_LOG_PX = 400f;
     /** A group order keeps this many waypoints per unit, oldest ones dropped first. */
     private static final int MAX_PATH_POINTS = 16;
     /** Spacing between formation slots for one waypoint, in scene units. */
@@ -254,7 +262,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int[] rowCount;
     private int viewportWidth = 1;
     private int viewportHeight = 1;
-    private float[] lastMvp;
+    private volatile float[] lastMvp;
     private volatile String status = "waiting for native terrain";
 
     public void setTerrain(short[] h, byte[] rgba, short[] t, int w, int ht,
@@ -1770,6 +1778,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (WeaponData.weapon(unitTypeName(i)) != null) ++armed;
         }
         Log.i("ra3port", "combat: " + armed + " of " + n + " instances armed");
+        // The first few instances are the only way to aim a scripted tap at a
+        // preplaced unit: type, team, world position, index as the picker sees
+        // it. Capped, because a full map carries hundreds of buildings.
+        for (int i = 0; i < Math.min(n, 24); ++i) {
+            Log.i("ra3port", String.format(Locale.US, "unit %d %s team %d at %.3f,%.3f",
+                    i, unitTypeName(i), unitTeam[i], instanceData[i * 5 + 1], instanceData[i * 5 + 3]));
+        }
     }
 
     private void resetCombatSlot(int i) {
@@ -3152,34 +3167,99 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public int pickUnitAt(float screenX, float screenY) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return -1;
-        // A unit is roughly a fingertip wide on this screen; anything further
-        // away is a ground tap, i.e. an order rather than a selection.
-        final float limit = TAP_RADIUS_PX;
         int best = -1;
-        float bestDist = limit;
+        float bestDist = Float.MAX_VALUE;
+        float bestW = Float.MAX_VALUE;
+        int nearest = -1;
+        float nearestDist = Float.MAX_VALUE;
+        float nearestSx = 0f, nearestSy = 0f;
+        final float[] base = new float[2];
+        final float[] top = new float[2];
+        final float[] side = new float[2];
         for (int i = 0; i < instanceCount; ++i) {
             if (!selectable(i)) continue;
             final int o = i * 5;
+            final int model = (int) instanceData[o];
             final float x = instanceData[o + 1];
             final float y = instanceData[o + 2];
             final float z = instanceData[o + 3];
-            final float cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
-            if (cw <= 1e-5f) continue;
-            final float cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
-            final float cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
-            final float sx = (cx / cw * 0.5f + 0.5f) * viewportWidth;
-            final float sy = (1f - (cy / cw * 0.5f + 0.5f)) * viewportHeight;
-            final float dist = (float) Math.hypot(sx - screenX, sy - screenY);
-            if (dist < limit * 4f) {
-                Log.i("ra3port", String.format(Locale.US,
-                        "unit %d at screen %.0f,%.0f dist %.0f", i, sx, sy, dist));
+            if (!projectToScreen(mvp, x, y, z, base)) continue;
+            // The model stands up from its ground point: a soldier's chest is
+            // drawn well above the feet the instance is placed at, and the old
+            // pick measured to the feet only - so tapping the body, which is
+            // exactly where the eye aims, missed by more than a fingertip.
+            final float h = Math.max(0f, modelPass.topOf(model)) * modelScale;
+            if (h <= 0f || !projectToScreen(mvp, x, y + h, z, top)) {
+                top[0] = base[0];
+                top[1] = base[1];
             }
-            if (dist < bestDist) {
-                bestDist = dist;
+            final float dist = pointToSegment(screenX, screenY, base, top);
+            if (dist < nearestDist) {
+                nearestDist = dist;
+                nearest = i;
+                nearestSx = base[0];
+                nearestSy = base[1];
+            }
+            // Nor is a tank a dot: the tolerance follows the model's on-screen
+            // half-width, so a fingertip on the hull counts as on the tank.
+            float limit = TAP_RADIUS_PX;
+            final float worldR = Math.max(0f, modelPass.radiusOf(model)) * modelScale;
+            if (worldR > 0f && projectToScreen(mvp, x + worldR, y, z, side)) {
+                limit = Math.min(TAP_RADIUS_MAX_PX, Math.max(limit,
+                        (float) Math.hypot(side[0] - base[0], side[1] - base[1]) * 0.9f));
+            }
+            if (dist > limit) continue;
+            // Two units under one fingertip: the one nearer the camera wins.
+            final float w = Math.abs(mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15]);
+            if (dist < bestDist - 6f || (dist <= bestDist + 6f && w < bestW)) {
+                bestDist = Math.min(dist, bestDist);
+                bestW = w;
                 best = i;
             }
         }
+        // A miss is the interesting case: it says how far the nearest candidate
+        // projected from the finger, which is what tells a stale matrix apart
+        // from a genuinely empty patch of ground.
+        if (best < 0 && nearest >= 0 && nearestDist < MISS_LOG_PX) {
+            final int no = nearest * 5;
+            final int nm = (int) instanceData[no];
+            Log.i("ra3port", String.format(Locale.US,
+                    "pick miss at %.0f,%.0f (vp %dx%d): nearest %d %s at %.0f,%.0f = %.0f px"
+                            + " cam t %.3f,%.3f yaw %.2f pitch %.2f d %.2f"
+                            + " model %d top %.3f r %.3f world %.4f,%.4f,%.4f scale %.5f",
+                    screenX, screenY, viewportWidth, viewportHeight,
+                    nearest, unitTypeName(nearest), nearestSx, nearestSy, nearestDist,
+                    targetX, targetZ, yaw, pitch, distance,
+                    nm, modelPass.topOf(nm), modelPass.radiusOf(nm),
+                    instanceData[no + 1], instanceData[no + 2], instanceData[no + 3],
+                    modelScale));
+        }
         return best;
+    }
+
+    /** Screen pixel of a world point, or false when it falls behind the eye. */
+    private boolean projectToScreen(float[] mvp, float x, float y, float z, float[] out) {
+        final float cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+        if (cw <= 1e-5f) return false;
+        final float cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
+        final float cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
+        out[0] = (cx / cw * 0.5f + 0.5f) * viewportWidth;
+        out[1] = (1f - (cy / cw * 0.5f + 0.5f)) * viewportHeight;
+        return true;
+    }
+
+    /** Distance from a point to a screen-space segment (a degenerate one is a dot). */
+    private static float pointToSegment(float px, float py, float[] a, float[] b) {
+        final float vx = b[0] - a[0];
+        final float vy = b[1] - a[1];
+        final float wx = px - a[0];
+        final float wy = py - a[1];
+        final float len2 = vx * vx + vy * vy;
+        float t = len2 > 1e-6f ? (wx * vx + wy * vy) / len2 : 0f;
+        t = Math.max(0f, Math.min(1f, t));
+        final float dx = wx - vx * t;
+        final float dy = wy - vy * t;
+        return (float) Math.hypot(dx, dy);
     }
 
     /**

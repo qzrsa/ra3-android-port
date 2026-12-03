@@ -358,6 +358,7 @@ public final class ModelPass {
     private float[] prevPos;           // per instance x,y,z of the previous frame
     private boolean[] modelMoved;
     private float[] modelRadius;       // half extent per model, mesh units      // scratch: did any instance of it travel
+    private float[] modelTop;          // rest-pose top above the origin, mesh units
     private int animatedModels;
     private int animFrameCounter;
     private long skinNanos;
@@ -415,6 +416,7 @@ public final class ModelPass {
         playingMove = new boolean[modelCount];
         modelMoved = new boolean[modelCount];
         modelRadius = new float[modelCount];
+        modelTop = new float[modelCount];
         modelTint = new float[modelCount * 3];
         java.util.Arrays.fill(modelTint, 1f);
         modelMono = new float[modelCount];
@@ -437,12 +439,18 @@ public final class ModelPass {
             if (tris[i] == null) tris[i] = new short[0];
             // Horizontal half-extent of the rest pose: the selection ring has to
             // fit around a tank as well as around a soldier.
-            float rx = 0f, rz = 0f;
+            float rx = 0f, rz = 0f, top = 0f;
             for (int v = 0; v + 7 < verts[i].length; v += 8) {
                 rx = Math.max(rx, Math.abs(verts[i][v]));
                 rz = Math.max(rz, Math.abs(verts[i][v + 2]));
+                top = Math.max(top, verts[i][v + 1]);
             }
             modelRadius[i] = Math.max(rx, rz);
+            // Rest-pose height above the instance origin. Picking needs it: a
+            // soldier's body is drawn a model-height above the ground point
+            // the renderer instances him at, so a tap on his chest is tens of
+            // pixels from his feet - which is where the old pick looked.
+            modelTop[i] = top;
             rawBuffers[i] = ByteBuffer.allocateDirect(verts[i].length * 4)
                     .order(ByteOrder.nativeOrder());
             buffers[i] = rawBuffers[i].asFloatBuffer();
@@ -577,6 +585,12 @@ public final class ModelPass {
     public float radiusOf(int model) {
         return model >= 0 && modelRadius != null && model < modelRadius.length
                 ? modelRadius[model] : 0f;
+    }
+
+    /** Rest-pose top of a model above its origin, in mesh units. */
+    public float topOf(int model) {
+        return model >= 0 && modelTop != null && model < modelTop.length
+                ? modelTop[model] : 0f;
     }
 
     /** True when this entry can be driven around, i.e. it has a move segment. */

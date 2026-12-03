@@ -424,9 +424,12 @@ public class TerrainViewerActivity extends Activity {
         // Diagnostic: --ez noanim true draws the pack's bind pose, which tells a
         // broken skin apart from a broken mesh.
         renderer.setAnimationEnabled(!getIntent().getBooleanExtra("noanim", false));
-        // --ez freeze true holds every unit still; the patrol demo would
-        // otherwise move the target out from under a scripted tap.
-        renderer.setUnitsPatrol(!getIntent().getBooleanExtra("freeze", false));
+        // Units stand where the map put them until they are given an order, as
+        // in retail. The old default was a patrol demo - every unit circling
+        // its spawn point - which read as units wandering off on their own and
+        // made a preplaced unit a moving target for a tap. --ez patrol true
+        // brings the circling back for screenshots that want motion.
+        renderer.setUnitsPatrol(getIntent().getBooleanExtra("patrol", false));
         // --ez frame N pins every model to frame N of its clip, so two builds
         // can be compared on an identical pose instead of a random phase.
         renderer.setFixedFrame(getIntent().getIntExtra("frame", -1));
