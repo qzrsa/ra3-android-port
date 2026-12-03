@@ -263,6 +263,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int viewportWidth = 1;
     private int viewportHeight = 1;
     private volatile float[] lastMvp;
+    /** Two-float scratch for {@link #projectUnitFootprint}; touch thread only. */
+    private final float[] viewScratch = new float[2];
     private volatile String status = "waiting for native terrain";
 
     public void setTerrain(short[] h, byte[] rgba, short[] t, int w, int ht,
@@ -3164,6 +3166,50 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return unitDead == null || i >= unitDead.length || !unitDead[i];
     }
 
+    /**
+     * Screen footprint of one instance: the axis running from its feet to the
+     * top of its model, plus how far the body reaches out from that axis, all
+     * in pixels.
+     *
+     * <p>This is the single geometric definition of "where the unit is on
+     * screen". Tapping and box selection both consume it, so the two gestures
+     * cannot disagree about which pixels belong to a unit - which is exactly
+     * what happened while the box compared the foot point alone and the tap
+     * measured to the body.
+     *
+     * @param minHalfPx floor for the half width; a fingertip needs a generous
+     *                  one, a marquee should follow the silhouette
+     * @return half width in pixels, or -1 when the instance is behind the eye
+     */
+    private float projectUnitFootprint(float[] mvp, int i, float minHalfPx,
+            float[] base, float[] top) {
+        final int o = i * 5;
+        final int model = (int) instanceData[o];
+        final float x = instanceData[o + 1];
+        final float y = instanceData[o + 2];
+        final float z = instanceData[o + 3];
+        if (!projectToScreen(mvp, x, y, z, base)) return -1f;
+        // The model stands up from its ground point: a soldier's chest is
+        // drawn well above the feet the instance is placed at.
+        final float h = Math.max(0f, modelPass.topOf(model)) * modelScale;
+        if (h <= 0f || !projectToScreen(mvp, x, y + h, z, top)) {
+            top[0] = base[0];
+            top[1] = base[1];
+        }
+        // Nor is a tank a dot: the radius follows the model's on-screen
+        // half-width, so a fingertip on the hull counts as on the tank.
+        float half = minHalfPx;
+        final float worldR = Math.max(0f, modelPass.radiusOf(model)) * modelScale;
+        if (worldR > 0f) {
+            final float[] side = viewScratch;
+            if (projectToScreen(mvp, x + worldR, y, z, side)) {
+                half = Math.min(TAP_RADIUS_MAX_PX, Math.max(half,
+                        (float) Math.hypot(side[0] - base[0], side[1] - base[1]) * 0.9f));
+            }
+        }
+        return half;
+    }
+
     public int pickUnitAt(float screenX, float screenY) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return -1;
@@ -3175,38 +3221,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         float nearestSx = 0f, nearestSy = 0f;
         final float[] base = new float[2];
         final float[] top = new float[2];
-        final float[] side = new float[2];
         for (int i = 0; i < instanceCount; ++i) {
             if (!selectable(i)) continue;
             final int o = i * 5;
-            final int model = (int) instanceData[o];
             final float x = instanceData[o + 1];
             final float y = instanceData[o + 2];
             final float z = instanceData[o + 3];
-            if (!projectToScreen(mvp, x, y, z, base)) continue;
-            // The model stands up from its ground point: a soldier's chest is
-            // drawn well above the feet the instance is placed at, and the old
-            // pick measured to the feet only - so tapping the body, which is
-            // exactly where the eye aims, missed by more than a fingertip.
-            final float h = Math.max(0f, modelPass.topOf(model)) * modelScale;
-            if (h <= 0f || !projectToScreen(mvp, x, y + h, z, top)) {
-                top[0] = base[0];
-                top[1] = base[1];
-            }
+            final float limit = projectUnitFootprint(mvp, i, TAP_RADIUS_PX, base, top);
+            if (limit < 0f) continue;
             final float dist = pointToSegment(screenX, screenY, base, top);
             if (dist < nearestDist) {
                 nearestDist = dist;
                 nearest = i;
                 nearestSx = base[0];
                 nearestSy = base[1];
-            }
-            // Nor is a tank a dot: the tolerance follows the model's on-screen
-            // half-width, so a fingertip on the hull counts as on the tank.
-            float limit = TAP_RADIUS_PX;
-            final float worldR = Math.max(0f, modelPass.radiusOf(model)) * modelScale;
-            if (worldR > 0f && projectToScreen(mvp, x + worldR, y, z, side)) {
-                limit = Math.min(TAP_RADIUS_MAX_PX, Math.max(limit,
-                        (float) Math.hypot(side[0] - base[0], side[1] - base[1]) * 0.9f));
             }
             if (dist > limit) continue;
             // Two units under one fingertip: the one nearer the camera wins.
@@ -3530,6 +3558,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         Log.i("ra3port", String.format(Locale.US, "box select begin %.0f,%.0f", x, y));
     }
 
+    /**
+     * Selects everything whose <em>body</em> the marquee touches.
+     *
+     * <p>The box used to keep the foot point alone, so a unit whose feet fell
+     * just outside the rectangle - the usual case for a soldier near the edge,
+     * whose visible body sits a hundred pixels above the ground point - was
+     * left out even though the player had clearly lassoed it. Both gestures now
+     * share {@link #projectUnitFootprint}, so "inside the box" and "under the
+     * fingertip" mean the same thing.
+     */
     public String endBoxSelection(float x0, float y0, float x1, float y1) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return getUnitSelectionInfo();
@@ -3543,25 +3581,94 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float bottom = Math.max(y0, y1);
         java.util.Arrays.fill(unitSelected, false);
         selectedCount = 0;
+        final float[] base = new float[2];
+        final float[] topPt = new float[2];
+        int bodyOnly = 0;
+        int nearMiss = -1;
+        float nearMissPx = Float.MAX_VALUE;
+        final StringBuilder detail = new StringBuilder();
         for (int i = 0; i < instanceCount; ++i) {
             if (!selectable(i)) continue;
-            final int o = i * 5;
-            final float x = instanceData[o + 1], y = instanceData[o + 2], z = instanceData[o + 3];
-            final float cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
-            if (cw <= 1e-5f) continue;
-            final float sx = (mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12]) / cw
-                    * 0.5f + 0.5f;
-            final float sy = 1f - ((mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13]) / cw
-                    * 0.5f + 0.5f);
-            final float px = sx * viewportWidth;
-            final float py = sy * viewportHeight;
-            if (px >= left && px <= right && py >= top && py <= bottom) {
+            // A marquee follows the silhouette, so no fingertip floor here.
+            final float half = projectUnitFootprint(mvp, i, 0f, base, topPt);
+            if (half < 0f) continue;
+            final boolean feetIn = base[0] >= left && base[0] <= right
+                    && base[1] >= top && base[1] <= bottom;
+            final boolean hit = feetIn || footprintInBox(base, topPt, half,
+                    left, top, right, bottom);
+            if (hit) {
                 unitSelected[i] = true;
                 selectedList[selectedCount++] = i;
+                if (!feetIn) {
+                    ++bodyOnly;
+                    if (bodyOnly <= 4) {
+                        detail.append(String.format(Locale.US, " body#%d %s feet %.0f,%.0f half %.0f;",
+                                i, unitTypeName(i), base[0], base[1], half));
+                    }
+                }
+                continue;
+            }
+            // Closest thing the box just missed: the line that tells "the box
+            // is drawn where I think it is" apart from "the test is wrong".
+            final float gap = boxGapPx(base, topPt, half, left, top, right, bottom);
+            if (gap < nearMissPx) {
+                nearMissPx = gap;
+                nearMiss = i;
             }
         }
-        Log.i("ra3port", "box select -> " + selectedCount + " units");
+        // A box that caught nothing is the puzzling case, so it also reports
+        // where the nearby bodies actually projected: that tells "the box was
+        // drawn in the wrong place" apart from "the hit test is wrong".
+        if (selectedCount == 0) {
+            int dumped = 0;
+            for (int i = 0; i < instanceCount && dumped < 8; ++i) {
+                if (!selectable(i)) continue;
+                final float half = projectUnitFootprint(mvp, i, 0f, base, topPt);
+                if (half < 0f) continue;
+                if (Math.max(base[0], topPt[0]) < left - 200f
+                        || Math.min(base[0], topPt[0]) > right + 200f
+                        || Math.max(base[1], topPt[1]) < top - 200f
+                        || Math.min(base[1], topPt[1]) > bottom + 200f) continue;
+                Log.i("ra3port", String.format(Locale.US,
+                        "  box cand #%d %s feet %.0f,%.0f head %.0f,%.0f half %.0f",
+                        i, unitTypeName(i), base[0], base[1], topPt[0], topPt[1], half));
+                ++dumped;
+            }
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "box select %.0fx%.0f -> %d units (%d by body%s)%s",
+                right - left, bottom - top, selectedCount, bodyOnly,
+                detail.length() > 0 ? ":" + detail : "",
+                nearMiss >= 0 && nearMissPx < 120f
+                        ? String.format(Locale.US, " nearest miss %d %s %.0f px",
+                                nearMiss, unitTypeName(nearMiss), nearMissPx)
+                        : ""));
         return getUnitSelectionInfo();
+    }
+
+    /** True when the unit's screen footprint (axis plus body half width) meets the box. */
+    private static boolean footprintInBox(float[] base, float[] top, float half,
+            float left, float topY, float right, float bottom) {
+        final float minX = Math.min(base[0], top[0]) - half;
+        if (minX > right) return false;
+        final float maxX = Math.max(base[0], top[0]) + half;
+        if (maxX < left) return false;
+        final float minY = Math.min(base[1], top[1]);
+        if (minY > bottom) return false;
+        final float maxY = Math.max(base[1], top[1]);
+        return maxY >= topY;
+    }
+
+    /** How far, in pixels, a footprint lies outside the box (0 when it overlaps). */
+    private static float boxGapPx(float[] base, float[] top, float half,
+            float left, float topY, float right, float bottom) {
+        final float minX = Math.min(base[0], top[0]) - half;
+        final float maxX = Math.max(base[0], top[0]) + half;
+        final float minY = Math.min(base[1], top[1]);
+        final float maxY = Math.max(base[1], top[1]);
+        final float dx = minX > right ? minX - right : (maxX < left ? left - maxX : 0f);
+        final float dy = minY > bottom ? minY - bottom : (maxY < topY ? topY - maxY : 0f);
+        return (float) Math.hypot(dx, dy);
     }
 
     /** True when {@code unit} is not on the same side as anything selected. */

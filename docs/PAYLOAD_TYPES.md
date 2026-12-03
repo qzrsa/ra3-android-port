@@ -123,7 +123,7 @@ name_end / payload_offset / payload_size）。
 
 ### 4.2 纯容器（结构同 §1，仅记条数）
 
-`FXParticleSystemTemplate`(1370)、`FXList`(528)、`LocomotorTemplate` 之外的
+`FXList`(528)、`LocomotorTemplate` 之外的
 `LogicCommandSet`(149)、`UnitAbilityButtonTemplate` 之外的
 `PurchasePlayerTechButtonTemplate`(45)、`ObjectFilterAsset`(29)、
 `MissionTemplate`(27)、`RegisteredObjectSet`(53)、`StanceTemplate`(3)、
@@ -134,11 +134,60 @@ name_end / payload_offset / payload_size）。
 `UIQuickChatMessage`(228)、`UIMouseTactical*`(60+，全部带 `NAME:`/`DESC:`)、
 `BreezeInfo`、`ConnectionLineManager`（值堆含 `ConnectionLine.fx`）等约 90 种
 单实例/小批量设置类。字段级语义对移植无用（UI 自建），结构 = §1。
+（`FXParticleSystemTemplate` 见 §4.4——不是纯容器。）
 
 ### 4.3 阴性/无价值
 
 `OnDemandTexture`(114)：8 字节全 0（占位符，实际图像在
 `OnDemandTextureImage`）。`EmptyDamageFX`：12 字节全 0。
+
+### 4.4 FXParticleSystemTemplate（1,370 条）—— 变长记录，结构已解到模块层
+
+探针 `tools/fx_particles.py` / `fx_particles2.py` / `fx_particles3.py` /
+`fx_structure.py`。记录大小 252–748 字节（绝大多数 464–708），不是定长槽表。
+
+**已验证骨架**（全部 u32 LE）：
+
+```
++0x00  u32 0
++0x04  u32 系统/发射器数（1–9；6 出现 571 次）
++0x08  u32 次级计数（1/3/8 为主）
++0x0C  u32 5 为主（867/1370）
++0x10  u32 1（1182/1370）
++0x14..0x37  旗标位（0/1 混合）
++0x38  u32 1
++0x3C  f32 2.0        +0x40  f32 25.0     （系统级参数）
++0x44  u32 1
++0x48  f32 0.5         +0x4C  f32 1.5
++0x50..0x67  0
++0x68  u32 1
++0x6C  f32 15.0        +0x70  f32 15.0   （发射器级参数）
++0x74..0x7F  0
++0x80  16 × u32 槽位数组（0 = 未用；值 = 小整数或正文偏移）
++0xB0..  模块记录链（变长）
+```
+
+**模块记录**：槽位数组中的大值（< 记录大小）指向正文中的模块记录，
+每条以 u32 **模块类型 id** 开头，后跟参数流。1,370 条记录共 12,463 个模块引用，
+1,345 条的模块链首尾相接平铺正文（余 25 条含嵌套/交错，未深究）。
+
+**模块类型词表**（id → 出现次数；不在 stringhashes 四表里，是独立 id 空间，
+语义标签需 EA SAGE FX 编辑器或反汇编——移植侧渲染粒子只需 id 即可对照 INI）：
+
+```
+b96643ff x1269   aedea298 x1085   e7528102 x1050   5c8a6f16 x1008
+85fe07df x869    cb25505b x163    0dfb6e4a x232    cf2fd6df x168
+0da35f9c x153    3dcccccb x152    d32fc96b x106    bed78e9d x79
+edf83b69 x67     （共 74 个不同 id；前 5 个覆盖 ~90% 记录）
+```
+
+典型模块内容（CritHit 实测）：颜色 f32×4（0.9059/0.8235/0.5882/0.25）、
+f32 参数（0.8/0.9、5.0、-10/-3、-1/1）、嵌套小整数表。
+
+**移植结论**：粒子特效数据可完整解析（骨架+模块链），但模块参数语义
+（哪个 f32 是 lifetime/size/gravity 等）无公开规格。渲染侧可用
+`tools/fx_structure.py` 导出全部模块链，对照 WorldBuilder 的 `.fx` INI
+（`Misc.big` 内有 scripts XML）人工标注后即可用。
 
 ## 5. 统计（static.manifest 全量 12,039 条）
 

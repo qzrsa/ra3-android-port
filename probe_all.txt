@@ -1,0 +1,809 @@
+=== AttributeModifier: 107 records ===
+--- AttributeModifier:AttributeModifier_RedAlert_Affect (size 72) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  01 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00
+--- AttributeModifier:AttributeModifier_RedAlert_Orange (size 64) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  01 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00
+--- AttributeModifier:AttributeModifier_RedAlert_Red (size 64) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  01 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00
+=== BounceKickTerrainMapping: 1 records ===
+--- BounceKickTerrainMapping:TankBounceKickTerrainMapping (size 36) ---
+00000000  00 00 00 00 03 00 00 00 0c 00 00 00 04 00 00 00
+00000010  00 00 a0 3f 05 00 00 00 cc cc cc 3d 06 00 00 00
+00000020  cc cc cc 3d
+=== BreezeInfo: 1 records ===
+--- BreezeInfo:TheBreezeInfo (size 28) ---
+00000000  00 00 00 00 00 00 00 00 a6 0a 86 3f c7 2e e1 3c
+00000010  04 ad 80 3c cd cc 4c 3e 00 00 20 41
+=== CampaignEnumerator: 1 records ===
+--- CampaignEnumerator:CampaignEnumerator (size 24) ---
+00000000  00 00 00 00 03 00 00 00 0c 00 00 00 01 00 00 00
+00000010  02 00 00 00 03 00 00 00
+=== CampaignTemplate: 3 records ===
+--- CampaignTemplate:Allies (size 268) ---
+00000000  00 00 00 00 0b 00 00 00 54 00 00 00 06 00 00 00
+00000010  60 00 00 00 09 00 00 00 68 00 00 00 00 00 00 00
+00000020  05 00 00 00 8c 00 00 00 15 00 00 00 94 00 00 00
+--- CampaignTemplate:Japan (size 268) ---
+00000000  00 00 00 00 0a 00 00 00 54 00 00 00 05 00 00 00
+00000010  60 00 00 00 09 00 00 00 68 00 00 00 00 00 00 00
+00000020  05 00 00 00 8c 00 00 00 14 00 00 00 94 00 00 00
+--- CampaignTemplate:Soviet (size 268) ---
+00000000  00 00 00 00 0b 00 00 00 54 00 00 00 06 00 00 00
+00000010  60 00 00 00 09 00 00 00 68 00 00 00 00 00 00 00
+00000020  05 00 00 00 8c 00 00 00 16 00 00 00 94 00 00 00
+=== ConnectionLineManager: 1 records ===
+--- ConnectionLineManager:ConnectionLineManager (size 92) ---
+00000000  00 00 00 00 11 00 00 00 20 00 00 00 07 00 00 00
+00000010  34 00 00 00 01 00 00 00 3c 00 00 00 00 00 00 00
+00000020  43 6f 6e 6e 65 63 74 69 6f 6e 4c 69 6e 65 2e 66
+=== DamageFX: 8 records ===
+--- DamageFX:AircraftDamageFX (size 3444) ---
+00000000  00 00 00 00 42 00 00 00 0c 00 00 00 ff ff ff ff
+00000010  00 00 20 41 cd cc 4c 3d 01 00 00 00 02 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- DamageFX:EmptyDamageFX (size 12) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00
+--- DamageFX:FactionStructureDamageFX (size 3444) ---
+00000000  00 00 00 00 42 00 00 00 0c 00 00 00 ff ff ff ff
+00000010  00 00 20 41 cd cc 4c 3d 01 00 00 00 02 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== DamageFXSettings: 1 records ===
+--- DamageFXSettings:Settings_DamageFX (size 12) ---
+00000000  00 00 00 00 08 00 00 00 01 00 00 00
+=== DynamicsContactTagMapping: 1 records ===
+--- DynamicsContactTagMapping:Settings_DynamicsContactTagMapping (size 60) ---
+00000000  00 00 00 00 03 00 00 00 0c 00 00 00 03 00 00 00
+00000010  04 00 00 00 9a 99 99 3f 01 00 00 00 07 00 00 00
+00000020  01 00 00 00 00 00 a0 40 02 00 00 00 07 00 00 00
+=== EmotionTemplate: 2 records ===
+--- EmotionTemplate:CheerBusy_Base (size 324) ---
+00000000  00 00 00 00 01 00 00 00 01 00 00 00 00 00 40 40
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00
+00000020  64 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- EmotionTemplate:CheerIdle_Base (size 324) ---
+00000000  00 00 00 00 01 00 00 00 32 00 00 00 00 00 f0 40
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00
+00000020  64 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== Environment: 1 records ===
+--- Environment:Environment (size 156) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 03 00 00 00
+00000010  8f c2 75 3d e2 ff ff ff 2c 01 00 00 64 00 00 00
+00000020  00 00 40 40 04 00 00 00 00 00 00 40 00 00 70 41
+=== FXList: 528 records ===
+--- FXList:FX_Allied_Sonar_Hit (size 180) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000010  01 00 00 00 1c 00 00 00 00 00 00 00 20 00 00 00
+00000020  72 15 cc 2c 00 00 00 00 00 00 00 00 00 00 00 00
+--- FXList:FX_AlliedAthenaHit (size 28) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00
+--- FXList:FX_AlliedAthenaHitCrit (size 180) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000010  01 00 00 00 1c 00 00 00 00 00 00 00 20 00 00 00
+00000020  72 15 cc 2c 00 00 00 00 00 00 00 00 00 00 00 00
+=== FXParticleSystemTemplate: 1370 records ===
+--- FXParticleSystemTemplate:Allied_ImpactMed_Fire (size 600) ---
+00000000  00 00 00 00 03 00 00 00 01 00 00 00 05 00 00 00
+00000010  02 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+00000020  01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- FXParticleSystemTemplate:Allied_ImpactMed_Flash (size 532) ---
+00000000  00 00 00 00 06 00 00 00 01 00 00 00 05 00 00 00
+00000010  01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- FXParticleSystemTemplate:Allied_ImpactMed_Splashes (size 668) ---
+00000000  00 00 00 00 02 00 00 00 08 00 00 00 02 00 00 00
+00000010  00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+00000020  01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== ForceFeedbackEvent: 14 records ===
+--- ForceFeedbackEvent:AssaultTarget (size 20) ---
+00000000  00 00 00 00 00 00 00 00 cc cc cc 3d 9a 99 19 3e
+00000010  00 00 80 3f
+--- ForceFeedbackEvent:DefaultBombExplode (size 20) ---
+00000000  00 00 00 00 cc cc cc 3d cc cc 4c 3e 00 00 80 3f
+00000010  00 00 80 3f
+--- ForceFeedbackEvent:DefaultButtonFocus (size 20) ---
+00000000  00 00 00 00 00 00 00 00 99 99 19 3e cd cc cc 3d
+00000010  00 00 80 3f
+=== GeneralHotKeySlots: 1 records ===
+--- GeneralHotKeySlots:GeneralHotKeySlots (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+=== GiftManagerSettings: 1 records ===
+--- GiftManagerSettings:Settings_GiftManager (size 120) ---
+00000000  00 00 00 00 00 00 00 00 01 00 00 00 01 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== HealthBarSettings: 1 records ===
+--- HealthBarSettings:HealthBarSettings (size 588) ---
+00000000  00 00 00 00 01 00 00 00 04 00 00 00 10 00 00 00
+00000010  02 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 04 00 00 00 00 00 00 00 00 00 00
+=== HealthBarTemplate: 6 records ===
+--- HealthBarTemplate:LargeUnit (size 8) ---
+00000000  00 00 00 00 5a 00 00 00
+--- HealthBarTemplate:Long (size 8) ---
+00000000  00 00 00 00 46 00 00 00
+--- HealthBarTemplate:Medium (size 8) ---
+00000000  00 00 00 00 28 00 00 00
+=== ImageSequence: 3 records ===
+--- ImageSequence:InfiltratedIconAnim (size 16) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 01 00 00 00
+--- ImageSequence:PowerIconAnim (size 52) ---
+00000000  00 00 00 00 0a 00 00 00 0c 00 00 00 01 00 00 00
+00000010  02 00 00 00 03 00 00 00 04 00 00 00 05 00 00 00
+00000020  06 00 00 00 07 00 00 00 08 00 00 00 09 00 00 00
+--- ImageSequence:RepairIconAnim (size 52) ---
+00000000  00 00 00 00 0a 00 00 00 0c 00 00 00 01 00 00 00
+00000010  02 00 00 00 03 00 00 00 04 00 00 00 05 00 00 00
+00000020  06 00 00 00 07 00 00 00 08 00 00 00 09 00 00 00
+=== IntelDB: 1 records ===
+--- IntelDB:CnC3IntelDB (size 8908) ---
+00000000  00 00 00 00 6e 00 00 00 0c 00 00 00 16 00 00 00
+00000010  5c 0a 00 00 16 00 00 00 74 0a 00 00 10 00 00 00
+00000020  8c 0a 00 00 16 00 00 00 a0 0a 00 00 1b 00 00 00
+=== InvisibilityManagerSettings: 1 records ===
+--- InvisibilityManagerSettings:Settings_Invisibility (size 116) ---
+00000000  00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 3c 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 10 00 00
+=== InvisibilityTemplate: 4 records ===
+--- InvisibilityTemplate:A08_AlliedAntiVehicleVehicleTech3InvisibilityBroadcastTemplate (size 240) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 70 ce 01 07
+00000010  1c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- InvisibilityTemplate:AlliedAntiVehicleVehicleTech3InvisibilityBroadcastTemplate (size 240) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 70 ce 01 07
+00000010  1c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- InvisibilityTemplate:DefaultInvisibilityTemplate (size 240) ---
+00000000  00 00 00 00 00 00 00 00 00 00 00 00 70 ce 01 07
+00000010  1c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== JoypadCommandBarButtonTemplate: 195 records ===
+--- JoypadCommandBarButtonTemplate:Button_JAAS_Transform (size 32) ---
+00000000  00 00 00 00 08 00 00 00 62 ad cd 87 01 00 00 00
+00000010  02 00 00 00 18 00 00 00 02 00 00 00 03 00 00 00
+--- JoypadCommandBarButtonTemplate:Button_JASS_RammingSpeed (size 32) ---
+00000000  00 00 00 00 08 00 00 00 39 a1 a5 99 01 00 00 00
+00000010  02 00 00 00 00 00 00 00 03 00 00 00 00 00 00 00
+--- JoypadCommandBarButtonTemplate:Button_ToggleSpiderHole (size 32) ---
+00000000  00 00 00 00 08 00 00 00 62 ad cd 87 01 00 00 00
+00000010  02 00 00 00 18 00 00 00 02 00 00 00 03 00 00 00
+=== LocalBuildListMonitor: 1 records ===
+--- LocalBuildListMonitor:TheLocalBuildListMonitorControlBlock (size 136) ---
+00000000  00 00 00 00 00 00 80 3e 04 00 00 00 02 00 00 00
+00000010  02 00 00 00 18 00 00 00 00 00 00 00 01 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== LocomotorTemplate: 121 records ===
+--- LocomotorTemplate:AlliedAntiAirShipWaterLocomotor (size 484) ---
+00000000  00 00 00 00 80 00 00 00 00 00 80 3f 00 00 40 3f
+00000010  00 00 00 00 00 00 80 3f 00 00 80 3f 00 00 00 00
+00000020  00 00 a0 41 00 00 80 3f 00 00 80 3f 92 0a 86 3e
+--- LocomotorTemplate:AlliedAntiAirShipWaterLocomotor_LeavingFactory (size 484) ---
+00000000  00 00 00 00 82 00 00 00 00 00 80 3f 00 00 40 3f
+00000010  00 00 00 00 00 00 80 3f 00 00 80 3f 00 00 00 00
+00000020  00 00 a0 41 00 00 80 3f 00 00 80 3f 92 0a 86 3e
+--- LocomotorTemplate:AlliedAntiAirVehicleTech1Locomotor (size 396) ---
+00000000  00 00 00 00 01 02 00 00 00 00 80 3f 00 00 40 3f
+00000010  00 00 00 00 00 00 80 3f 00 00 00 40 00 00 70 41
+00000020  00 00 f0 41 00 00 80 3f 00 00 80 3f 92 0a 86 3e
+=== MiscEvaEvents: 1 records ===
+--- MiscEvaEvents:MiscEvaEvents (size 188) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 03 00 00 00
+00000010  00 00 00 00 04 00 00 00 05 00 00 00 06 00 00 00
+00000020  07 00 00 00 08 00 00 00 09 00 00 00 0a 00 00 00
+=== MissionHotSpotSettings: 1 records ===
+--- MissionHotSpotSettings:MissionHotSpotSettings (size 208) ---
+00000000  00 00 00 00 01 00 00 00 03 00 00 00 10 00 00 00
+00000010  02 00 00 00 00 00 00 00 02 00 00 00 00 00 80 3f
+00000020  00 00 80 3f 00 00 00 00 00 00 00 00 00 00 00 00
+=== MissionTemplate: 27 records ===
+--- MissionTemplate:Allies_1 (size 604) ---
+00000000  00 00 00 00 14 00 00 00 94 00 00 00 1a 00 00 00
+00000010  ac 00 00 00 05 00 00 00 c8 00 00 00 13 00 00 00
+00000020  d0 00 00 00 00 00 00 00 00 00 00 00 50 00 00 00
+--- MissionTemplate:Allies_2 (size 656) ---
+00000000  00 00 00 00 14 00 00 00 94 00 00 00 1a 00 00 00
+00000010  ac 00 00 00 05 00 00 00 c8 00 00 00 13 00 00 00
+00000020  d0 00 00 00 00 00 00 00 00 00 00 00 42 00 00 00
+--- MissionTemplate:Allies_3 (size 700) ---
+00000000  00 00 00 00 14 00 00 00 94 00 00 00 1a 00 00 00
+00000010  ac 00 00 00 05 00 00 00 c8 00 00 00 13 00 00 00
+00000020  d0 00 00 00 00 00 00 00 00 00 00 00 4a 00 00 00
+=== Mouse: 1 records ===
+--- Mouse:StandardMouse (size 20) ---
+00000000  00 00 00 00 30 00 00 00 cd cc cc 3d 28 00 00 00
+00000010  05 00 00 00
+=== MultiplayerSettings: 1 records ===
+--- MultiplayerSettings:MultiplayerSettings (size 732) ---
+00000000  00 00 00 00 f4 01 00 00 e8 03 00 00 dc 05 00 00
+00000010  d0 07 00 00 c4 09 00 00 05 00 00 00 03 00 00 00
+00000020  04 00 00 00 2c 00 00 00 00 01 01 01 00 00 00 00
+=== ObjectFilterAsset: 29 records ===
+--- ObjectFilterAsset:AlliedAntiStructureShipEMPMissleSpecialPowerObjectFilter (size 148) ---
+00000000  00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- ObjectFilterAsset:AlliedChronoRiftSpecialPowerObjectFilter (size 160) ---
+00000000  00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 06 00 04 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 10 00 00
+--- ObjectFilterAsset:AlliedChronosphereSpecialPowerObjectFilter (size 156) ---
+00000000  00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00
+00000010  00 00 00 00 00 04 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 10 00 00
+=== OnDemandTexture: 114 records ===
+--- OnDemandTexture:IndividualImages_001 (size 8) ---
+00000000  00 00 00 00 00 00 00 00
+--- OnDemandTexture:IndividualImages_002 (size 8) ---
+00000000  00 00 00 00 00 00 00 00
+--- OnDemandTexture:IndividualImages_003 (size 8) ---
+00000000  00 00 00 00 00 00 00 00
+=== OnDemandTextureImage: 114 records ===
+--- OnDemandTextureImage:A01MM01 (size 36) ---
+00000000  00 00 00 00 01 00 00 00 80 01 00 00 80 01 00 00
+00000010  00 00 00 00 00 00 00 00 00 02 00 00 00 02 00 00
+00000020  00 00 00 00
+--- OnDemandTextureImage:A03MM01 (size 36) ---
+00000000  00 00 00 00 01 00 00 00 80 01 00 00 80 01 00 00
+00000010  00 00 00 00 00 00 00 00 00 02 00 00 00 02 00 00
+00000020  00 00 00 00
+--- OnDemandTextureImage:A06MM01 (size 36) ---
+00000000  00 00 00 00 01 00 00 00 80 01 00 00 80 01 00 00
+00000010  00 00 00 00 00 00 00 00 00 02 00 00 00 02 00 00
+00000020  00 00 00 00
+=== OnlineChatColors: 1 records ===
+--- OnlineChatColors:OnlineChatColors (size 120) ---
+00000000  00 00 00 00 ff ff ff ff 3d b1 f7 ff ff ff ff ff
+00000010  ff ff ff ff 80 80 80 ff 80 80 80 ff c8 c8 c8 ff
+00000020  ff ff 00 ff 00 ff ff ff ff ff 00 80 9b 9b 37 ff
+=== OrdersManagerSettings: 1 records ===
+--- OrdersManagerSettings:Settings_OrdersManager (size 376) ---
+00000000  00 00 00 00 00 00 80 3e 80 00 00 00 84 00 00 00
+00000010  00 00 c0 3f 00 00 00 00 03 00 00 00 00 00 48 43
+00000020  00 00 c0 3f 00 00 00 40 04 00 00 00 00 00 48 43
+=== PackedTextureImage: 763 records ===
+--- PackedTextureImage:AI_Portrait_TEMP (size 36) ---
+00000000  00 00 00 00 01 00 00 00 41 00 00 00 41 00 00 00
+00000010  01 00 00 00 01 00 00 00 00 01 00 00 00 01 00 00
+00000020  00 00 00 00
+--- PackedTextureImage:Allied_StrikeTarget (size 36) ---
+00000000  00 00 00 00 01 00 00 00 21 00 00 00 21 00 00 00
+00000010  01 00 00 00 01 00 00 00 00 01 00 00 00 01 00 00
+00000020  00 00 00 00
+--- PackedTextureImage:Allied_topmenu_air (size 36) ---
+00000000  00 00 00 00 01 00 00 00 53 00 00 00 51 00 00 00
+00000010  24 00 00 00 01 00 00 00 00 01 00 00 00 01 00 00
+00000020  00 00 00 00
+=== PathMusicMap: 1 records ===
+--- PathMusicMap:PC_RA3PathMusicMap (size 65932) ---
+00000000  00 00 00 00 0c 00 00 00 80 01 01 00 78 44 46 50
+00000010  05 03 b0 03 00 00 00 00 00 02 01 f8 83 04 83 07
+00000020  48 00 00 00 50 0f 00 00 c8 a7 00 00 b8 a9 00 00
+=== PathMusicTrack: 2 records ===
+--- PathMusicTrack:Track (size 236) ---
+00000000  00 00 00 00 66 00 00 00 1c 00 00 00 00 00 00 00
+00000010  67 00 00 00 84 00 00 00 01 00 00 11 63 3a 5c 70
+00000020  72 6f 6a 65 63 74 73 5c 64 65 70 6f 74 5c 63 6e
+--- PathMusicTrack:Track_Mem (size 240) ---
+00000000  00 00 00 00 6a 00 00 00 1c 00 00 00 01 00 00 00
+00000010  67 00 00 00 88 00 00 00 02 00 00 11 63 3a 5c 70
+00000020  72 6f 6a 65 63 74 73 5c 64 65 70 6f 74 5c 63 6e
+=== PlayerTechStoreTemplate: 3 records ===
+--- PlayerTechStoreTemplate:PlayerTechStore_Allied (size 116) ---
+00000000  00 00 00 00 00 00 00 00 05 00 00 00 10 00 00 00
+00000010  03 00 00 00 38 00 00 00 03 00 00 00 44 00 00 00
+00000020  03 00 00 00 50 00 00 00 03 00 00 00 5c 00 00 00
+--- PlayerTechStoreTemplate:PlayerTechStore_Japan (size 116) ---
+00000000  00 00 00 00 02 00 00 00 05 00 00 00 10 00 00 00
+00000010  03 00 00 00 38 00 00 00 03 00 00 00 44 00 00 00
+00000020  03 00 00 00 50 00 00 00 03 00 00 00 5c 00 00 00
+--- PlayerTechStoreTemplate:PlayerTechStore_Soviet (size 116) ---
+00000000  00 00 00 00 01 00 00 00 05 00 00 00 10 00 00 00
+00000010  03 00 00 00 38 00 00 00 03 00 00 00 44 00 00 00
+00000020  03 00 00 00 50 00 00 00 03 00 00 00 5c 00 00 00
+=== ProjectilePath: 5 records ===
+--- ProjectilePath:ProjectilePath_Arc (size 64) ---
+00000000  00 00 00 00 00 00 00 00 03 00 00 00 10 00 00 00
+00000010  33 1b bf 40 00 00 00 00 e8 85 63 3f 00 00 00 00
+00000020  52 18 08 43 39 45 6b 42 a8 d7 23 42 00 00 00 00
+--- ProjectilePath:ProjectilePath_Helix (size 352) ---
+00000000  00 00 00 00 00 00 00 00 15 00 00 00 10 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  9a 99 6d 41 00 00 00 00 6c 23 2e 3f 00 00 00 00
+--- ProjectilePath:ProjectilePath_Mystery (size 864) ---
+00000000  00 00 00 00 00 00 00 00 35 00 00 00 10 00 00 00
+00000010  83 69 a7 40 0d e0 5d 41 f2 07 6d 40 00 00 00 00
+00000020  07 7c 1f 41 0d e0 5d 41 c7 4b 8f 41 00 00 00 00
+=== PurchasePlayerTechButtonTemplate: 45 records ===
+--- PurchasePlayerTechButtonTemplate:Purchase_PlayerTech_Allied_AirPower (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+--- PurchasePlayerTechButtonTemplate:Purchase_PlayerTech_Allied_ChronoRift_Rank1 (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+--- PurchasePlayerTechButtonTemplate:Purchase_PlayerTech_Allied_ChronoRift_Rank2 (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+=== RadiusCursor: 30 records ===
+--- RadiusCursor:Target_Allied_ChronoRift3 (size 76) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 01 00 00 00
+00000010  00 00 00 00 03 00 00 00 33 33 33 3f 66 66 66 3f
+00000020  00 00 80 3f 00 00 00 00 00 00 00 00 00 00 00 00
+--- RadiusCursor:Target_Allied_Chronosphere_1 (size 76) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 01 00 00 00
+00000010  00 00 00 00 03 00 00 00 33 33 33 3f 66 66 66 3f
+00000020  00 00 80 3f 00 00 00 00 00 00 00 00 00 00 00 00
+--- RadiusCursor:Target_Allied_Chronosphere_2 (size 76) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 01 00 00 00
+00000010  00 00 00 00 03 00 00 00 33 33 33 3f 66 66 66 3f
+00000020  00 00 80 3f 00 00 00 00 00 00 00 00 00 00 00 00
+=== RedAlertTemplate: 1 records ===
+--- RedAlertTemplate:BaseRedAlert (size 108) ---
+00000000  00 00 00 00 d4 30 00 00 7c 92 00 00 50 c3 00 00
+00000010  00 00 40 3f 00 00 40 40 32 00 00 00 96 00 00 00
+00000020  2c 01 00 00 0f 00 00 00 32 00 00 00 00 00 34 43
+=== RegisteredObjectSet: 53 records ===
+--- RegisteredObjectSet:AircraftROS (size 124) ---
+00000000  00 00 00 00 1a 00 00 00 01 00 00 00 00 00 00 00
+00000010  02 00 00 00 08 00 00 00 00 00 00 00 00 40 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- RegisteredObjectSet:BaseDefensesAndGarrisonROS (size 124) ---
+00000000  00 00 00 00 10 00 00 00 01 00 00 00 00 00 00 00
+00000010  02 00 00 00 08 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 01 00 00 00 00 00 10 00 00 00 00 00
+--- RegisteredObjectSet:BaseDefensesROS (size 124) ---
+00000000  00 00 00 00 2e 00 00 00 01 00 00 00 00 00 00 00
+00000010  02 00 00 00 08 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+=== ScorchMarkSettings: 1 records ===
+--- ScorchMarkSettings:Settings_ScorchMarks (size 260) ---
+00000000  00 00 00 00 0a 00 00 00 0c 00 00 00 01 00 00 00
+00000010  03 00 00 00 84 00 00 00 02 00 00 00 07 00 00 00
+00000020  90 00 00 00 03 00 00 00 01 00 00 00 ac 00 00 00
+=== ShaderOverride: 6 records ===
+--- ShaderOverride:ShaderOverride_BuildPlacementCursor (size 96) ---
+00000000  00 00 00 00 05 00 00 00 03 00 00 00 10 00 00 00
+00000010  40 00 00 00 a0 ba c4 a9 07 00 00 00 44 00 00 00
+00000020  4c 00 00 00 a0 ba c4 a9 07 00 00 00 50 00 00 00
+--- ShaderOverride:ShaderOverride_FormationPreview (size 152) ---
+00000000  00 00 00 00 05 00 00 00 05 00 00 00 10 00 00 00
+00000010  60 00 00 00 6f 18 95 fa 07 00 00 00 64 00 00 00
+00000020  6c 00 00 00 a0 ba c4 a9 07 00 00 00 70 00 00 00
+--- ShaderOverride:ShaderOverride_ObjectsChronoRift (size 180) ---
+00000000  00 00 00 00 08 00 00 00 06 00 00 00 10 00 00 00
+00000010  70 00 00 00 a0 ba c4 a9 07 00 00 00 74 00 00 00
+00000020  7c 00 00 00 a0 ba c4 a9 07 00 00 00 80 00 00 00
+=== ShadowMap: 1 records ===
+--- ShadowMap:ShadowMap (size 16) ---
+00000000  00 00 00 00 00 04 00 00 00 80 bb 44 00 00 00 00
+=== StanceTemplate: 3 records ===
+--- StanceTemplate:Generic (size 44) ---
+00000000  00 00 00 00 04 00 00 00 0c 00 00 00 01 00 00 00
+00000010  00 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00
+00000020  00 00 00 00 03 00 00 00 00 00 00 00
+--- StanceTemplate:OffensiveStructures (size 28) ---
+00000000  00 00 00 00 02 00 00 00 0c 00 00 00 02 00 00 00
+00000010  00 00 00 00 03 00 00 00 00 00 00 00
+--- StanceTemplate:OnlyAggressive (size 20) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 01 00 00 00
+00000010  00 00 00 00
+=== TerrainAssetCollection: 1 records ===
+--- TerrainAssetCollection:TerrainAssetStore (size 41896) ---
+00000000  00 00 00 00 6f 01 00 00 0c 00 00 00 0b 00 00 00
+00000010  a8 33 00 00 15 00 00 00 b4 33 00 00 19 00 00 00
+00000020  cc 33 00 00 06 00 00 00 0f 00 00 00 e8 33 00 00
+=== TerrainParticleMapping: 4 records ===
+--- TerrainParticleMapping:AmphibiousTankTerrainParticleMapping (size 784) ---
+00000000  00 00 00 00 00 00 00 40 06 00 00 00 10 00 00 00
+00000010  01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- TerrainParticleMapping:DefaultTankTerrainParticleMapping (size 784) ---
+00000000  00 00 00 00 00 00 00 40 06 00 00 00 10 00 00 00
+00000010  01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+--- TerrainParticleMapping:MCVTerrainParticleMapping (size 784) ---
+00000000  00 00 00 00 00 00 00 40 06 00 00 00 10 00 00 00
+00000010  01 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== Texture: 1001 records ===
+--- Texture:FX_TechStream (size 43860) ---
+00000000  00 00 00 00 0c 00 00 00 48 ab 00 00 44 44 53 20
+00000010  7c 00 00 00 07 10 0a 00 00 02 00 00 80 00 00 00
+00000020  00 80 00 00 00 00 00 00 0a 00 00 00 00 00 00 00
+--- Texture:Portrait_TargetingDecal03 (size 87548) ---
+00000000  00 00 00 00 0c 00 00 00 f0 55 01 00 44 44 53 20
+00000010  7c 00 00 00 07 10 0a 00 00 01 00 00 00 01 00 00
+00000020  00 00 01 00 00 00 00 00 09 00 00 00 00 00 00 00
+--- Texture:Portrait_TargetingDecalReconstructionDrones (size 349692) ---
+00000000  00 00 00 00 0c 00 00 00 f0 55 05 00 44 44 53 20
+00000010  7c 00 00 00 07 10 0a 00 00 02 00 00 00 02 00 00
+00000020  00 00 04 00 00 00 00 00 0a 00 00 00 00 00 00 00
+=== UICommandButton: 1 records ===
+--- UICommandButton:UICommandButton (size 48) ---
+00000000  00 00 00 00 03 00 00 00 0c 00 00 00 00 00 00 00
+00000010  01 00 00 00 ff ff ff ff 01 00 00 00 02 00 00 00
+00000020  ff ff ff ff 02 00 00 00 03 00 00 00 ff ff ff ff
+=== UIConfigList: 1 records ===
+--- UIConfigList:DynamicUIConfigList (size 33240) ---
+00000000  00 00 00 00 06 00 00 00 0c 00 00 00 fe 01 64 bc
+00000010  00 00 00 00 20 00 00 00 6c 00 00 00 9c f7 d5 43
+00000020  01 00 00 00 14 00 00 00 28 28 00 00 4c 98 23 0c
+=== UICoopTinting: 1 records ===
+--- UICoopTinting:UICoopTinting (size 28) ---
+00000000  00 00 00 00 03 00 00 00 03 00 00 00 0a 00 00 00
+00000010  9a 99 99 3e 00 00 00 3f dc dc dc ff
+=== UIDecalCloud: 1 records ===
+--- UIDecalCloud:UIDecalCloud (size 16) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 03 00 00 00
+=== UIDecalDestinationMarker: 1 records ===
+--- UIDecalDestinationMarker:UIDecalDestinationMarker (size 56) ---
+00000000  00 00 00 00 01 00 00 00 00 00 00 00 00 00 80 3f
+00000010  00 00 80 3f 00 00 80 3f 01 00 00 00 20 00 00 00
+00000020  01 00 00 00 02 00 00 00 00 00 00 00 00 00 80 3f
+=== UIDecalGrid: 1 records ===
+--- UIDecalGrid:UIDecalGrid (size 56) ---
+00000000  00 00 00 00 01 00 00 00 00 00 40 3f 32 96 32 ff
+00000010  02 00 00 00 03 00 00 00 00 00 00 3f 00 ff 00 ff
+00000020  00 00 ff ff 04 00 00 00 05 00 00 00 00 00 00 3f
+=== UIFloatingTextDisplay: 1 records ===
+--- UIFloatingTextDisplay:UIFloatingTextDisplay (size 44) ---
+00000000  00 00 00 00 00 00 80 3f 00 00 c0 40 9a 99 19 3f
+00000010  0b 00 00 00 20 00 00 00 12 00 00 00 01 00 00 00
+00000020  4c 75 63 69 64 61 20 53 61 6e 73 00
+=== UIJoypadCommandBarButtonBuild: 1 records ===
+--- UIJoypadCommandBarButtonBuild:UIJoypadCommandBarButtonBuild (size 36) ---
+00000000  00 00 00 00 03 00 00 00 0c 00 00 00 00 00 00 00
+00000010  01 00 00 00 01 00 00 00 02 00 00 00 02 00 00 00
+00000020  03 00 00 00
+=== UIJoypadCommandBarControlGroups: 1 records ===
+--- UIJoypadCommandBarControlGroups:UIJoypadCommandBarControlGroups (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIJoypadCommandBarCoopCommunicator: 1 records ===
+--- UIJoypadCommandBarCoopCommunicator:UIJoypadCommandBarCoopCommunicator (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIJoypadCommandBarHomogenousGroup: 1 records ===
+--- UIJoypadCommandBarHomogenousGroup:UIJoypadCommandBarHomogenousGroup (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIJoypadCommandBarMixedGroup: 1 records ===
+--- UIJoypadCommandBarMixedGroup:UIJoypadCommandBarMixedGroup (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIJoypadCommandBarPlayerPowers: 1 records ===
+--- UIJoypadCommandBarPlayerPowers:UIJoypadCommandBarPlayerPowers (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIJoypadCommandBarSingleUnit: 1 records ===
+--- UIJoypadCommandBarSingleUnit:UIJoypadCommandBarSingleUnit (size 20) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 00 00 00 00
+00000010  03 00 00 00
+=== UIJoypadCommandBarStances: 1 records ===
+--- UIJoypadCommandBarStances:UIJoypadCommandBarStances (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIJoypadCommandBarTopMenu: 1 records ===
+--- UIJoypadCommandBarTopMenu:UIJoypadCommandBarTopMenu (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMessageDisplay: 1 records ===
+--- UIMessageDisplay:UIMessageDisplay (size 44) ---
+00000000  00 00 00 00 00 00 96 42 ff ff ff ff ff bf 62 ff
+00000010  0b 00 00 00 20 00 00 00 0c 00 00 00 01 00 00 00
+00000020  4c 75 63 69 64 61 20 53 61 6e 73 00
+=== UIMouseDragSelectionFeedback: 1 records ===
+--- UIMouseDragSelectionFeedback:UIMouseDragSelectionFeedback (size 20) ---
+00000000  00 00 00 00 00 00 00 40 00 00 00 40 0e b6 ff bb
+00000010  0e b6 ff bb
+=== UIMouseHUDElementHotKeyGate: 1 records ===
+--- UIMouseHUDElementHotKeyGate:UIMouseHUDElementHotKeyGate (size 188) ---
+00000000  00 00 00 00 16 00 00 00 0c 00 00 00 02 00 00 00
+00000010  01 00 00 00 03 00 00 00 02 00 00 00 06 00 00 00
+00000020  03 00 00 00 07 00 00 00 04 00 00 00 08 00 00 00
+=== UIMouseTacticalAttackMoveButton: 1 records ===
+--- UIMouseTacticalAttackMoveButton:UIMouseTacticalAttackMoveButton (size 68) ---
+00000000  00 00 00 00 0f 00 00 00 24 00 00 00 0f 00 00 00
+00000010  34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 41 74 74 61 63 6b 4d
+=== UIMouseTacticalBuildQueueTab: 1 records ===
+--- UIMouseTacticalBuildQueueTab:UIMouseTacticalBuildQueueTab (size 500) ---
+00000000  00 00 00 00 06 00 00 00 0c 00 00 00 00 00 00 00
+00000010  1e 00 00 00 e4 00 00 00 1e 00 00 00 04 01 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== UIMouseTacticalBuildQueueTypeTab: 1 records ===
+--- UIMouseTacticalBuildQueueTypeTab:UIMouseTacticalBuildQueueTypeTab (size 484) ---
+00000000  00 00 00 00 06 00 00 00 0c 00 00 00 00 00 00 00
+00000010  1b 00 00 00 e4 00 00 00 1b 00 00 00 00 01 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== UIMouseTacticalCoOpAIButtonsAssaultButton: 1 records ===
+--- UIMouseTacticalCoOpAIButtonsAssaultButton:UIMouseTacticalCoOpAIButtonsAssaultButton (size 92) ---
+00000000  00 00 00 00 18 00 00 00 24 00 00 00 18 00 00 00
+00000010  40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 43 6f 4f 70 41 49 41
+=== UIMouseTacticalCoOpAIButtonsHelpButton: 1 records ===
+--- UIMouseTacticalCoOpAIButtonsHelpButton:UIMouseTacticalCoOpAIButtonsHelpButton (size 84) ---
+00000000  00 00 00 00 15 00 00 00 24 00 00 00 15 00 00 00
+00000010  3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 43 6f 4f 70 41 49 48
+=== UIMouseTacticalCoOpAIButtonsHoldObjectButton: 1 records ===
+--- UIMouseTacticalCoOpAIButtonsHoldObjectButton:UIMouseTacticalCoOpAIButtonsHoldObjectButton (size 92) ---
+00000000  00 00 00 00 1b 00 00 00 24 00 00 00 1b 00 00 00
+00000010  40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 43 6f 4f 70 41 49 48
+=== UIMouseTacticalCoOpAIButtonsHoldPositionButton: 1 records ===
+--- UIMouseTacticalCoOpAIButtonsHoldPositionButton:UIMouseTacticalCoOpAIButtonsHoldPositionButton (size 100) ---
+00000000  00 00 00 00 1d 00 00 00 24 00 00 00 1d 00 00 00
+00000010  44 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 43 6f 4f 70 41 49 48
+=== UIMouseTacticalCoOpAIButtonsNormalButton: 1 records ===
+--- UIMouseTacticalCoOpAIButtonsNormalButton:UIMouseTacticalCoOpAIButtonsNormalButton (size 84) ---
+00000000  00 00 00 00 17 00 00 00 24 00 00 00 17 00 00 00
+00000010  3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 43 6f 4f 70 41 49 4e
+=== UIMouseTacticalCommandAttack: 1 records ===
+--- UIMouseTacticalCommandAttack:UIMouseTacticalCommandAttack (size 28) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 03 00 00 00
+00000010  04 00 00 00 05 00 00 00 06 00 00 00
+=== UIMouseTacticalCommandAttackMove: 1 records ===
+--- UIMouseTacticalCommandAttackMove:UIMouseTacticalCommandAttackMove (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+=== UIMouseTacticalCommandCommunicateWithAllies: 1 records ===
+--- UIMouseTacticalCommandCommunicateWithAllies:UIMouseTacticalCommandCommunicateWithAllies (size 132) ---
+00000000  00 00 00 00 02 00 00 00 01 00 00 00 03 00 00 00
+00000010  14 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00
+00000020  00 00 00 00 00 06 00 00 00 00 00 00 00 00 00 00
+=== UIMouseTacticalCommandDock: 1 records ===
+--- UIMouseTacticalCommandDock:UIMouseTacticalCommandDock (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandEnter: 1 records ===
+--- UIMouseTacticalCommandEnter:UIMouseTacticalCommandEnter (size 56) ---
+00000000  00 00 00 00 01 00 00 00 05 00 00 00 10 00 00 00
+00000010  03 00 00 00 02 00 00 00 04 00 00 00 03 00 00 00
+00000020  02 00 00 00 04 00 00 00 06 00 00 00 05 00 00 00
+=== UIMouseTacticalCommandForceAttack: 1 records ===
+--- UIMouseTacticalCommandForceAttack:UIMouseTacticalCommandForceAttack (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+=== UIMouseTacticalCommandForceMove: 1 records ===
+--- UIMouseTacticalCommandForceMove:UIMouseTacticalCommandForceMove (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandGetCrate: 1 records ===
+--- UIMouseTacticalCommandGetCrate:UIMouseTacticalCommandGetCrate (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandHarvest: 1 records ===
+--- UIMouseTacticalCommandHarvest:UIMouseTacticalCommandHarvest (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandMineOre: 1 records ===
+--- UIMouseTacticalCommandMineOre:UIMouseTacticalCommandMineOre (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandMisc: 1 records ===
+--- UIMouseTacticalCommandMisc:UIMouseTacticalCommandMisc (size 16) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 03 00 00 00
+=== UIMouseTacticalCommandMove: 1 records ===
+--- UIMouseTacticalCommandMove:UIMouseTacticalCommandMove (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+=== UIMouseTacticalCommandPlaceAIBeacon: 1 records ===
+--- UIMouseTacticalCommandPlaceAIBeacon:UIMouseTacticalCommandPlaceAIBeacon (size 296) ---
+00000000  00 00 00 00 03 00 00 00 0c 00 00 00 00 00 00 00
+00000010  01 00 00 00 02 00 00 00 48 00 00 00 01 01 00 00
+00000020  01 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00
+=== UIMouseTacticalCommandPlaceRallyPoint: 1 records ===
+--- UIMouseTacticalCommandPlaceRallyPoint:UIMouseTacticalCommandPlaceRallyPoint (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandPlaceWall: 1 records ===
+--- UIMouseTacticalCommandPlaceWall:UIMouseTacticalCommandPlaceWall (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandReverseMove: 1 records ===
+--- UIMouseTacticalCommandReverseMove:UIMouseTacticalCommandReverseMove (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandSelect: 1 records ===
+--- UIMouseTacticalCommandSelect:UIMouseTacticalCommandSelect (size 16) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 03 00 00 00
+=== UIMouseTacticalCommandSell: 1 records ===
+--- UIMouseTacticalCommandSell:UIMouseTacticalCommandSell (size 44) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 02 00 00 00
+00000010  14 00 00 00 01 00 00 00 03 00 00 00 04 00 00 00
+00000020  02 00 00 00 05 00 00 00 06 00 00 00
+=== UIMouseTacticalCommandSetRallyPoint: 1 records ===
+--- UIMouseTacticalCommandSetRallyPoint:UIMouseTacticalCommandSetRallyPoint (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalCommandToggleSelfRepair: 1 records ===
+--- UIMouseTacticalCommandToggleSelfRepair:UIMouseTacticalCommandToggleSelfRepair (size 12) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00
+=== UIMouseTacticalDeactivateMissionHotSpotsButton: 1 records ===
+--- UIMouseTacticalDeactivateMissionHotSpotsButton:UIMouseTacticalDeactivateMissionHotSpotsButton (size 116) ---
+00000000  00 00 00 00 24 00 00 00 24 00 00 00 24 00 00 00
+00000010  4c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 44 65 61 63 74 69 76
+=== UIMouseTacticalExitContainerButton: 1 records ===
+--- UIMouseTacticalExitContainerButton:UIMouseTacticalExitContainerButton (size 60) ---
+00000000  00 00 00 00 12 00 00 00 14 00 00 00 12 00 00 00
+00000010  28 00 00 00 4e 41 4d 45 3a 45 78 69 74 43 6f 6e
+00000020  74 61 69 6e 65 72 00 00 44 45 53 43 3a 45 78 69
+=== UIMouseTacticalForceAttackButton: 1 records ===
+--- UIMouseTacticalForceAttackButton:UIMouseTacticalForceAttackButton (size 76) ---
+00000000  00 00 00 00 10 00 00 00 24 00 00 00 10 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 46 6f 72 63 65 41 74
+=== UIMouseTacticalForceAttackMoveButton: 1 records ===
+--- UIMouseTacticalForceAttackMoveButton:UIMouseTacticalForceAttackMoveButton (size 76) ---
+00000000  00 00 00 00 10 00 00 00 24 00 00 00 10 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 41 73 73 61 75 6c 74
+=== UIMouseTacticalForceMoveButton: 1 records ===
+--- UIMouseTacticalForceMoveButton:UIMouseTacticalForceMoveButton (size 68) ---
+00000000  00 00 00 00 0e 00 00 00 24 00 00 00 0e 00 00 00
+00000010  34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 46 6f 72 63 65 4d 6f
+=== UIMouseTacticalGroupSelection: 1 records ===
+--- UIMouseTacticalGroupSelection:UIMouseTacticalGroupSelection (size 172) ---
+00000000  00 00 00 00 0a 00 00 00 0c 00 00 00 01 00 00 00
+00000010  02 00 00 00 03 00 00 00 04 00 00 00 05 00 00 00
+00000020  06 00 00 00 07 00 00 00 08 00 00 00 09 00 00 00
+=== UIMouseTacticalLookAt: 1 records ===
+--- UIMouseTacticalLookAt:UIMouseTacticalLookAt (size 124) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 03 00 00 00
+00000010  04 00 00 00 05 00 00 00 06 00 00 00 07 00 00 00
+00000020  08 00 00 00 09 00 00 00 00 00 80 3e 00 00 80 3e
+=== UIMouseTacticalMainCommandBarHotKeys: 1 records ===
+--- UIMouseTacticalMainCommandBarHotKeys:UIMouseTacticalMainCommandBarHotKeys (size 120) ---
+00000000  00 00 00 00 01 00 00 00 06 00 00 00 18 00 00 00
+00000010  0c 00 00 00 48 00 00 00 00 00 00 00 02 00 00 00
+00000020  01 00 00 00 03 00 00 00 02 00 00 00 04 00 00 00
+=== UIMouseTacticalMiscHotKeys: 1 records ===
+--- UIMouseTacticalMiscHotKeys:UIMouseTacticalMiscHotKeys (size 232) ---
+00000000  00 00 00 00 00 00 00 00 01 00 00 00 02 00 00 00
+00000010  03 00 00 00 00 00 00 00 04 00 00 00 05 00 00 00
+00000020  00 00 00 00 06 00 00 00 07 00 00 00 08 00 00 00
+=== UIMouseTacticalOpenAdvancedCommandsButton: 1 records ===
+--- UIMouseTacticalOpenAdvancedCommandsButton:UIMouseTacticalOpenAdvancedCommandsButton (size 92) ---
+00000000  00 00 00 00 19 00 00 00 24 00 00 00 19 00 00 00
+00000010  40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 4f 70 65 6e 41 64 76
+=== UIMouseTacticalPauseButton: 1 records ===
+--- UIMouseTacticalPauseButton:UIMouseTacticalPauseButton (size 76) ---
+00000000  00 00 00 00 10 00 00 00 24 00 00 00 10 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 50 61 75 73 65 42 75
+=== UIMouseTacticalPlanningModeButton: 1 records ===
+--- UIMouseTacticalPlanningModeButton:UIMouseTacticalPlanningModeButton (size 76) ---
+00000000  00 00 00 00 11 00 00 00 24 00 00 00 11 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 50 6c 61 6e 6e 69 6e
+=== UIMouseTacticalPlayerPowerHotKeys: 1 records ===
+--- UIMouseTacticalPlayerPowerHotKeys:UIMouseTacticalPlayerPowerHotKeys (size 72) ---
+00000000  00 00 00 00 0f 00 00 00 0c 00 00 00 01 00 00 00
+00000010  02 00 00 00 03 00 00 00 04 00 00 00 05 00 00 00
+00000020  06 00 00 00 07 00 00 00 08 00 00 00 09 00 00 00
+=== UIMouseTacticalPlayerTechStoreButton: 1 records ===
+--- UIMouseTacticalPlayerTechStoreButton:UIMouseTacticalPlayerTechStoreButton (size 100) ---
+00000000  00 00 00 00 18 00 00 00 2c 00 00 00 18 00 00 00
+00000010  48 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 28 00 00 00 01 00 00 00 4e 41 4d 45
+=== UIMouseTacticalQuickChatDisplay: 1 records ===
+--- UIMouseTacticalQuickChatDisplay:UIMouseTacticalQuickChatDisplay (size 4708) ---
+00000000  00 00 00 00 01 00 00 00 00 00 00 40 04 00 00 00
+00000010  1c 00 00 00 14 00 00 00 4c 12 00 00 17 00 00 00
+00000020  9c 00 00 00 b4 00 00 00 00 00 00 00 00 00 00 00
+=== UIMouseTacticalRadarTelestrator: 1 records ===
+--- UIMouseTacticalRadarTelestrator:UIMouseTacticalRadarTelestrator (size 12) ---
+00000000  00 00 00 00 00 00 20 41 00 00 00 40
+=== UIMouseTacticalReverseMoveButton: 1 records ===
+--- UIMouseTacticalReverseMoveButton:UIMouseTacticalReverseMoveButton (size 76) ---
+00000000  00 00 00 00 10 00 00 00 24 00 00 00 10 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 52 65 76 65 72 73 65
+=== UIMouseTacticalSelectionDetailsButtonHotKeys: 1 records ===
+--- UIMouseTacticalSelectionDetailsButtonHotKeys:UIMouseTacticalSelectionDetailsButtonHotKeys (size 36) ---
+00000000  00 00 00 00 06 00 00 00 0c 00 00 00 01 00 00 00
+00000010  02 00 00 00 03 00 00 00 04 00 00 00 05 00 00 00
+00000020  06 00 00 00
+=== UIMouseTacticalSelectionRefinementTab: 1 records ===
+--- UIMouseTacticalSelectionRefinementTab:UIMouseTacticalSelectionRefinementTab (size 76) ---
+00000000  00 00 00 00 12 00 00 00 24 00 00 00 12 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 43 6f 6e 74 65 78 74
+=== UIMouseTacticalSellModeButton: 1 records ===
+--- UIMouseTacticalSellModeButton:UIMouseTacticalSellModeButton (size 68) ---
+00000000  00 00 00 00 0d 00 00 00 24 00 00 00 0d 00 00 00
+00000010  34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 53 65 6c 6c 4d 6f 64
+=== UIMouseTacticalSetStanceButton: 1 records ===
+--- UIMouseTacticalSetStanceButton:UIMouseTacticalSetStanceButton (size 332) ---
+00000000  00 00 00 00 04 00 00 00 0c 00 00 00 01 00 00 00
+00000010  14 00 00 00 9c 00 00 00 14 00 00 00 b4 00 00 00
+00000020  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== UIMouseTacticalStopButton: 1 records ===
+--- UIMouseTacticalStopButton:UIMouseTacticalStopButton (size 60) ---
+00000000  00 00 00 00 09 00 00 00 24 00 00 00 09 00 00 00
+00000010  30 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 53 74 6f 70 00 00 00
+=== UIMouseTacticalTelestrator: 1 records ===
+--- UIMouseTacticalTelestrator:UIMouseTacticalTelestrator (size 8) ---
+00000000  00 00 00 00 01 00 00 00
+=== UIMouseTacticalThreatMeter: 1 records ===
+--- UIMouseTacticalThreatMeter:UIMouseTacticalThreatMeter (size 76) ---
+00000000  00 00 00 00 10 00 00 00 24 00 00 00 10 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 54 68 72 65 61 74 4d
+=== UIMouseTacticalToggleRepairModeButton: 1 records ===
+--- UIMouseTacticalToggleRepairModeButton:UIMouseTacticalToggleRepairModeButton (size 68) ---
+00000000  00 00 00 00 0f 00 00 00 24 00 00 00 0f 00 00 00
+00000010  34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 52 65 70 61 69 72 4d
+=== UIMouseTacticalUnitIntroButton: 1 records ===
+--- UIMouseTacticalUnitIntroButton:UIMouseTacticalUnitIntroButton (size 68) ---
+00000000  00 00 00 00 0e 00 00 00 24 00 00 00 0e 00 00 00
+00000010  34 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 55 6e 69 74 49 6e 74
+=== UIMouseTacticalWaypointModeButton: 1 records ===
+--- UIMouseTacticalWaypointModeButton:UIMouseTacticalWaypointModeButton (size 76) ---
+00000000  00 00 00 00 11 00 00 00 24 00 00 00 11 00 00 00
+00000010  38 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+00000020  00 00 00 00 4e 41 4d 45 3a 57 61 79 70 6f 69 6e
+=== UIMouseVoiceChat: 1 records ===
+--- UIMouseVoiceChat:UIMouseVoiceChat (size 172) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 14 00 00 00
+00000010  5c 00 00 00 12 00 00 00 34 00 00 00 12 00 00 00
+00000020  48 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=== UIQuickChatMessage: 228 records ===
+--- UIQuickChatMessage:QuickChat_Directives_BuildUp_AlliesMessage1 (size 68) ---
+00000000  00 00 00 00 30 00 00 00 10 00 00 00 01 00 00 00
+00000010  44 45 53 43 3a 51 75 69 63 6b 43 68 61 74 5f 44
+00000020  69 72 65 63 74 69 76 65 73 5f 42 75 69 6c 64 55
+--- UIQuickChatMessage:QuickChat_Directives_BuildUp_AlliesMessage2 (size 68) ---
+00000000  00 00 00 00 30 00 00 00 10 00 00 00 01 00 00 00
+00000010  44 45 53 43 3a 51 75 69 63 6b 43 68 61 74 5f 44
+00000020  69 72 65 63 74 69 76 65 73 5f 42 75 69 6c 64 55
+--- UIQuickChatMessage:QuickChat_Directives_BuildUp_JapanMessage1 (size 64) ---
+00000000  00 00 00 00 2f 00 00 00 10 00 00 00 01 00 00 00
+00000010  44 45 53 43 3a 51 75 69 63 6b 43 68 61 74 5f 44
+00000020  69 72 65 63 74 69 76 65 73 5f 42 75 69 6c 64 55
+=== UIRadarObjectsLayer: 1 records ===
+--- UIRadarObjectsLayer:UIRadarObjectsLayer (size 396) ---
+00000000  00 00 00 00 03 00 00 00 05 00 00 00 ff ff ff ff
+00000010  03 00 00 00 18 00 00 00 01 00 00 00 00 00 d0 c0
+00000020  00 00 d0 c0 00 00 00 00 02 00 00 00 00 00 00 00
+=== UISubtitleDisplay: 1 records ===
+--- UISubtitleDisplay:UISubtitleDisplay (size 48) ---
+00000000  00 00 00 00 00 00 a0 41 08 00 00 00 0b 00 00 00
+00000010  24 00 00 00 0e 00 00 00 00 00 00 00 00 00 00 80
+00000020  00 cc ff ff 4c 75 63 69 64 61 20 53 61 6e 73 00
+=== UITimerDisplay: 1 records ===
+--- UITimerDisplay:UITimerDisplay (size 88) ---
+00000000  00 00 00 00 00 00 00 3f 00 00 00 00 00 00 00 00
+00000010  55 fc ff ff 0b 00 00 00 40 00 00 00 12 00 00 00
+00000020  01 00 00 00 55 fc ff ff 0b 00 00 00 4c 00 00 00
+=== UIWorldBuilderDecalGrid: 1 records ===
+--- UIWorldBuilderDecalGrid:UIWorldBuilderDecalGrid (size 16) ---
+00000000  00 00 00 00 01 00 00 00 00 00 00 3f 9b 9b 9b ff
+=== UnitAbilityButtonTemplate: 112 records ===
+--- UnitAbilityButtonTemplate:Button_ConstructAlliedMiner (size 16) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 c4 97 e9 3a
+--- UnitAbilityButtonTemplate:Button_ConstructJapanMiner (size 16) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 c4 97 e9 3a
+--- UnitAbilityButtonTemplate:Button_ConstructSovietMiner (size 16) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 c4 97 e9 3a
+=== UnitIntro: 64 records ===
+--- UnitIntro:Allied_AircraftCarrier_UnitIntro (size 12) ---
+00000000  00 00 00 00 2f 20 78 98 01 00 00 00
+--- UnitIntro:Allied_Apollo_UnitIntro (size 12) ---
+00000000  00 00 00 00 b3 0e 9b 6b 01 00 00 00
+--- UnitIntro:Allied_AssaultDestroyer_UnitIntro (size 12) ---
+00000000  00 00 00 00 56 4b 97 62 01 00 00 00
+=== UnitOverlayIconSettings: 1 records ===
+--- UnitOverlayIconSettings:UnitOverlayIconSettings (size 196) ---
+00000000  00 00 00 00 01 00 00 00 02 00 00 00 00 00 00 00
+00000010  03 00 00 00 04 00 00 00 05 00 00 00 06 00 00 00
+00000020  07 00 00 00 08 00 00 00 09 00 00 00 0a 00 00 00
+=== UnitTypeIcon: 14 records ===
+--- UnitTypeIcon:AttackDogIcon (size 20) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 00 00 00 00
+00000010  00 00 00 00
+--- UnitTypeIcon:BearIcon (size 20) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 00 00 00 00
+00000010  00 00 00 00
+--- UnitTypeIcon:BurstDroneIcon (size 20) ---
+00000000  00 00 00 00 01 00 00 00 0c 00 00 00 00 00 00 00
+00000010  00 00 00 00
+=== Weather: 1 records ===
+--- Weather:Weather (size 180) ---
+00000000  00 00 00 00 18 00 00 00 54 00 00 00 6c 00 00 00
+00000010  04 00 00 00 84 00 00 00 01 00 00 00 00 04 00 00
+00000020  00 00 7a 44 00 00 7a 44 00 00 96 43 00 00 80 3f

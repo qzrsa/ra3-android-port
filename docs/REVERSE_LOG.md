@@ -3560,3 +3560,51 @@ pick miss at 856,400: nearest 0 … at 913,540 = 74 px   ← 头顶上方 36 px 
 - 指尖下的**建筑**还没实测过横向容差（这张教程图只有 5 个步兵，没有建筑）。
 - 框选与点选对「选中谁」的判定仍是两套：框选按包围盒中心是否落在矩形内，
   点选按屏幕距离。极端情况下二者会给出不同的组。
+
+---
+
+## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
+
+**结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，
+知识库已标记 CLOSED(negative)，其他模型不必重试。**
+
+四路穷尽：
+
+1. **算法族**：FNV-1/1a（含 len-2 种子求解）、djb2、java31、sdbm、crc32、
+   murmur3（种子 0–1023 扫描）、xxhash32、loselose、SuperFastHash、
+   Jenkins lookup2、MD5/SHA1 截断——全零命中。
+2. **编码变体**：UTF-8 / UTF-16LE/BE / 大小写 / NUL 终止 / 长度前缀
+   （u8/u16/u32）/ 反转 / mangled 类名（`.?AVName@@`）——零命中。
+3. **代数结构**：同长对种子抵消线性解 M（各编码不一致）；比值测试
+   （任意替换表不变性，无一致三元组）；黄金组 A01/S01/T01/J01 指数探针
+   （无一致 M^e）；终结器反解（fmix32/splitmix/xorshift*，零输出）。
+4. **二进制定位**：`ra3_1.12.game` .text 全扫 161 个不同 imul 常数
+   （FNV x59、0x01010101 x43），177 常数 × 8 编码 × 2 族采样零命中；
+   202 个乘法哈希候选函数逐个 dump 复核。0x16e1e0 确认是**标准 FNV-1a**
+   （stdcall，h=0x811c9dc5，imul 0x01000193）但与 XML 哈希不匹配；
+   0x16f350 = 查表函数；0x174060 双字符串哈希+查表（INI 键查找形状）；
+   `EAStringC::CalculateHashValue` @0x8a558b、`GetHashValue` @0x8a68c3
+   均为 const thiscall 成员。0x8a4580 的 180 项指针数组是 C++ 异常处理
+   机制（descriptor 链到 0x63b150），死路。
+
+**最终假设**：manifest 暴露哈希表源路径
+`C:\projects\Ra3\Production\build\CnC3PipelineTools\0.0-dev\pc\StringHashes.xml`
+——XML 哈希由 EA **离线工具 CnC3PipelineTools** 生成，很可能与运行时
+函数不是同一套。动态验证被启动器阻断（ra3_1.12.game 单独启动 err 121
+超时；RA3.exe 需人工点击启动游戏子进程）。
+
+**给其他模型的操作指引**：新哈希要么从 stringhashes.bin 表取（367 条
+STRINGHASH 全表已在 bin/l/m 三个 LOD 变体里），要么调试器调运行时函数，
+要么当不透明 id。工具与完整阴性记录：`tools/hash_*.py`（20 个）、
+`kb/ra3_kb.json` negative_results[0]。
+
+## 2026-12-03 FXParticleSystemTemplate 结构（Task #2）
+
+1,370 条变长记录（252–748B）解到模块层（docs/PAYLOAD_TYPES.md §4.4）：
+头部计数字段 + 系统/发射器级 f32 参数（2.0/25.0、0.5/1.5、15.0/15.0）、
++0x80 起 16 槽 u32 偏移数组（0=未用）、正文模块链（12,463 个模块引用，
+1,345/1,370 首尾平铺）。模块以 u32 类型 id 开头，词表 74 个 id，前 5 个
+（b96643ff/aedea298/e7528102/5c8a6f16/85fe07df）覆盖 ~90% 记录；id 不在
+stringhashes 四表（独立 id 空间）。模块参数语义（lifetime/size/gravity
+对应哪个 f32）无公开规格，需对照 WB 的 .fx INI 人工标注——数据本身可完整
+解析，渲染侧够用。
