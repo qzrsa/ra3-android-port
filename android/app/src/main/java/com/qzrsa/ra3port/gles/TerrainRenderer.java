@@ -280,9 +280,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         this.tileUv = uv;
         this.objects = objectList;
         // A new heightmap means the water probe and the base anchors are about
-        // a map that no longer exists.
+        // a map that no longer exists, and a new map brings a new model pack:
+        // the miner resolved for the last one may not be in this file.
         this.aiWaterOk = -1;
         java.util.Arrays.fill(aiAnchored, false);
+        java.util.Arrays.fill(aiMinerProbed, false);
+        java.util.Arrays.fill(aiMinerType, null);
+        java.util.Arrays.fill(aiMined, 0f);
         this.meshPending = true;
     }
 
@@ -995,6 +999,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float pz = mapZ(gy + 0.5f, w, ht);
             // Economy landmarks come straight from the map object list - a node
             // whose mesh is missing must still be a mine the AI can walk to.
+            // A refinery placed by the map carries owner -1: the object record
+            // has no side field, and the only side that could have put it there
+            // is the player's, which is exactly what -1 means here.
             final String lt = type.toLowerCase(Locale.US);
             if (lt.contains("orenode")) {
                 oreNodes.add(new float[]{px, pz});
@@ -1004,7 +1011,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 if (lt.contains("refinery") && !lt.contains("collapse")
                     && !lt.contains("platform") && !lt.contains("hint")
                     && !lt.contains("egg")) {
-                    refineries.add(new float[]{px, pz});
+                    refineries.add(new float[]{px, pz, -1f});
                 }
             }
             final float base = mapY(h[gy * w + gx] & 0xffff) - 0.002f;
@@ -1195,6 +1202,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (!oreNodes.isEmpty() || !refineries.isEmpty()) {
             Log.i("ra3port", "economy: " + oreNodes.size() + " ore nodes, "
                     + refineries.size() + " refineries");
+            // Where the money is: a truck that never banks is either not
+            // moving or mining from a node nowhere near the base, and the two
+            // look identical on screen.
+            for (int i = 0; i < oreNodes.size(); ++i) {
+                final float[] p = oreNodes.get(i);
+                Log.i("ra3port", String.format(Locale.US,
+                        "economy: ore node %d at %.3f,%.3f", i, p[0], p[1]));
+            }
         }
         if (DEBUG_INSTANCES) {
             for (int i = 0; i + 4 < instCount * 5 && i < 40 * 5; i += 5) {
@@ -1807,6 +1822,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int[] oreNodeInstance;     // static instance index of each ore node, -1 = no mesh
     private boolean[] oreSunk;         // a dry node's mesh is sunk below the terrain once
     private byte[] unitHarvState;      // HARV_* per miner instance, -1 = not a miner
+    private boolean[] harvNoOre;       // logged once per truck: the map has no ore
     private float[] unitHarvLoad;      // $ in the hold
     private int[] unitHarvNode;        // index into oreNodes while travelling/mining
     private float[] unitHarvHold;      // time accumulator for mining ticks
@@ -3110,10 +3126,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     /** Seconds between two decisions; the sidebar polls at 100 ms, a base does not need to. */
     private static final float AI_TICK = 1f;
-    /** Credits per second with no refinery, before the first one pays for itself. */
-    private static final float AI_BASE_INCOME = 8f;
-    /** Credits per second per refinery the computer still holds. */
-    private static final float AI_REFINERY_INCOME = 16f;
+    /**
+     * Credits per second with no refinery. This is the floor a base cannot
+     * lose - enough to put a yard back up after a raid - and deliberately not
+     * enough to run a war: everything above it comes out of the ground (V79).
+     */
+    private static final float AI_BASE_INCOME = 6f;
+    /**
+     * Credits per second per refinery before its miner hauls anything. A drip,
+     * not the main line: it keeps a base alive on a pack that ships no miner
+     * model at all, and pays the building's price back over a few minutes.
+     */
+    private static final float AI_REFINERY_INCOME = 6f;
     /** Field units it will keep; above this it banks for buildings instead. */
     private static final int AI_UNIT_CAP = 24;
     /** Field units the base wants before it goes back to buying buildings. */
@@ -3153,6 +3177,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final boolean[] aiAnchored = new boolean[3];
     /** Field-unit roster per computer, built on first order. */
     private final String[][] aiRosterCache = new String[3][];
+    /** Hauler this side can field, resolved once per map; null = the pack has none. */
+    private final String[] aiMinerType = new String[3];
+    private final boolean[] aiMinerProbed = new boolean[3];
+    /** Credits this base's trucks have carried home, for the status line only. */
+    private final float[] aiMined = new float[3];
 
     private static final String[] AI_SIDE = {"allied", "soviet", "japan"};
     private static final String[] AI_SIDE_LABEL = {"盟军", "苏联", "帝国"};
@@ -3385,6 +3414,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
             if (unitStructure != null && unitStructure[i]) continue;
+            // A truck is income, not a soldier: counting it here would put it
+            // in a wave and stop the base short of the army it wanted.
+            if (isMinerType(unitTypeName(i))) continue;
             ++n;
         }
         return n;
@@ -3410,9 +3442,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     private void aiThink(int team, float dt) {
-        // Income. The computer runs no miners - a harvester loop per side is a
-        // much bigger machine - so its refineries pay a flat rate instead, and
-        // destroying them is what actually slows it down.
+        // The floor income plus the drip from each refinery. The real money is
+        // hauled in by the trucks: updateHarvester banks into aiBank for any
+        // instance that is not the player's, so a miner on the road is now
+        // worth killing and an ore field is worth taking.
         final int refs = aiCount(team, AI_REFINERY);
         aiBank[team] += (AI_BASE_INCOME + AI_REFINERY_INCOME * refs) * dt;
 
@@ -3427,9 +3460,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 if (unitStructure != null && unitStructure[i]) ++buildings;
             }
             Log.i("ra3port", String.format(Locale.US,
-                    "ai %s: %d units, %d buildings, bank %d, push clock %.0f/%.0f",
-                    AI_SIDE_LABEL[team], aiFieldUnits(team), buildings,
-                    (int) aiBank[team], aiWaveClock[team],
+                    "ai %s: %d units, %d miners, %d buildings, bank %d, mined %d,"
+                            + " push clock %.0f/%.0f",
+                    AI_SIDE_LABEL[team], aiFieldUnits(team), aiMinerCount(team), buildings,
+                    (int) aiBank[team], (int) aiMined[team], aiWaveClock[team],
                     aiPushed[team] ? AI_WAVE_GAP : AI_WAVE_FIRST));
         }
 
@@ -3518,6 +3552,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final String f = aiStructFor(team, "warfactory");
             if (f != null) return f;
         }
+        // A refinery with no truck is a drip; one with a truck is an economy.
+        // One hauler before the first army - a single $500 order that turns the
+        // refinery into a real income - and the second once six men are up.
+        if (aiCount(team, AI_REFINERY) > 0) {
+            final int want = aiFieldUnits(team) >= AI_EARLY_ARMY ? 2 : 1;
+            if (aiMinerCount(team) < want) {
+                final String m = aiMinerFor(team);
+                if (m != null) return m;
+            }
+        }
         // An army before any more buildings. The opening squad is not a reserve:
         // it is three men standing where they were dropped, and they are usually
         // gone by the time the first refinery finishes. A base that kept buying
@@ -3595,6 +3639,44 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
+     * The hauler this side can field, or null when the pack carries none.
+     *
+     * <p>Resolved once per map: gamedata has one truck per faction
+     * ({@code alliedminer}, {@code sovietminer}, {@code japanminer}) and a
+     * campaign pack usually ships only its own. The other two are tried in
+     * turn, the same way {@link #aiStructFor} borrows architecture - the mesh
+     * is a stand-in and the team tint says whose it is.
+     */
+    private String aiMinerFor(int team) {
+        if (aiMinerProbed[team]) return aiMinerType[team];
+        aiMinerProbed[team] = true;
+        for (int pass = 0; pass < 3; ++pass) {
+            final int side = (team + pass) % 3;
+            for (GameData.Row r : GameData.buildList(AI_SIDE[side])) {
+                if (r.cost <= 0f || !isMinerType(r.type) || !hasMesh(r.type)) continue;
+                if (!("vehicle".equals(r.kind) || "infantry".equals(r.kind))) continue;
+                aiMinerType[team] = r.type;
+                Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + " mines with " + r.type
+                        + (side == team ? "" : " (borrowed from " + AI_SIDE_LABEL[side] + ")"));
+                return r.type;
+            }
+        }
+        Log.i("ra3port", "ai " + AI_SIDE_LABEL[team]
+                + ": this pack ships no miner model, income stays a drip");
+        return null;
+    }
+
+    /** Live trucks of this side. */
+    private int aiMinerCount(int team) {
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (isMinerType(unitTypeName(i))) ++n;
+        }
+        return n;
+    }
+
+    /**
      * Field units this side can draw, its own roster first and the other two
      * factions' after it - one pack per match again: a Soviet pack has no
      * Allied tank in it, and a computer with no army at all is not an opponent.
@@ -3609,6 +3691,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             for (GameData.Row r : GameData.buildList(AI_SIDE[side])) {
                 if (!("infantry".equals(r.kind) || "vehicle".equals(r.kind))) continue;
                 if (r.cost <= 0f || !hasMesh(r.type)) continue;
+                // A truck is bought by name, not drawn from the roster: it
+                // should never turn up in a wave (see aiMinerFor).
+                if (isMinerType(r.type)) continue;
                 if (out.contains(r.type)) continue;
                 out.add(r.type);
             }
@@ -3630,6 +3715,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     private void aiPlace(int team, String type) {
         final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        // A truck parks beside the dump it unloads into, not on the building
+        // spiral: the ore run starts and ends there, and a hauler inside the
+        // base wall means a slow first trip.
+        if (isMinerType(type)) {
+            float x = bx, z = bz;
+            final int ref = nearestRefinery(bx, bz, team);
+            if (ref >= 0) {
+                final float[] p = refineries.get(ref);
+                // Between the dump and the base, one building radius clear of
+                // the refinery so the truck does not start inside its wall.
+                float dx = bx - p[0], dz = bz - p[1];
+                final float d = (float) Math.sqrt(dx * dx + dz * dz);
+                if (d < 1e-3f) { dx = 0f; dz = 1f; } else { dx /= d; dz /= d; }
+                x = clampWorldX(p[0] + dx * 0.05f);
+                z = clampWorldZ(p[1] + dz * 0.05f);
+            }
+            requestSpawnAt(type, team, x, z);
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s placed a miner at %.3f,%.3f (refinery %d, bank %d)",
+                    AI_SIDE_LABEL[team], x, z, ref, (int) aiBank[team]));
+            return;
+        }
         float x = bx, z = bz;
         float bestClear = -1f;
         float bestScore = -1e9f;
@@ -3696,6 +3803,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
             if (unitStructure != null && unitStructure[i]) continue;
+            // Trucks stay on the ore run; a wave that drags the economy with it
+            // comes home to a dead base.
+            if (isMinerType(unitTypeName(i))) continue;
             if (aiSent.get(i)) { ++already; continue; }
             // A unit without a locomotion clip is scenery that happens to carry
             // a rifle - the tutorial maps are full of them - and ordering it to
@@ -4371,6 +4481,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // the dump-site list; a miner starts the harvest loop immediately.
         unitHarvState = java.util.Arrays.copyOf(
                 unitHarvState == null ? new byte[0] : unitHarvState, old + 1);
+        harvNoOre = java.util.Arrays.copyOf(
+                harvNoOre == null ? new boolean[0] : harvNoOre, old + 1);
         unitHarvLoad = java.util.Arrays.copyOf(
                 unitHarvLoad == null ? new float[0] : unitHarvLoad, old + 1);
         unitHarvNode = java.util.Arrays.copyOf(
@@ -4378,15 +4490,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHarvHold = java.util.Arrays.copyOf(
                 unitHarvHold == null ? new float[0] : unitHarvHold, old + 1);
         final String lower = type.toLowerCase(Locale.US);
-        // Only the player's dumps join the harvester loop. A computer's
-        // refinery is a real building that pays it an income (see aiThink), but
-        // a player miner sent to "the nearest refinery" must never walk into an
-        // enemy base to unload.
-        final boolean ownDump = team < 0 || playerTeam < 0 || team == playerTeam;
-        if (ownDump && lower.contains("refinery") && !lower.contains("collapse")) {
-            refineries.add(new float[]{x, z});
+        // Every refinery is a dump site, but only for its own side (V79): the
+        // list carries the owner so a player's truck never drives into an
+        // enemy base to unload and a computer's truck never pays the player.
+        // Entries from the map itself carry -1, which reads as the player's.
+        if (lower.contains("refinery") && !lower.contains("collapse")) {
+            refineries.add(new float[]{x, z, team});
             Log.i("ra3port", "economy: refinery built at "
-                    + String.format(Locale.US, "%.3f,%.3f", x, z));
+                    + String.format(Locale.US, "%.3f,%.3f", x, z)
+                    + " for team " + team);
         }
         unitHarvState[old] = (byte) (isMinerType(type) ? HARV_IDLE : -1);
         // Every array covers the new slot now, so it is safe to announce it.
@@ -4515,7 +4627,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         switch (unitHarvState[i]) {
             case HARV_IDLE: {
                 final int node = nearestOre(x, z);
-                if (node < 0) return;   // no ore on the map: stand still
+                if (node < 0) {
+                    // No ore on this map, or every node is dry. Standing still
+                    // is right, but silent: a truck that neither moves nor
+                    // banks looks like a broken truck in a logcat.
+                    if (harvNoOre != null && i < harvNoOre.length && !harvNoOre[i]) {
+                        harvNoOre[i] = true;
+                        Log.i("ra3port", "harvester " + i
+                                + ": no ore left on this map, standing by");
+                    }
+                    return;
+                }
+                if (harvNoOre != null && i < harvNoOre.length) harvNoOre[i] = false;
                 unitHarvNode[i] = node;
                 final float[] p = oreNodes.get(node);
                 setHarvPath(i, p[0], p[1]);
@@ -4542,7 +4665,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 if (oreReserve[unitHarvNode[i]] <= 0f) sinkOreNode(unitHarvNode[i]);
                 if (unitHarvLoad[i] >= ORE_LOAD_MAX - 1e-3f
                         || oreReserve[unitHarvNode[i]] <= 0f) {
-                    final int ref = nearestOf(refineries, x, z);
+                    final int ref = nearestRefinery(x, z, harvTeam(i));
                     if (ref < 0) return;   // nothing to dump into yet: hold
                     final float[] p = refineries.get(ref);
                     setHarvPath(i, p[0], p[1]);
@@ -4553,11 +4676,25 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             case HARV_TO_REF: {
                 if (walkStep(i, dt)) {
                     final int banked = Math.round(unitHarvLoad[i]);
-                    Economy.add(banked);
                     unitHarvLoad[i] = 0f;
                     unitHarvState[i] = HARV_IDLE;
-                    Log.i("ra3port", "harvester " + i + " banked $" + banked
-                            + " (balance " + Economy.get() + ")");
+                    final int team = harvTeam(i);
+                    final boolean own = team < 0 || playerTeam < 0 || team == playerTeam;
+                    if (own) {
+                        Economy.add(banked);
+                        Log.i("ra3port", "harvester " + i + " banked $" + banked
+                                + " (balance " + Economy.get() + ")");
+                    } else {
+                        // A computer's truck pays the computer. This is the
+                        // income V78 faked with a flat rate, now a real load
+                        // on a road the player can cut.
+                        aiBank[team] += banked;
+                        aiMined[team] += banked;
+                        Log.i("ra3port", "harvester " + i + " banked $" + banked
+                                + " for " + AI_SIDE_LABEL[team]
+                                + " (bank " + (int) aiBank[team]
+                                + ", mined " + (int) aiMined[team] + ")");
+                    }
                 }
                 return;
             }
@@ -4569,6 +4706,36 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** A miner is any unit whose type name carries the miner keyword. */
     private static boolean isMinerType(String type) {
         return type != null && type.toLowerCase(Locale.US).contains("miner");
+    }
+
+    /** The side a truck belongs to; -1 for the player's side. */
+    private int harvTeam(int unit) {
+        return unitTeam != null && unit < unitTeam.length ? unitTeam[unit] : -1;
+    }
+
+    /**
+     * Nearest dump this side may unload into.
+     *
+     * <p>An entry carrying -1 came with the map and belongs to the player - the
+     * object record has no owner field, and the only hand that could have put a
+     * refinery down before the match started is the one playing. A computer
+     * therefore only ever unloads into a refinery it built itself, which is why
+     * it buys one before it buys a truck.
+     */
+    private int nearestRefinery(float x, float z, int team) {
+        final boolean playerSide = team < 0 || playerTeam < 0 || team == playerTeam;
+        int best = -1;
+        float bestD = Float.MAX_VALUE;
+        for (int i = 0; i < refineries.size(); ++i) {
+            final float[] p = refineries.get(i);
+            final int owner = p.length > 2 ? (int) p[2] : -1;
+            final boolean usable = playerSide ? (owner < 0 || owner == team)
+                    : owner == team;
+            if (!usable) continue;
+            final float d = (p[0] - x) * (p[0] - x) + (p[1] - z) * (p[1] - z);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
     }
 
     /** Nearest ore node that still holds ore, or -1 when all nodes are dry. */
@@ -4602,17 +4769,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         Log.i("ra3port", "ore node " + node + " depleted, mesh sunk");
     }
 
-    /** Index of the nearest list entry to (x, z), or -1 when the list is empty. */
-    private int nearestOf(java.util.List<float[]> list, float x, float z) {
-        int best = -1;
-        float bestD = Float.MAX_VALUE;
-        for (int i = 0; i < list.size(); ++i) {
-            final float[] p = list.get(i);
-            final float d = (p[0] - x) * (p[0] - x) + (p[1] - z) * (p[1] - z);
-            if (d < bestD) { bestD = d; best = i; }
-        }
-        return best;
-    }
+    /**
+     * Roads and dump sites are filtered by owner now ({@link #nearestRefinery}),
+     * so the plain "nearest entry" helper went with them: a lookup that ignores
+     * the side is exactly the bug V79 fixed.
+     */
 
     /** Replaces a unit's queue with one straight-line leg. */
     private void setHarvPath(int unit, float x, float z) {
