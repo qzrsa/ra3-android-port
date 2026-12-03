@@ -4529,6 +4529,109 @@ harvester 15 banked $500 for 苏联 (bank 32111, mined 1000)    // 再 17 秒
 
 ---
 
+## V80 — 电脑会看家：挨打就把部队叫回来，家里永远留人
+
+V78 的电脑有一个致命且明显的破绽：`maybePush` 把每个人标记成"已派出"之后就不再回头
+看一眼，于是**一波推出去，基地就空了**。绕到侧翼直接拆家是这个版本的唯一解，而电脑
+不会反击也不会召回。V80 补的就是这件事，外加一条"家里留几个人"的规则。
+
+### 挨打是怎么被发现的
+
+两条路，最后都归到同一个 `aiRaidHeat`（"受袭热度"，最多记 8 秒）：
+
+1. **有人站在院子里**：`aiHostileInYard` —— 敌对单位进入基地中心 `AI_RAID_RADIUS`
+   以内。这是最直白的一条。
+2. **建筑掉血**：每 tick 把本方建筑血量求和，和上一 tick 比，掉了就记一次。
+   这条路才是关键——**站在院子外面用远程火力拆家的人也会被发现**。求和而不是
+   逐个判断"有没有受伤"，是因为地图自带一个半毁的基地时，后者会永久判定为"正在
+   被攻击"，电脑就再也不出兵了。
+
+热度衰减而不是立即清零，因为一次袭击不是一帧的事：第一个被拆的厂房倒下去不等于
+打完了，而部队走回家需要时间。
+
+### 召回（`aiDefend`）
+
+受袭时不再推，改为拉。每个活着的、有移动 clip 的、不是矿车的单位：清掉原路径、
+给一个基地内的目标点（0.045 半径的小扇形，避免全部挤在同一个像素上）、并**清掉
+"已派出"标记**——不清的话，打完这一仗基地会坐着一支它以为已经出征的部队，再也不会
+出兵。矿车故意不动：它的状态机下一帧就会重新算去矿点的路，召回只会生效一帧，不如
+让它继续拉钱，基地在挨打的时候还有收入。
+
+召回有 14 秒冷却，否则每一秒都重发一次路径，正在追击的单位会被反复拽回来。
+
+### 驻防（`maybePush` 里的 `keep`）
+
+部队满 9 人之后，每波只派 `field - 3` 个，剩下 3 个留在院子里。之前是"全员出动"，
+一个 9 人基地推出去就是 0 人基地。不足 9 人不留：开局那 3 个人分一个出去，永远打不下
+任何东西。
+
+### 受袭时优先出防御塔
+
+`aiNextOrder` 里加了一条：正在挨打且防御塔不足 2 座时，塔排在第二座精炼厂前面。
+精炼厂是几分钟才回本的收入，塔是让第三次袭击不成为最后一次的东西。
+
+### 顺带修的误判
+
+第一版 `AI_RAID_RADIUS` 取了 0.34（"基地半径"），结果在 2.0×0.92 渲染单位的小图上
+这是一个巨大的圈：教学图里一个站着不动的日本步枪兵离电脑基地 0.238，被判成"突袭"，
+于是开局第一秒电脑就把 9 个单位叫回家，整局没出过门。改成 0.15 —— 建筑螺旋最远
+0.10 再加一个模型半径，是"院子"的尺寸，不是地图的比例。日志也因此加了一行
+`X (team N) is inside the yard ring at x,z`，一次一局，下一次再误判能直接看出是谁。
+
+### 实测
+
+**（一）挨打 → 召回 → 打死 → 恢复**（`tutorial_basebuilding` + `--es player allied`
++ `--es opponents soviet:3`，150 秒时用 `--es raid` 丢两个苏联外观、日本阵营的步兵进
+院子）：
+
+```
+debug: dropping 2 raiders on the computer base at 0.048,0.683 as team 2
+ai 苏联: base under attack, calling the army home
+ai 苏联 recalls 4 units to 0.048,0.683 (1 already home, 0 cannot walk)
+ai 苏联: 5 units (4 in the yard), 1 miners, 5 buildings, bank 32097, mined 1000, under attack
+ai 苏联 recalls 1 units to 0.048,0.683 (4 already home, 0 cannot walk)
+destroyed SovietAntiVehicleInfantry        // 两个突袭者
+destroyed SovietAntiVehicleInfantry
+ai 苏联: the raid is over, back to the plan
+ai 苏联: 6 units (5 in the yard), 1 miners, 5 buildings, bank 31511, mined 1500, quiet
+```
+
+注意全程**没有一行 `the base is taking hits`**：4 个人在院子里的时间足够把两个步兵
+解决掉，建筑一点血都没掉。同一段时间 `bank` 从 32097 涨到 31511（中间花了钱），
+`mined` 从 1000 涨到 1500 —— 矿车没被召回，收入没断。
+
+**（二）驻防与"打完再出兵"**（`tutorial_aicommander`，不投突袭，让它自己打）：
+
+```
+ai 苏联 recalls 4 units to -0.572,0.261 (5 already home, 0 cannot walk)
+destroyed AlliedPowerPlant
+ai 苏联: the raid is over, back to the plan
+ai 苏联 pushes 6 units at 0.297,-0.544 (0 out already, 3 held in the yard, bank 34371)
+ai 苏联: 10 units (3 in the yard), 2 miners, 9 buildings, bank 31092, mined 500, quiet
+```
+
+9 个野战单位，派 6 个、留 3 个；召回的那 4 个在路上顺手拆了玩家的电厂和兵营；
+打完以后 `aiSent` 已经清过，所以下一波照样能再派出去。
+
+**验证图**：`docs/v80_defend.png`（突袭落下十秒后的院子：4 个被叫回来的步兵挤在
+建造场旁边，右上角是被打的突袭者位置）。
+
+### 调试开关（新增）
+
+- `--es lookat ai`：相机等电脑的基地出现后自动对上去。基地坐标是场景构建时按几何
+  算的，命令行里写不出来，每次都不一样，这个参数省掉"先跑一局读日志再跑第二局"。
+- `--es raid "type,type" --ei raidms 150000`：到点把指定兵种丢进电脑院子里，阵营
+  优先选第三家（图上没有第三家才用玩家阵营）。**不能默认用玩家阵营**：丢在 0 号位的
+  突袭者会变成玩家最后的单位，它们一死，裁判立刻判"玩家全灭"，测试自己改变了结果。
+
+### 还没做的
+
+- 电脑仍然不扩张、不侦察（没有战争迷雾，侦察暂时没有信息价值）。
+- 挨打时它只会"全员回防"，不会判断"这波敌人只有一个步兵，派两个人就够"。
+- 矿车不逃跑：基地被拆的时候它还在拉矿（这是有意的取舍，写在 `aiDefend` 的注释里）。
+
+---
+
 ## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
 
 **结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，

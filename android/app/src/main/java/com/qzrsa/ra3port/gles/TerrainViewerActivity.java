@@ -697,7 +697,23 @@ public class TerrainViewerActivity extends Activity {
         // Debug: `--es lookat "0.66,0"` puts the camera on a world point, which
         // is how an opponent's base gets photographed without driving there.
         final String lookAt = getIntent().getStringExtra("lookat");
-        if (lookAt != null && lookAt.contains(",")) {
+        if (lookAt != null && "ai".equals(lookAt.trim())) {
+            // The computer's base is chosen by geometry while the scene is
+            // built, so its coordinates are not known on the command line. Poll
+            // for it: the camera lands on the yard as soon as there is one.
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    final float[] p = renderer.firstAiBase();
+                    if (p == null) {
+                        hud.postDelayed(this, 2000);
+                        return;
+                    }
+                    renderer.centerOnWorld(p[0], p[1]);
+                    android.util.Log.i(TAG, "camera -> ai base " + p[0] + "," + p[1]);
+                }
+            }, 4000);
+        } else if (lookAt != null && lookAt.contains(",")) {
             hud.postDelayed(new Runnable() {
                 @Override
                 public void run() {
@@ -737,6 +753,21 @@ public class TerrainViewerActivity extends Activity {
             for (String t : fight.split(",")) {
                 if (!t.trim().isEmpty()) renderer.requestSpawnAuto(t.trim());
             }
+        }
+        // Debug: `--es raid "type,type" --ei raidms 45000` drops those units
+        // into the computer's yard once its base exists, so the defence can be
+        // watched without playing a raid by hand. Delayed on purpose: the base
+        // is built over the first half-minute.
+        final String raid = getIntent().getStringExtra("raid");
+        if (raid != null && !raid.isEmpty()) {
+            final long at = Math.max(5000, getIntent().getIntExtra("raidms", 45000));
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    final int n = renderer.debugRaidAiBase(raid);
+                    android.util.Log.i(TAG, "debug raid -> " + n + " units");
+                }
+            }, at);
         }
         // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.
         // Infantry meshes are double walled and the inner wall's UVs land on the

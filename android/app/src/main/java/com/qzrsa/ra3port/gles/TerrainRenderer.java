@@ -3149,6 +3149,29 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Structures carry no decoded build time in gamedata, so price them instead. */
     private static final float AI_STRUCT_SECONDS = 8f;
     private static final float AI_STRUCT_SECONDS_PER_1000 = 3f;
+    /**
+     * How close a hostile has to come to the yard before the computer calls it
+     * a raid rather than a passing column. The building spiral reaches about
+     * 0.10 from the centre and a model adds its own radius on top, so this is
+     * the footprint of the base plus a step - not a share of the map. An
+     * earlier 0.34 read a tutorial's idle Japanese rifleman (0.24 away, on a
+     * map 2.0 by 0.92) as an assault and kept the opening squad pinned home.
+     */
+    private static final float AI_RAID_RADIUS = 0.15f;
+    /**
+     * Seconds a single hit keeps the base "under attack". A raid is not one
+     * event - the first lorry that dies does not end it - and the army needs
+     * longer than a frame to walk home, so the flag has to outlive the shot.
+     */
+    private static final float AI_RAID_MEMORY = 8f;
+    /** Seconds between two recalls, so a unit is not re-ordered every tick. */
+    private static final float AI_RECALL_GAP = 14f;
+    /** Men held back in the yard once the army is big enough to spare them. */
+    private static final int AI_GARRISON = 3;
+    /** Field units the base wants before it keeps any of them at home. */
+    private static final int AI_GARRISON_FROM = 9;
+    /** A unit closer than this to the base centre counts as already home. */
+    private static final float AI_HOME_RADIUS = 0.075f;
 
     private final boolean[] aiOn = new boolean[3];
     private final float[] aiBank = new float[3];
@@ -3182,6 +3205,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final boolean[] aiMinerProbed = new boolean[3];
     /** Credits this base's trucks have carried home, for the status line only. */
     private final float[] aiMined = new float[3];
+    /** Seconds of "under attack" left per side; see {@link #AI_RAID_MEMORY}. */
+    private final float[] aiRaidHeat = new float[3];
+    /** Counts up to {@link #AI_RECALL_GAP} while a raid is live. */
+    private final float[] aiRaidClock = new float[3];
+    /** Total hit points of this side's buildings last tick - a drop is an attack. */
+    private final float[] aiBaseHpSeen = new float[3];
+    /** Edge detector for the raid log line: one entry per raid, not per second. */
+    private final boolean[] aiRaidOn = new boolean[3];
+    /** Once per side: which hostile was close enough to be called a raid. */
+    private final boolean[] aiYardLogged = new boolean[3];
 
     private static final String[] AI_SIDE = {"allied", "soviet", "japan"};
     private static final String[] AI_SIDE_LABEL = {"盟军", "苏联", "帝国"};
@@ -3201,6 +3234,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         aiBank[team] = Math.max(1500, credits);
         aiWaveClock[team] = 0f;
         aiJob[team] = null;
+        // Nobody is shooting yet, and the first shot should be answered on the
+        // second it lands rather than fourteen seconds later.
+        aiRaidHeat[team] = 0f;
+        aiRaidClock[team] = AI_RECALL_GAP;
+        aiBaseHpSeen[team] = 0f;
+        aiRaidOn[team] = false;
         // Where the player is: the centroid of their structures, or the camera
         // target on a map that ships none of theirs.
         float px = 0f, pz = 0f;
@@ -3449,6 +3488,29 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final int refs = aiCount(team, AI_REFINERY);
         aiBank[team] += (AI_BASE_INCOME + AI_REFINERY_INCOME * refs) * dt;
 
+        // A raid, noticed two ways. Something hostile standing in the ring is
+        // the obvious one; the other is a building that just lost hit points,
+        // which is what catches a player who parks tanks just outside the ring
+        // and shells the yard from there. Damage is the only thing a base can
+        // be certain to feel, so it is the one both paths end in.
+        aiRaidHeat[team] = Math.max(0f, aiRaidHeat[team] - dt);
+        if (aiHostileInYard(team)) aiRaidHeat[team] = AI_RAID_MEMORY;
+        final float baseHp = aiBaseHp(team);
+        if (aiBaseHpSeen[team] > 0f && baseHp < aiBaseHpSeen[team] - 0.5f) {
+            aiRaidHeat[team] = AI_RAID_MEMORY;
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s: the base is taking hits (building hit points %.0f -> %.0f)",
+                    AI_SIDE_LABEL[team], aiBaseHpSeen[team], baseHp));
+        }
+        aiBaseHpSeen[team] = baseHp;
+        final boolean raided = aiRaidHeat[team] > 0f;
+        if (raided != aiRaidOn[team]) {
+            aiRaidOn[team] = raided;
+            Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + (raided
+                    ? ": base under attack, calling the army home"
+                    : ": the raid is over, back to the plan"));
+        }
+
         // One line every thirteen seconds: the only way to tell "waiting for
         // an army" from "waiting for nothing" from a logcat.
         aiStatusClock[team] += dt;
@@ -3460,10 +3522,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 if (unitStructure != null && unitStructure[i]) ++buildings;
             }
             Log.i("ra3port", String.format(Locale.US,
-                    "ai %s: %d units, %d miners, %d buildings, bank %d, mined %d,"
-                            + " push clock %.0f/%.0f",
-                    AI_SIDE_LABEL[team], aiFieldUnits(team), aiMinerCount(team), buildings,
-                    (int) aiBank[team], (int) aiMined[team], aiWaveClock[team],
+                    "ai %s: %d units (%d in the yard), %d miners, %d buildings, bank %d,"
+                            + " mined %d, %s, push clock %.0f/%.0f",
+                    AI_SIDE_LABEL[team], aiFieldUnits(team), aiHomeCount(team),
+                    aiMinerCount(team), buildings,
+                    (int) aiBank[team], (int) aiMined[team],
+                    raided ? "under attack" : "quiet",
+                    aiWaveClock[team],
                     aiPushed[team] ? AI_WAVE_GAP : AI_WAVE_FIRST));
         }
 
@@ -3472,7 +3537,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // same second it finished the last one never accumulated the 70 seconds
         // a first attack needs - it built a whole town and never left it.
         aiWaveClock[team] += dt;
-        maybePush(team);
+        aiRaidClock[team] += dt;
+        if (raided) {
+            // A base that is being shot at pulls, it does not push. The two
+            // cannot run together: a push would send the same men out of the
+            // gate they are walking in through, one order after the next.
+            if (aiRaidClock[team] >= AI_RECALL_GAP) {
+                aiRaidClock[team] = 0f;
+                aiDefend(team);
+            }
+        } else {
+            maybePush(team);
+        }
 
         // One order at a time, exactly like the sidebar: finish, then choose.
         if (aiJob[team] != null) {
@@ -3577,6 +3653,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final String p = aiStructFor(team, "powerplant");
             if (p != null) return p;
         }
+        // A raid is an argument for a gun on the wall before a second refinery:
+        // a refinery pays over minutes, a turret is what keeps the third raid
+        // from being the last one. Only while the shooting lasts, so a quiet
+        // base goes back to building an economy.
+        if (aiRaidHeat[team] > 0f && aiCount(team, AI_DEFENSE) < 2) {
+            final String d = aiStructFor(team, "basedefenseground");
+            if (d != null) return d;
+        }
         if (aiCount(team, AI_REFINERY) < 2) {
             final String r = aiStructFor(team, "refinery");
             if (r != null) return r;
@@ -3672,6 +3756,26 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
             if (isMinerType(unitTypeName(i))) ++n;
+        }
+        return n;
+    }
+
+    /**
+     * Field units standing in the yard. The number the garrison rule works on
+     * and the one worth printing: a base with 9 units and 0 at home is a base
+     * about to be walked into.
+     */
+    private int aiHomeCount(int team) {
+        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        final float r2 = AI_HOME_RADIUS * AI_HOME_RADIUS;
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            if (isMinerType(unitTypeName(i))) continue;
+            final float dx = instanceData[i * 5 + 1] - bx;
+            final float dz = instanceData[i * 5 + 3] - bz;
+            if (dx * dx + dz * dz <= r2) ++n;
         }
         return n;
     }
@@ -3787,7 +3891,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // the gap is shorter, because there is something to defend by then.
         final float gap = aiPushed[team] ? AI_WAVE_GAP : AI_WAVE_FIRST;
         if (aiWaveClock[team] < gap) return;
-        if (aiFieldUnits(team) < AI_WAVE_MIN) return;
+        final int field = aiFieldUnits(team);
+        if (field < AI_WAVE_MIN) return;
+        // Men left in the yard. Only once the army is worth splitting - an
+        // opening squad of three that leaves one behind never takes anything -
+        // and never below the wave minimum, so the push is still a push.
+        final int keep = field >= AI_GARRISON_FROM ? AI_GARRISON : 0;
+        final int sendable = Math.max(AI_WAVE_MIN, field - keep);
         final float[] target = new float[2];
         if (!aiNearestPlayerTarget(team, target)) {
             if (aiWaveClock[team] > gap + 30f) {
@@ -3800,6 +3910,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         int sent = 0;
         int still = 0;
         int already = 0;
+        int home = 0;
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
             if (unitStructure != null && unitStructure[i]) continue;
@@ -3811,6 +3922,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // a rifle - the tutorial maps are full of them - and ordering it to
             // march would only set a waypoint nothing can walk.
             if (!unitMove[i]) { ++still; continue; }
+            // Everything that can march, up to the number this wave is allowed
+            // to take: the rest are the garrison.
+            if (sent + already >= sendable) { ++home; continue; }
             final double a = sent * 0.8;
             appendWaypoint(i,
                     clampWorldX(target[0] + (float) Math.cos(a) * 0.018f),
@@ -3819,8 +3933,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             ++sent;
         }
         if (sent == 0) {
-            // Nothing to send: try again in ten seconds rather than burn a whole
-            // wave interval on a base whose army is all statues.
+            // Nothing new to send. If men are already out, the wave is running
+            // and these are the garrison - leave the clock alone rather than
+            // burning a whole interval on a base that is holding three men.
+            if (already > 0) return;
+            // Otherwise: try again in ten seconds rather than burn a whole wave
+            // interval on a base whose army is all statues.
             Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + ": target at "
                     + String.format(Locale.US, "%.3f,%.3f", target[0], target[1])
                     + " but no unit could march (" + still + " without a walk clip, "
@@ -3832,9 +3950,101 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         aiPushed[team] = true;
         if (sent > 0) {
             Log.i("ra3port", String.format(Locale.US,
-                    "ai %s pushes %d units at %.3f,%.3f (bank %d)",
-                    AI_SIDE_LABEL[team], sent, target[0], target[1], (int) aiBank[team]));
+                    "ai %s pushes %d units at %.3f,%.3f (%d out already, %d held in the yard,"
+                            + " bank %d)",
+                    AI_SIDE_LABEL[team], sent, target[0], target[1], already, home,
+                    (int) aiBank[team]));
         }
+    }
+
+    /**
+     * Calls the army home.
+     *
+     * <p>A push is a one-way order: {@link #maybePush} marks each man as sent
+     * and never looks at him again, so a base whose army has marched off stays
+     * empty. Walking round the wave and flattening the yard was the whole
+     * counter to the computer, and it is what this answers. Every man alive,
+     * outside the yard, with a locomotion clip gets one waypoint at the base
+     * and his "sent" bit cleared - cleared so the next push can send him out
+     * again once the shooting stops, instead of the base sitting on an army it
+     * thinks is already deployed.
+     *
+     * <p>Trucks are left alone. Their state machine re-paths to the ore field
+     * on the very next tick, so a recall would last exactly one frame; the
+     * hauler keeps working and the base keeps earning through the fight.
+     */
+    private int aiDefend(int team) {
+        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        final float r2 = AI_HOME_RADIUS * AI_HOME_RADIUS;
+        int sent = 0, home = 0, stuck = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            if (isMinerType(unitTypeName(i))) continue;
+            if (!unitMove[i]) { ++stuck; continue; }
+            final float dx = instanceData[i * 5 + 1] - bx;
+            final float dz = instanceData[i * 5 + 3] - bz;
+            if (dx * dx + dz * dz <= r2) {
+                ++home;
+                aiSent.clear(i);   // he is here: the next wave may take him
+                continue;
+            }
+            clearPath(i);
+            final double a = sent * 0.7;
+            appendWaypoint(i,
+                    clampWorldX(bx + (float) Math.cos(a) * AI_HOME_RADIUS * 0.6f),
+                    clampWorldZ(bz + (float) Math.sin(a) * AI_HOME_RADIUS * 0.6f));
+            aiSent.clear(i);
+            ++sent;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "ai %s recalls %d units to %.3f,%.3f (%d already home, %d cannot walk)",
+                AI_SIDE_LABEL[team], sent, bx, bz, home, stuck));
+        return sent;
+    }
+
+    /** True when something hostile is standing inside the base ring. */
+    private boolean aiHostileInYard(int team) {
+        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        final float r2 = AI_RAID_RADIUS * AI_RAID_RADIUS;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] < 0 || !hostile(unitTeam[i], team)) continue;
+            final float dx = instanceData[i * 5 + 1] - bx;
+            final float dz = instanceData[i * 5 + 3] - bz;
+            if (dx * dx + dz * dz <= r2) {
+                // Once per side: whose unit was close enough to count as a
+                // raid. Without this line "the computer panicked at t=1" has no
+                // answer in the log at all.
+                if (!aiYardLogged[team]) {
+                    aiYardLogged[team] = true;
+                    Log.i("ra3port", String.format(Locale.US,
+                            "ai %s: %s (team %d) is inside the yard ring at %.3f,%.3f",
+                            AI_SIDE_LABEL[team], unitTypeName(i), unitTeam[i],
+                            instanceData[i * 5 + 1], instanceData[i * 5 + 3]));
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Total hit points of this side's buildings.
+     *
+     * <p>Compared with last tick's figure, a drop means somebody is shooting at
+     * the base - even if the shooter never comes into the ring. A sum rather
+     * than a loop over damaged buildings on purpose: a map that ships its own
+     * half-wrecked base would otherwise read as permanently under attack.
+     */
+    private float aiBaseHp(int team) {
+        float sum = 0f;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure == null || !unitStructure[i]) continue;
+            sum += unitHp[i];
+        }
+        return sum;
     }
 
     /**
@@ -4332,6 +4542,80 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         synchronized (pendingSpawns) {
             pendingSpawns.add(teamOf(type) + "|" + type.toLowerCase(Locale.US));
         }
+    }
+
+    /**
+     * Where the first computer anchored its base, or null before it has one.
+     *
+     * <p>For {@code --es lookat ai}: the base is picked by geometry when the
+     * scene is built, so its coordinates are not known on the command line and
+     * differ from run to run. This is the only way to aim the camera at it
+     * without reading the log first and launching a second time.
+     */
+    public float[] firstAiBase() {
+        for (int t = 0; t < 3; ++t) {
+            if (!aiOn[t]) continue;
+            return new float[]{aiBaseX[t], aiBaseZ[t]};
+        }
+        return null;
+    }
+
+    /**
+     * Debug only ({@code --es raid "type,type"}): drops those types into the
+     * yard of the first computer that has anchored a base, so a raid can be
+     * watched - and the defence against it measured - without playing one by
+     * hand over adb.
+     *
+     * <p>They are spawned on the <em>player's</em> side whatever the type says,
+     * and {@code --es raid auto} borrows the computer's own roster. A pack
+     * carries one faction's meshes (the tutorial pack is Soviet), so a raider
+     * named after the player's faction has no model to draw at all; the team
+     * tint is what says whose it is, the same stand-in the computer's own
+     * buildings use.
+     *
+     * @return how many units were queued; 0 when no computer has a base yet
+     */
+    public int debugRaidAiBase(String csv) {
+        if (csv == null || csv.isEmpty()) return 0;
+        int owner = -1;
+        for (int t = 0; t < 3; ++t) {
+            if (aiOn[t]) { owner = t; break; }
+        }
+        if (owner < 0) return 0;
+        final float bx = aiBaseX[owner], bz = aiBaseZ[owner];
+        // A third side when the map has one, the player's when it does not.
+        // Never the player's if it can be helped: raiders dropped on team 0
+        // become the player's last units, and their death ends the match as a
+        // "player's team wiped out" - a test harness that changes the outcome
+        // it is measuring.
+        int raider = -1;
+        for (int t = 0; t < 3; ++t) {
+            if (t == owner) continue;
+            if (playerTeam >= 0 && factionTeam[t] == factionTeam[playerTeam]) continue;
+            raider = t;
+            break;
+        }
+        if (raider < 0) raider = (owner + 1) % 3;
+        final java.util.ArrayList<String> types = new java.util.ArrayList<>();
+        if ("auto".equalsIgnoreCase(csv.trim())) {
+            final String[] roster = aiRoster(owner);
+            for (int i = 0; i < Math.min(3, roster.length); ++i) types.add(roster[i]);
+        } else {
+            for (String raw : csv.split(",")) {
+                final String type = raw.trim();
+                if (!type.isEmpty()) types.add(type);
+            }
+        }
+        for (int n = 0; n < types.size(); ++n) {
+            final double a = n * 0.9;
+            requestSpawnAt(types.get(n), raider,
+                    clampWorldX(bx + (float) Math.cos(a) * 0.06f),
+                    clampWorldZ(bz + (float) Math.sin(a) * 0.06f));
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "debug: dropping %d raiders on the computer base at %.3f,%.3f as team %d",
+                types.size(), bx, bz, raider));
+        return types.size();
     }
 
     /** Type of the most recent delivery, shown in the status line. */
