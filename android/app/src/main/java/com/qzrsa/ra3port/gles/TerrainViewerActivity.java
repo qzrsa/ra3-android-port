@@ -677,7 +677,8 @@ public class TerrainViewerActivity extends Activity {
             hud.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (renderer.spawnOpponents(opponents, sideIndex()) == 0) {
+                    if (renderer.spawnOpponents(opponents, sideIndex(),
+                            startCredits > 0 ? startCredits : 8000) == 0) {
                         hud.postDelayed(this, 1500);
                     }
                 }
@@ -692,6 +693,25 @@ public class TerrainViewerActivity extends Activity {
                     }
                 }
             }, 3000);
+        }
+        // Debug: `--es lookat "0.66,0"` puts the camera on a world point, which
+        // is how an opponent's base gets photographed without driving there.
+        final String lookAt = getIntent().getStringExtra("lookat");
+        if (lookAt != null && lookAt.contains(",")) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    final String[] xy = lookAt.split(",");
+                    try {
+                        final float wx = Float.parseFloat(xy[0].trim());
+                        final float wz = Float.parseFloat(xy[1].trim());
+                        renderer.centerOnWorld(wx, wz);
+                        android.util.Log.i(TAG, "camera -> " + wx + "," + wz);
+                    } catch (NumberFormatException ignored) {
+                        // a typo in a debug flag is not worth a crash
+                    }
+                }
+            }, 6000);
         }
         // Debug: `--ei vet 4` promotes every unit already on the map, so the
         // chevrons can be photographed without fighting for them. Runs after

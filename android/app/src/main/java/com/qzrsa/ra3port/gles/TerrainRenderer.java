@@ -279,6 +279,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         this.atlasHeight = ah;
         this.tileUv = uv;
         this.objects = objectList;
+        // A new heightmap means the water probe and the base anchors are about
+        // a map that no longer exists.
+        this.aiWaterOk = -1;
+        java.util.Arrays.fill(aiAnchored, false);
         this.meshPending = true;
     }
 
@@ -1954,11 +1958,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
-     * Marks which instances may travel, once the pack's clip tables are known.
+     * Whether this instance may be ordered to walk.
      *
-     * <p>"Is a unit" is not a flag in the map data we parse: it is derived from
-     * the asset itself. Anything carrying a locomotion segment can move, and
-     * buildings never do.
+     * <p>"Is a unit" is not a flag in the map data we parse, so it is derived
+     * from the asset. Until now that meant "carries a locomotion clip", which
+     * quietly turned half the game into statues: {@code tutorial_anim.pak}
+     * ships no walk segment for anyone, so the log said
+     * {@code unit pass: 0 of 24 instances can travel} and neither the player's
+     * orders nor an opponent's attack wave moved a single man. The clip decides
+     * how a unit walks, not whether it may: an infantryman or a tank from the
+     * stats table can always be driven, and a model with a walk clip but no
+     * stats entry (scenery, a rig) still cannot.
+     */
+    private boolean travels(String type, int model) {
+        if (type == null || GameData.isStructure(type)) return false;
+        if (model >= 0 && modelPass.hasMoveClip(model)) return true;
+        final GameData.Row row = GameData.row(type);
+        if (row == null) return false;
+        return "infantry".equals(row.kind) || "vehicle".equals(row.kind);
+    }
+
+    /**
+     * Marks which instances may travel, once the pack's clip tables are known.
      */
     private void initUnits() {
         if (instanceData == null || instanceCount == 0) return;
@@ -1976,7 +1997,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         int units = 0;
         for (int i = 0; i < n; ++i) {
             final int o = i * 5;
-            if (!modelPass.hasMoveClip((int) instanceData[o])) continue;
+            if (!travels(unitTypeName(i), (int) instanceData[o])) continue;
             unitMove[i] = true;
             unitHome[i * 2] = instanceData[o + 1];
             unitHome[i * 2 + 1] = instanceData[o + 3];
@@ -2226,10 +2247,24 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final int killedS = Math.max(0, foeS0 - foeS);
         final int killedU = Math.max(0, foeU0 - foeU);
         return String.format(Locale.US,
-                "我方 建筑 %d/%d · 部队 %d/%d · 损失 建筑 %d 部队 %d\n"
-                        + "敌方 建筑 %d/%d · 部队 %d/%d · 歼灭 建筑 %d 部队 %d",
-                mineS, mineS0, mineU, mineU0, lostS, lostU,
-                foeS, foeS0, foeU, foeU0, killedS, killedU);
+                "我方 建筑 %s · 部队 %s · 损失 建筑 %d 部队 %d\n"
+                        + "敌方 建筑 %s · 部队 %s · 歼灭 建筑 %d 部队 %d",
+                tallySide(mineS, mineS0), tallySide(mineU, mineU0), lostS, lostU,
+                tallySide(foeS, foeS0), tallySide(foeU, foeU0), killedS, killedU);
+    }
+
+    /**
+     * "4/12" for a side that is being ground down, "5(+5)" for one that has
+     * built past where it started.
+     *
+     * <p>The second half of the pair is the count at the opening bell, and an
+     * opponent that arrives with nothing and assembles a base then reads "5/0"
+     * - five buildings out of none. The sign says which way the number went and
+     * spares the reader the algebra.
+     */
+    private static String tallySide(int now, int start) {
+        if (now > start) return now + "(+" + (now - start) + ")";
+        return now + "/" + start;
     }
 
     /** "S+U", "S", "U" or "-" - what one side has on the map, for the log. */
@@ -2972,6 +3007,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * @return units queued; 0 while the map is still loading
      */
     public int spawnOpponents(String spec, int ownTeam) {
+        return spawnOpponents(spec, ownTeam, 8000);
+    }
+
+    /**
+     * @param credits the room's starting balance, spent by each computer the
+     *                same way the sidebar spends the player's
+     */
+    public int spawnOpponents(String spec, int ownTeam, int credits) {
         if (spec == null || spec.isEmpty()) return 0;
         if (unitHp == null || instanceCount == 0) return 0;
         int anchor = -1;
@@ -2989,6 +3032,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
         int queued = 0;
         int squad = 0;
+        final boolean[] seats = new boolean[3];
         final StringBuilder done = new StringBuilder();
         for (String part : spec.split(",")) {
             final String[] bits = part.trim().split(":");
@@ -3007,6 +3051,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 continue;
             }
             if (count == 0) continue;
+            seats[team] = true;
             final float ring = 0.055f + 0.022f * squad;
             for (int k = 0; k < count; ++k) {
                 String type = firstWithMesh(
@@ -3030,6 +3075,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 + done + ") around " + String.format(Locale.US, "%.3f,%.3f", ax, az)
                 + (anchor >= 0 ? " (own structure)" : " (camera)")
                 + ", enemy damage x" + enemyDamageMul);
+        // A squad is a raid, not an opponent: the lobby's seats also get a base
+        // and an income, so the fight has something behind it to break.
+        for (int t = 0; t < 3; ++t) {
+            if (seats[t]) startAi(t, ownTeam, credits);
+        }
         return queued;
     }
 
@@ -3037,6 +3087,671 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public void setEnemyDamageMul(float mul) {
         enemyDamageMul = Math.max(0.2f, Math.min(4f, mul));
         Log.i("ra3port", "enemy damage x" + enemyDamageMul);
+    }
+
+    // --- the computer's half of the match --------------------------------------
+    //
+    // Up to V77 a lobby opponent was one squad that stood where it was dropped
+    // and fought whatever came near. A base changes what the match is: there is
+    // an economy to cut, a yard to destroy (which is what 摧毁基地 asks for), and
+    // reinforcements that make the first win a position rather than a skirmish.
+    //
+    // The computer plays by the same rules as the sidebar, in the same order a
+    // player would: a yard first, then power, then a refinery for income, then
+    // the two production buildings, then units. It is deliberately not a
+    // planner - no expansions across the map, no scouting, no retreat - but
+    // every credit it spends is a real object on the map with real hit points,
+    // placed in a spot the map can hold, and killed the same way as anything
+    // else.
+
+    /** What a computer's build order is made of, in the order it buys them. */
+    private static final int AI_YARD = 0, AI_POWER = 1, AI_REFINERY = 2,
+            AI_BARRACKS = 3, AI_FACTORY = 4, AI_DEFENSE = 5;
+
+    /** Seconds between two decisions; the sidebar polls at 100 ms, a base does not need to. */
+    private static final float AI_TICK = 1f;
+    /** Credits per second with no refinery, before the first one pays for itself. */
+    private static final float AI_BASE_INCOME = 8f;
+    /** Credits per second per refinery the computer still holds. */
+    private static final float AI_REFINERY_INCOME = 16f;
+    /** Field units it will keep; above this it banks for buildings instead. */
+    private static final int AI_UNIT_CAP = 24;
+    /** Field units the base wants before it goes back to buying buildings. */
+    private static final int AI_EARLY_ARMY = 6;
+    /** How many units make a push, and how long it waits for them. */
+    private static final int AI_WAVE_MIN = 3;
+    private static final float AI_WAVE_FIRST = 70f;
+    private static final float AI_WAVE_GAP = 55f;
+    /** Structures carry no decoded build time in gamedata, so price them instead. */
+    private static final float AI_STRUCT_SECONDS = 8f;
+    private static final float AI_STRUCT_SECONDS_PER_1000 = 3f;
+
+    private final boolean[] aiOn = new boolean[3];
+    private final float[] aiBank = new float[3];
+    private final float[] aiThinkClock = new float[3];
+    private final float[] aiWaveClock = new float[3];
+    private final float[] aiStatusClock = new float[3];
+    private final boolean[] aiPushed = new boolean[3];
+    private final float[] aiBaseX = new float[3];
+    private final float[] aiBaseZ = new float[3];
+    private final String[] aiJob = new String[3];
+    private final float[] aiJobLeft = new float[3];
+    private final int[] aiCycle = new int[3];
+    private final int[] aiPlaced = new int[3];
+    private final int[] aiSpent = new int[3];
+    /** Units already sent out, so a push does not re-order the same men forever. */
+    private final java.util.BitSet aiSent = new java.util.BitSet();
+    /** Logged once per team: the pack cannot draw a construction yard. */
+    private final boolean[] aiNoYard = new boolean[3];
+    /** Logged once per team: the base is using another faction's meshes. */
+    private final boolean[] aiBorrowLogged = new boolean[3];
+    /** Where this match's computers have already put a building down. */
+    private final java.util.List<float[]> aiReserved = new java.util.ArrayList<>();
+    /** -1 unknown, 1 water plane believable, 0 not. Cached after the first probe. */
+    private int aiWaterOk = -1;
+    /** True once the base position is tied to a yard the map gave this side. */
+    private final boolean[] aiAnchored = new boolean[3];
+    /** Field-unit roster per computer, built on first order. */
+    private final String[][] aiRosterCache = new String[3][];
+
+    private static final String[] AI_SIDE = {"allied", "soviet", "japan"};
+    private static final String[] AI_SIDE_LABEL = {"盟军", "苏联", "帝国"};
+
+    /**
+     * Starts a base for one lobby seat.
+     *
+     * <p>The spot is chosen the way a person would: as far from the player's
+     * base as the map allows, on dry ground, with room around it. Nothing here
+     * reads a spawn point from the {@code .map} - that field is still not
+     * decoded - so the base is placed by geometry instead, and the log says
+     * where it landed.
+     */
+    private void startAi(int team, int ownTeam, int credits) {
+        if (aiOn[team]) return;
+        aiOn[team] = true;
+        aiBank[team] = Math.max(1500, credits);
+        aiWaveClock[team] = 0f;
+        aiJob[team] = null;
+        // Where the player is: the centroid of their structures, or the camera
+        // target on a map that ships none of theirs.
+        float px = 0f, pz = 0f;
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != ownTeam) continue;
+            if (unitStructure == null || !unitStructure[i]) continue;
+            px += instanceData[i * 5 + 1];
+            pz += instanceData[i * 5 + 3];
+            ++n;
+        }
+        if (n == 0) { px = targetX; pz = targetZ; }
+        else { px /= n; pz /= n; }
+        // What the map gave each side, once - the answer to "why is there no
+        // Soviet yard in a Soviet pack" is usually "the map ships a crane".
+        for (int t = 0; t < 3; ++t) {
+            final StringBuilder kinds = new StringBuilder();
+            for (int i = 0; i < instanceCount && kinds.length() < 120; ++i) {
+                if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != t) continue;
+                if (unitStructure == null || !unitStructure[i]) continue;
+                final String name = unitTypeName(i);
+                if (kinds.indexOf(name) >= 0) continue;
+                if (kinds.length() > 0) kinds.append(' ');
+                kinds.append(name);
+            }
+            if (kinds.length() > 0) {
+                Log.i("ra3port", "map base " + AI_SIDE_LABEL[t] + ": " + kinds);
+            }
+        }
+
+        // How far the map actually reaches. The scene is not a fixed square:
+        // one cell is 2/max(w, h) render units, so a 585x635 map spans
+        // -0.92..0.92 in x and -1..1 in z. Placing a base on a guessed 0.42 ring
+        // put it in the map's lap on a small level and off the ground on a big
+        // one, so the ring follows the heightmap.
+        final float hx = aiHalfX();
+        final float hz = aiHalfZ();
+        float bestX = clampWorldX(-px), bestZ = clampWorldZ(-pz);
+        float bestScore = -1e9f;
+        int wet = 0, crowded = 0;
+        for (int k = 0; k < 24; ++k) {
+            final double a = k * (6.2832 / 24.0);
+            final float r = k % 2 == 0 ? 0.66f : 0.50f;
+            final float x = clampWorldX((float) (Math.cos(a) * r * hx));
+            final float z = clampWorldZ((float) (Math.sin(a) * r * hz));
+            // Water and crowds are penalties rather than vetoes. A heightmap
+            // whose water plane cannot be trusted (see waterUsable) would
+            // otherwise rule out every point on the map and drop the base on
+            // the player's doorstep, which is exactly what it did the first
+            // time this ran.
+            float score = (float) Math.hypot(x - px, z - pz);
+            if (aiWet(x, z)) { ++wet; score -= 100f; }
+            final float clear = aiClearance(x, z);
+            if (clear < 0.035f) { ++crowded; score -= 40f * (1f - clear / 0.035f); }
+            // Two computers on one map should not build on top of each other.
+            for (int o = 0; o < 3; ++o) {
+                if (o == team || !aiOn[o]) continue;
+                score -= Math.max(0f, 0.30f - (float) Math.hypot(x - aiBaseX[o], z - aiBaseZ[o]));
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestX = x;
+                bestZ = z;
+            }
+        }
+        aiBaseX[team] = bestX;
+        aiBaseZ[team] = bestZ;
+        Log.i("ra3port", String.format(Locale.US,
+                "ai %s base at %.3f,%.3f (%s from player base %.3f,%.3f; %d wet, %d crowded, map %.2fx%.2f), bank %d",
+                AI_SIDE_LABEL[team], bestX, bestZ,
+                String.format(Locale.US, "%.3f", bestScore), px, pz,
+                wet, crowded, hx, hz, (int) aiBank[team]));
+    }
+
+    /** Half-extent of the drawn map on x: one cell is 2/max(w, h) render units. */
+    private float aiHalfX() {
+        final int w = gridWidth, ht = gridHeight;
+        final float m = Math.max(w, ht);
+        return m <= 0 ? 0.5f : w / m;
+    }
+
+    private float aiHalfZ() {
+        final int w = gridWidth, ht = gridHeight;
+        final float m = Math.max(w, ht);
+        return m <= 0 ? 0.5f : ht / m;
+    }
+
+    /** Keeps a point on the drawn map, with a margin so a base is not on the rim. */
+    private float clampWorldX(float v) {
+        final float lim = aiHalfX() * 0.92f;
+        return Math.max(-lim, Math.min(lim, v));
+    }
+
+    private float clampWorldZ(float v) {
+        final float lim = aiHalfZ() * 0.92f;
+        return Math.max(-lim, Math.min(lim, v));
+    }
+
+    /**
+     * Whether the map's water plane can be believed.
+     *
+     * <p>The level comes from the water chunk and is clamped to the lowest
+     * placed object - but only when the map placed objects at all. On a level
+     * with nothing preplaced (a build-your-base tutorial) the raw canal height
+     * survives, and it can sit above almost every cell; treating that as a sea
+     * turned every candidate base site into "wet" and the computer built in the
+     * middle of the player's start position. So the plane is sampled once: if
+     * most of the map reads as underwater, the reading is the problem, not the
+     * map.
+     */
+    private boolean waterUsable() {
+        if (aiWaterOk >= 0) return aiWaterOk == 1;
+        final short[] h = heights;
+        final int w = gridWidth, ht = gridHeight;
+        if (h == null || w < 2 || ht < 2 || !waterEnabled || waterLevel < 0) {
+            aiWaterOk = 0;
+            return false;
+        }
+        final float surface = mapY(waterLevel);
+        int under = 0, seen = 0;
+        final int stride = Math.max(1, (w * ht) / 4096);
+        for (int i = 0; i < h.length; i += stride) {
+            ++seen;
+            if (mapY(h[i] & 0xffff) < surface) ++under;
+        }
+        aiWaterOk = (seen > 0 && under * 2 < seen) ? 1 : 0;
+        if (aiWaterOk == 0) {
+            Log.i("ra3port", "water plane ignored for placement: " + under + "/" + seen
+                    + " cells would be underwater");
+        }
+        return aiWaterOk == 1;
+    }
+
+    /** True where the ground is under the water plane, so nothing can stand there. */
+    private boolean aiWet(float x, float z) {
+        final short[] h = heights;
+        final int w = gridWidth, ht = gridHeight;
+        if (h == null || w < 2 || ht < 2 || h.length < w * ht) return false;
+        if (!waterUsable()) return false;
+        final float half = Math.max(w, ht) / 2f;
+        int gx = Math.round(x * half + w / 2f);
+        int gy = Math.round(z * half + ht / 2f);
+        gx = Math.max(0, Math.min(w - 1, gx));
+        gy = Math.max(0, Math.min(ht - 1, gy));
+        return mapY(h[gy * w + gx] & 0xffff) < mapY(waterLevel) + 0.004f;
+    }
+
+    /** Distance from a point to the nearest spot this or another computer reserved. */
+    private float aiReservedClearance(float x, float z) {
+        float best = 9f;
+        for (int i = 0; i < aiReserved.size(); ++i) {
+            final float[] p = aiReserved.get(i);
+            final float d = (float) Math.hypot(p[0] - x, p[1] - z);
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    /** Distance from a point to the nearest standing structure of any side. */
+    private float aiClearance(float x, float z) {
+        float best = 9f;
+        if (instanceData == null || unitStructure == null) return best;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || !unitStructure[i]) continue;
+            final float dx = instanceData[i * 5 + 1] - x;
+            final float dz = instanceData[i * 5 + 3] - z;
+            final float d = (float) Math.sqrt(dx * dx + dz * dz);
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    /** Role of a type in the build order, or -1 for things a base does not plan. */
+    private static int aiRole(String type) {
+        if (type == null) return -1;
+        final String t = type.toLowerCase(Locale.US);
+        if (GameData.isConstructionYard(t) || t.endsWith("crane")) return AI_YARD;
+        if (t.contains("powerplant")) return AI_POWER;
+        if (t.contains("refinery")) return AI_REFINERY;
+        if (t.contains("barracks")) return AI_BARRACKS;
+        if (t.contains("warfactory")) return AI_FACTORY;
+        if (t.contains("basedefense")) return AI_DEFENSE;
+        return -1;
+    }
+
+    /** Centre of the first live structure this side owns in that role. */
+    private float[] aiStructureSpot(int team, int role) {
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure == null || !unitStructure[i]) continue;
+            if (aiRole(unitTypeName(i)) != role) continue;
+            return new float[]{instanceData[i * 5 + 1], instanceData[i * 5 + 3]};
+        }
+        return null;
+    }
+
+    /** How many of a role this side still holds; dead buildings do not count. */
+    private int aiCount(int team, int role) {
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure == null || !unitStructure[i]) continue;
+            if (aiRole(unitTypeName(i)) == role) ++n;
+        }
+        return n;
+    }
+
+    /** Field units this side has, ignoring buildings. */
+    private int aiFieldUnits(int team) {
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            ++n;
+        }
+        return n;
+    }
+
+    /** True when the computer's own grid is over-drawn, so production crawls. */
+    private boolean aiBrownout(int team) {
+        final int[] grid = powerOf(team);
+        return grid[1] > grid[0];
+    }
+
+    /** One tick per second per computer: income, one build, and the occasional push. */
+    private void stepAi(float dt) {
+        if (matchResult != 0 || unitHp == null) return;
+        for (int t = 0; t < 3; ++t) {
+            if (!aiOn[t]) continue;
+            aiThinkClock[t] += dt;
+            if (aiThinkClock[t] < AI_TICK) continue;
+            final float step = aiThinkClock[t];
+            aiThinkClock[t] = 0f;
+            aiThink(t, step);
+        }
+    }
+
+    private void aiThink(int team, float dt) {
+        // Income. The computer runs no miners - a harvester loop per side is a
+        // much bigger machine - so its refineries pay a flat rate instead, and
+        // destroying them is what actually slows it down.
+        final int refs = aiCount(team, AI_REFINERY);
+        aiBank[team] += (AI_BASE_INCOME + AI_REFINERY_INCOME * refs) * dt;
+
+        // One line every thirteen seconds: the only way to tell "waiting for
+        // an army" from "waiting for nothing" from a logcat.
+        aiStatusClock[team] += dt;
+        if (aiStatusClock[team] >= 13f) {
+            aiStatusClock[team] = 0f;
+            int buildings = 0;
+            for (int i = 0; i < instanceCount; ++i) {
+                if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+                if (unitStructure != null && unitStructure[i]) ++buildings;
+            }
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s: %d units, %d buildings, bank %d, push clock %.0f/%.0f",
+                    AI_SIDE_LABEL[team], aiFieldUnits(team), buildings,
+                    (int) aiBank[team], aiWaveClock[team],
+                    aiPushed[team] ? AI_WAVE_GAP : AI_WAVE_FIRST));
+        }
+
+        // The push clock runs whether or not the base is busy. It used to tick
+        // only between orders, and a base that queued the next building on the
+        // same second it finished the last one never accumulated the 70 seconds
+        // a first attack needs - it built a whole town and never left it.
+        aiWaveClock[team] += dt;
+        maybePush(team);
+
+        // One order at a time, exactly like the sidebar: finish, then choose.
+        if (aiJob[team] != null) {
+            aiJobLeft[team] -= dt * (aiBrownout(team) ? 0.6f : 1f);
+            if (aiJobLeft[team] > 0f) return;
+            final String done = aiJob[team];
+            aiJob[team] = null;
+            aiPlace(team, done);
+            return;
+        }
+
+        // A map can ship a base of its own (the Leningrad canals come with a
+        // Japanese one). Inheriting it is the whole point of the seat, so the
+        // build order grows from that yard rather than from a spot chosen on the
+        // other side of the map.
+        if (!aiAnchored[team] && aiCount(team, AI_YARD) > 0) {
+            final float[] yard = aiStructureSpot(team, AI_YARD);
+            if (yard != null) {
+                aiAnchored[team] = true;
+                aiBaseX[team] = yard[0];
+                aiBaseZ[team] = yard[1];
+                Log.i("ra3port", String.format(Locale.US,
+                        "ai %s inherits a base on the map, yard at %.3f,%.3f",
+                        AI_SIDE_LABEL[team], yard[0], yard[1]));
+            }
+        }
+        final String type = aiNextOrder(team);
+        if (type == null) return;
+        final float cost = Math.max(0f, GameData.cost(type));
+        if (aiBank[team] < cost) return;
+        aiBank[team] -= cost;
+        aiSpent[team] += (int) cost;
+        aiJob[team] = type;
+        final float time = structureType(type)
+                ? AI_STRUCT_SECONDS + cost / 1000f * AI_STRUCT_SECONDS_PER_1000
+                : Math.max(2f, GameData.buildTime(type));
+        aiJobLeft[team] = time;
+        Log.i("ra3port", String.format(Locale.US,
+                "ai %s orders %s ($%d, %.0f s, bank %d)",
+                AI_SIDE_LABEL[team], type, (int) cost, time, (int) aiBank[team]));
+    }
+
+    /**
+     * The next thing this base wants, or null when it wants nothing it can draw.
+     *
+     * <p>A role whose model the pack lacks is skipped rather than waited on: a
+     * tutorial pack has no war factory, and a base that stops to sulk about it
+     * never fields another unit.
+     */
+    private String aiNextOrder(int team) {
+        if (aiCount(team, AI_YARD) == 0) {
+            final String yard = aiStructFor(team, "constructionyard", "crane");
+            if (yard == null) {
+                if (!aiNoYard[team]) {
+                    aiNoYard[team] = true;
+                    Log.w("ra3port", "ai " + AI_SIDE_LABEL[team]
+                            + ": this pack carries no construction yard at all,"
+                            + " staying a raiding force");
+                }
+                return null;
+            }
+            return yard;
+        }
+        if (aiCount(team, AI_POWER) == 0) {
+            final String p = aiStructFor(team, "powerplant");
+            if (p != null) return p;
+        }
+        if (aiCount(team, AI_REFINERY) == 0) {
+            final String r = aiStructFor(team, "refinery");
+            if (r != null) return r;
+        }
+        if (aiCount(team, AI_BARRACKS) == 0) {
+            final String b = aiStructFor(team, "barracks", "barracksegg");
+            if (b != null) return b;
+        }
+        if (aiCount(team, AI_FACTORY) == 0) {
+            final String f = aiStructFor(team, "warfactory");
+            if (f != null) return f;
+        }
+        // An army before any more buildings. The opening squad is not a reserve:
+        // it is three men standing where they were dropped, and they are usually
+        // gone by the time the first refinery finishes. A base that kept buying
+        // structures - a second refinery, two turrets - reached the end of its
+        // shopping list with nothing to march, and the match sat there.
+        if (aiFieldUnits(team) < AI_EARLY_ARMY && aiCount(team, AI_BARRACKS) > 0) {
+            final String u = aiNextUnit(team);
+            if (u != null) return u;
+        }
+        // Brown-out repair, then a second refinery (which is the expansion: one
+        // more income stream and one more thing to defend), then a turret.
+        if (aiBrownout(team) && aiCount(team, AI_POWER) < 3) {
+            final String p = aiStructFor(team, "powerplant");
+            if (p != null) return p;
+        }
+        if (aiCount(team, AI_REFINERY) < 2) {
+            final String r = aiStructFor(team, "refinery");
+            if (r != null) return r;
+        }
+        if (aiCount(team, AI_DEFENSE) < 2) {
+            final String d = aiStructFor(team, "basedefenseground");
+            if (d != null) return d;
+        }
+        return aiNextUnit(team);
+    }
+
+    /**
+     * A building of this role, preferring the computer's own faction.
+     *
+     * <p>A match here loads exactly one model pack - whichever the map shipped
+     * with - and a campaign pack carries its own army's buildings, not all
+     * three. On the Leningrad canals the pack is Soviet, so an Allied computer
+     * has no Allied construction yard to place. Rather than sit in a corner and
+     * sulk, it borrows the architecture that is actually in the file: the mesh
+     * is a stand-in, and the team tint (see {@code ModelPass.setTeamTint}) is
+     * what says whose it is. The substitution is logged once per side.
+     */
+    private String aiStructFor(int team, String... suffixes) {
+        for (int pass = 0; pass < 3; ++pass) {
+            final int side = (team + pass) % 3;
+            for (int i = 0; i < suffixes.length; ++i) {
+                final String type = AI_SIDE[side] + suffixes[i];
+                if (!hasMesh(type)) continue;
+                if (side != team && !aiBorrowLogged[team]) {
+                    aiBorrowLogged[team] = true;
+                    Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + ": no "
+                            + AI_SIDE_LABEL[team] + " " + suffixes[0] + " in this pack, using "
+                            + AI_SIDE_LABEL[side] + "'s (drawn in the enemy colour)");
+                }
+                return type;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * One field unit, rotated through what this side can actually make.
+     *
+     * <p>Cheapest-first would spam riflemen forever and never show a tank, so
+     * the picker keeps a cursor over the roster and takes the next affordable
+     * entry. Aircraft and ships are left out: this port's units walk.
+     */
+    private String aiNextUnit(int team) {
+        if (aiFieldUnits(team) >= AI_UNIT_CAP) return null;
+        final String[] roster = aiRoster(team);
+        for (int pass = 0; pass < roster.length; ++pass) {
+            final int at = (aiCycle[team] + pass) % roster.length;
+            final String type = roster[at];
+            final float cost = GameData.cost(type);
+            if (cost <= 0f || cost > aiBank[team]) continue;
+            aiCycle[team] = (at + 1) % roster.length;
+            return type;
+        }
+        return null;
+    }
+
+    /**
+     * Field units this side can draw, its own roster first and the other two
+     * factions' after it - one pack per match again: a Soviet pack has no
+     * Allied tank in it, and a computer with no army at all is not an opponent.
+     * The roster is built once per side and reused; a single pack cannot change
+     * mid-match.
+     */
+    private String[] aiRoster(int team) {
+        if (aiRosterCache[team] != null) return aiRosterCache[team];
+        final java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (int pass = 0; pass < 3; ++pass) {
+            final int side = (team + pass) % 3;
+            for (GameData.Row r : GameData.buildList(AI_SIDE[side])) {
+                if (!("infantry".equals(r.kind) || "vehicle".equals(r.kind))) continue;
+                if (r.cost <= 0f || !hasMesh(r.type)) continue;
+                if (out.contains(r.type)) continue;
+                out.add(r.type);
+            }
+        }
+        aiRosterCache[team] = out.toArray(new String[0]);
+        Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + " roster: " + out.size()
+                + " types this pack can field ("
+                + (out.isEmpty() ? "none" : out.get(0) + " .. " + out.get(out.size() - 1)) + ")");
+        return aiRosterCache[team];
+    }
+
+    /**
+     * Stands a finished building down at the base, clear of what is already
+     * there.
+     *
+     * <p>The spot walks a golden-angle spiral out from the base centre and
+     * takes the first ring position with room; the model's own radius is added
+     * by {@link #spawnUnit}, so two neighbouring buildings do not intersect.
+     */
+    private void aiPlace(int team, String type) {
+        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        float x = bx, z = bz;
+        float bestClear = -1f;
+        float bestScore = -1e9f;
+        for (int k = 0; k < 16; ++k) {
+            final int step = aiPlaced[team] + k;
+            final double a = step * 2.399;
+            final float r = 0.030f + 0.016f * (step % 5);
+            final float cx = clampWorldX(bx + (float) Math.cos(a) * r);
+            final float cz = clampWorldZ(bz + (float) Math.sin(a) * r);
+            // Against what stands there and against what was already ordered
+            // but has not finished landing: a delivery is offset by the model's
+            // own radius, so two orders would otherwise pick the same best slot
+            // and end up as one building inside another.
+            final float clear = Math.min(0.06f, Math.min(aiClearance(cx, cz),
+                    aiReservedClearance(cx, cz)));
+            float score = clear * 10f;
+            if (aiWet(cx, cz)) score -= 5f;
+            if (clear > 0.028f) { score += 10f; }
+            if (score > bestScore) {
+                bestScore = score;
+                bestClear = clear;
+                x = cx;
+                z = cz;
+            }
+        }
+        aiReserved.add(new float[]{x, z});
+        ++aiPlaced[team];
+        requestSpawnAt(type, team, x, z);
+        Log.i("ra3port", String.format(Locale.US,
+                "ai %s placed %s at %.3f,%.3f (clearance %.3f, bank %d, spent %d)",
+                AI_SIDE_LABEL[team], type, x, z, bestClear,
+                (int) aiBank[team], aiSpent[team]));
+    }
+
+    /**
+     * Sends everyone who has not been sent yet at the nearest thing the player
+     * still holds.
+     *
+     * <p>Combat already makes a unit fire at whatever comes into range, so a
+     * push is only a walk: one waypoint each, fanned out around the target so a
+     * wave arrives as a line. Units that already went are not re-ordered - a
+     * man standing at the enemy wall does not need to be told twice, and
+     * re-issuing the order every second would keep resetting the ones who
+     * wandered into range on the way.
+     */
+    private void maybePush(int team) {
+        // The first push waits long enough for the base to exist; after that
+        // the gap is shorter, because there is something to defend by then.
+        final float gap = aiPushed[team] ? AI_WAVE_GAP : AI_WAVE_FIRST;
+        if (aiWaveClock[team] < gap) return;
+        if (aiFieldUnits(team) < AI_WAVE_MIN) return;
+        final float[] target = new float[2];
+        if (!aiNearestPlayerTarget(team, target)) {
+            if (aiWaveClock[team] > gap + 30f) {
+                Log.i("ra3port", "ai " + AI_SIDE_LABEL[team]
+                        + ": ready to push but the player has nothing standing to push at");
+                aiWaveClock[team] = gap;
+            }
+            return;
+        }
+        int sent = 0;
+        int still = 0;
+        int already = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            if (aiSent.get(i)) { ++already; continue; }
+            // A unit without a locomotion clip is scenery that happens to carry
+            // a rifle - the tutorial maps are full of them - and ordering it to
+            // march would only set a waypoint nothing can walk.
+            if (!unitMove[i]) { ++still; continue; }
+            final double a = sent * 0.8;
+            appendWaypoint(i,
+                    clampWorldX(target[0] + (float) Math.cos(a) * 0.018f),
+                    clampWorldZ(target[1] + (float) Math.sin(a) * 0.018f));
+            aiSent.set(i);
+            ++sent;
+        }
+        if (sent == 0) {
+            // Nothing to send: try again in ten seconds rather than burn a whole
+            // wave interval on a base whose army is all statues.
+            Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + ": target at "
+                    + String.format(Locale.US, "%.3f,%.3f", target[0], target[1])
+                    + " but no unit could march (" + still + " without a walk clip, "
+                    + already + " already sent)");
+            aiWaveClock[team] = gap - 10f;
+            return;
+        }
+        aiWaveClock[team] = 0f;
+        aiPushed[team] = true;
+        if (sent > 0) {
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s pushes %d units at %.3f,%.3f (bank %d)",
+                    AI_SIDE_LABEL[team], sent, target[0], target[1], (int) aiBank[team]));
+        }
+    }
+
+    /**
+     * Nearest standing thing of the player's team: a building first (a push
+     * that walks past the base to chase a soldier has not understood its job),
+     * units only when the base is already rubble.
+     */
+    private boolean aiNearestPlayerTarget(int team, float[] out) {
+        if (playerTeam < 0 || playerTeam > 2) return false;
+        int best = -1;
+        float bestD = Float.MAX_VALUE;
+        for (int pass = 0; pass < 2 && best < 0; ++pass) {
+            for (int i = 0; i < instanceCount; ++i) {
+                if (unitDead[i] || unitHp[i] <= 0f) continue;
+                if (!hostile(unitTeam[i], team)) continue;
+                final boolean building = unitStructure != null && unitStructure[i];
+                if (pass == 0 && !building) continue;
+                final float dx = instanceData[i * 5 + 1] - aiBaseX[team];
+                final float dz = instanceData[i * 5 + 3] - aiBaseZ[team];
+                final float d = dx * dx + dz * dz;
+                if (d < bestD) { bestD = d; best = i; }
+            }
+        }
+        if (best < 0) return false;
+        out[0] = instanceData[best * 5 + 1];
+        out[1] = instanceData[best * 5 + 3];
+        return true;
     }
 
     /**
@@ -3606,7 +4321,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         instanceData[o + 2] = y;
         instanceData[o + 3] = z;
         instanceData[o + 4] = angle;
-        instanceCount = old + 1;
+        // instanceCount is published last, at the end of this method. Bumping it
+        // here opened a window in which the map said "one more instance than the
+        // gameplay arrays have" - and the HUD thread, the AI and the side panel
+        // all read those arrays against this count. It crashed the AI's base
+        // pick with an index out of range on exactly that window.
 
         unitMove = java.util.Arrays.copyOf(unitMove, old + 1);
         unitHome = java.util.Arrays.copyOf(unitHome, (old + 1) * 2);
@@ -3617,7 +4336,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitPathHead = java.util.Arrays.copyOf(unitPathHead, old + 1);
         unitSelected = java.util.Arrays.copyOf(unitSelected, old + 1);
         selectedList = java.util.Arrays.copyOf(selectedList, old + 1);
-        unitMove[old] = modelPass.hasMoveClip(model);
+        unitMove[old] = travels(type, model);
         unitHome[old * 2] = x;
         unitHome[old * 2 + 1] = z;
         unitPhase[old] = old * 2.399f;
@@ -3659,12 +4378,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHarvHold = java.util.Arrays.copyOf(
                 unitHarvHold == null ? new float[0] : unitHarvHold, old + 1);
         final String lower = type.toLowerCase(Locale.US);
-        if (lower.contains("refinery") && !lower.contains("collapse")) {
+        // Only the player's dumps join the harvester loop. A computer's
+        // refinery is a real building that pays it an income (see aiThink), but
+        // a player miner sent to "the nearest refinery" must never walk into an
+        // enemy base to unload.
+        final boolean ownDump = team < 0 || playerTeam < 0 || team == playerTeam;
+        if (ownDump && lower.contains("refinery") && !lower.contains("collapse")) {
             refineries.add(new float[]{x, z});
             Log.i("ra3port", "economy: refinery built at "
                     + String.format(Locale.US, "%.3f,%.3f", x, z));
         }
         unitHarvState[old] = (byte) (isMinerType(type) ? HARV_IDLE : -1);
+        // Every array covers the new slot now, so it is safe to announce it.
+        instanceCount = old + 1;
         final WeaponData.Weapon w = WeaponData.weapon(type);
         ++spawnCounter;
         lastSpawn = type;
@@ -3692,7 +4418,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (instanceData == null) return;
         for (int i = 0; i < Math.min(n, instanceCount); ++i) {
             final int o = i * 5;
-            if (!modelPass.hasMoveClip((int) instanceData[o])) continue;
+            if (!travels(unitTypeName(i), (int) instanceData[o])) continue;
             unitMove[i] = true;
             unitHome[i * 2] = instanceData[o + 1];
             unitHome[i * 2 + 1] = instanceData[o + 3];
@@ -4292,7 +5018,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     private String unitTypeName(int index) {
-        final int model = instanceData != null && index >= 0 && index < instanceCount
+        // Bounded by the array, not by instanceCount: a delivery fills in its
+        // slot before the count is published, and naming that slot is the first
+        // thing a new instance is asked for.
+        final int model = instanceData != null && index >= 0
+                && index < instanceData.length / 5
                 ? (int) instanceData[index * 5] : -1;
         return packNames != null && model >= 0 && model < packNames.length
                 ? packNames[model] : "?";
@@ -4772,6 +5502,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 wipeSide(wipeTeam - 1);
                 wipeTeam = 0;
             }
+            stepAi(dt);
             stepCombat(dt);
             checkVictory(dt);
             ageTracers(dt);
