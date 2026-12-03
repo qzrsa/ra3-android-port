@@ -3583,6 +3583,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         selectedCount = 0;
         final float[] base = new float[2];
         final float[] topPt = new float[2];
+        // Depth of each hit as it is inserted. The list is kept sorted by it so
+        // the first entry - the unit that leads a group order - is the one
+        // nearest the viewer, the same rule a tap uses when units overlap.
+        final float[] hitW = new float[Math.max(1, selectedList.length)];
         int bodyOnly = 0;
         int nearMiss = -1;
         float nearMissPx = Float.MAX_VALUE;
@@ -3598,7 +3602,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     left, top, right, bottom);
             if (hit) {
                 unitSelected[i] = true;
-                selectedList[selectedCount++] = i;
+                final int o = i * 5;
+                final float w = Math.abs(mvp[3] * instanceData[o + 1]
+                        + mvp[7] * instanceData[o + 2]
+                        + mvp[11] * instanceData[o + 3] + mvp[15]);
+                int at = selectedCount;
+                while (at > 0 && hitW[at - 1] > w) {
+                    hitW[at] = hitW[at - 1];
+                    selectedList[at] = selectedList[at - 1];
+                    --at;
+                }
+                hitW[at] = w;
+                selectedList[at] = i;
+                ++selectedCount;
                 if (!feetIn) {
                     ++bodyOnly;
                     if (bodyOnly <= 4) {
