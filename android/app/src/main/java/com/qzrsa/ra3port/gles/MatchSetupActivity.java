@@ -3,6 +3,7 @@ package com.qzrsa.ra3port.gles;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,6 +14,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -171,6 +173,11 @@ public class MatchSetupActivity extends Activity {
     private LinearLayout slotBox;
     private LinearLayout rulesBox;
     private TextView infoBox;
+    private TextView rulesLabel;
+    private ImageView thumbView;
+    private TextView thumbNote;
+    /** Map the picture on screen belongs to; guards against a late answer. */
+    private MatchMap thumbFor;
     private LinearLayout mapColumn;
     private ScrollView mapScroll;
     private TextView status;
@@ -335,28 +342,50 @@ public class MatchSetupActivity extends Activity {
         mapScroll = new ScrollView(this);
         mapColumn = new LinearLayout(this);
         mapColumn.setOrientation(LinearLayout.VERTICAL);
+        // Height is set by rebuildMapList to one row per line of chips; the
+        // weight-1 spacer at the end of the column takes what is left, so the
+        // rules stay at the bottom instead of a hole opening under the chips.
         mapScroll.addView(mapColumn);
         right.addView(mapScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                ViewGroup.LayoutParams.MATCH_PARENT, px(40)));
 
         // The room's own briefing: what the match will actually be, built
         // from the same state the intent is, so the two cannot disagree.
+        // Beside it sits the map's picture - a list of names cannot tell you
+        // whether the ground is a canal or an open square.
+        final LinearLayout briefRow = new LinearLayout(this);
+        briefRow.setOrientation(LinearLayout.HORIZONTAL);
+        briefRow.setGravity(Gravity.CENTER_VERTICAL);
+
         infoBox = new TextView(this);
         infoBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
         infoBox.setTextColor(HudSkin.BRASS_DIM);
         infoBox.setLineSpacing(px(1), 1f);
         infoBox.setPadding(px(7), px(5), px(7), px(5));
         infoBox.setBackground(plate(0x10000000, 0x2EDCC98C));
+        briefRow.addView(infoBox, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Square, because RTS maps are: a wide plate would letterbox a square
+        // map into two thirds of the width and waste the rest.
+        briefRow.addView(thumbFrame(), new LinearLayout.LayoutParams(px(50), px(50)));
         final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ilp.topMargin = px(5);
+        ilp.leftMargin = px(4);
         ilp.bottomMargin = px(4);
-        right.addView(infoBox, ilp);
+        right.addView(briefRow, ilp);
 
-        right.addView(sectionLabel("战斗规则"));
+        // Hidden in a skirmish: every block below carries its own name, and the
+        // picker above needs the 17dp more than the heading does.
+        rulesLabel = sectionLabel("战斗规则");
+        right.addView(rulesLabel);
         rulesBox = new LinearLayout(this);
         rulesBox.setOrientation(LinearLayout.VERTICAL);
         right.addView(rulesBox);
+        // Absorbs the height a short map list did not need, so the rules sit
+        // directly under the briefing instead of floating at the bottom.
+        right.addView(new View(this), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Footer: mode on the left, the one action that matters on the right.
         final LinearLayout footer = new LinearLayout(this);
@@ -394,6 +423,90 @@ public class MatchSetupActivity extends Activity {
 
         setContentView(root);
         refresh();
+    }
+
+    /**
+     * The map's own picture, four to one against text.
+     *
+     * <p>It is a cache of a cache: the parser already shades every cell for the
+     * battle and throws it away, so the room asks for the same bytes, shrinks
+     * them once and keeps the small copy (see {@link MapThumb}). The plate is
+     * drawn whether or not a picture ever arrives, so the row does not jump
+     * when it does.
+     */
+    private View thumbFrame() {
+        final FrameLayout box = new FrameLayout(this);
+        box.setBackground(plate(0x18000000, 0x66DCC98C));
+        box.setPadding(px(2), px(2), px(2), px(2));
+        thumbView = new ImageView(this);
+        // FIT, not CROP: a map is not a photograph, and the edges of the
+        // ground are exactly what a player is trying to see. A square map in
+        // this wide plate leaves two dark bars, which is honest.
+        thumbView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        thumbView.setVisibility(View.INVISIBLE);
+        box.addView(thumbView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        thumbNote = new TextView(this);
+        thumbNote.setText("无预览");
+        thumbNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f);
+        thumbNote.setTextColor(0xFF6F6A52);
+        thumbNote.setGravity(Gravity.CENTER);
+        box.addView(thumbNote, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return box;
+    }
+
+    /**
+     * Requests the selected map's picture, once per selection. Parsing a map is
+     * a second of work and the answer is cached in two places, so flicking
+     * between maps costs nothing after the first look at each.
+     */
+    private void requestThumb(final MatchMap m) {
+        if (m == thumbFor) return;
+        thumbFor = m;
+        if (m == null) {
+            thumbView.setImageDrawable(null);
+            thumbView.setVisibility(View.INVISIBLE);
+            thumbNote.setText("无预览");
+            thumbNote.setVisibility(View.VISIBLE);
+            return;
+        }
+        final Bitmap hit = MapThumb.cached(m.key());
+        if (hit != null) {
+            showThumb(m, hit);
+            return;
+        }
+        thumbView.setVisibility(View.INVISIBLE);
+        thumbNote.setText("预览中…");
+        thumbNote.setVisibility(View.VISIBLE);
+        final File big = m.big;
+        final String entry = m.entry;
+        final File terrain = m.terrain;
+        try {
+            io.execute(() -> {
+                final Bitmap bmp = MapThumb.load(this, m.key(), big, entry, terrain);
+                ui.post(() -> {
+                    if (thumbFor != m) return;    // the room moved on
+                    if (bmp == null) {
+                        thumbView.setImageDrawable(null);
+                        thumbView.setVisibility(View.INVISIBLE);
+                        thumbNote.setText("无预览");
+                        thumbNote.setVisibility(View.VISIBLE);
+                    } else {
+                        showThumb(m, bmp);
+                    }
+                });
+            });
+        } catch (java.util.concurrent.RejectedExecutionException closing) {
+            // The screen is going away; nobody is left to look at it.
+        }
+    }
+
+    private void showThumb(MatchMap m, Bitmap bitmap) {
+        if (thumbView == null || m != thumbFor) return;
+        thumbView.setImageBitmap(bitmap);
+        thumbView.setVisibility(View.VISIBLE);
+        thumbNote.setVisibility(View.GONE);
     }
 
     private TextView sectionLabel(String text) {
@@ -611,7 +724,14 @@ public class MatchSetupActivity extends Activity {
 
     // ----------------------------------------------------------------- rules
 
-    private LinearLayout chipRow(String label, String[] options, int chosen, Picker onPick) {
+    /**
+     * One rule: its name and its options, on one line.
+     *
+     * <p>Two of these share a line, so five rules cost three rows instead of
+     * five. On a 360dp-tall screen that is not a preference - the map list sits
+     * above the rules and had been squeezed to a single visible row.
+     */
+    private LinearLayout ruleBlock(String label, String[] options, int chosen, Picker onPick) {
         final LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -619,16 +739,30 @@ public class MatchSetupActivity extends Activity {
         l.setText(label);
         l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
         l.setTextColor(HudSkin.BRASS_DIM);
-        row.addView(l, new LinearLayout.LayoutParams(px(40),
+        row.addView(l, new LinearLayout.LayoutParams(px(30),
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         for (int i = 0; i < options.length; ++i) {
             final int pick = i;
             final TextView chip = ruleChip(options[i], i == chosen, v -> onPick.pick(pick));
-            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(21), 1f);
-            lp.rightMargin = px(3);
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(20), 1f);
+            lp.rightMargin = px(2);
             row.addView(chip, lp);
         }
         return row;
+    }
+
+    /** Puts two rule blocks side by side, equal weight. */
+    private void addRuleRow(View left, View right) {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(left, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rlp.leftMargin = px(6);
+        row.addView(right, rlp);
+        rulesBox.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private TextView ruleChip(String text, boolean on, View.OnClickListener click) {
@@ -660,20 +794,17 @@ public class MatchSetupActivity extends Activity {
             rulesBox.addView(note);
             return;
         }
-        rulesBox.addView(chipRow("资源", CREDITS_LABEL, creditsIdx, i -> {
+        addRuleRow(ruleBlock("资源", CREDITS_LABEL, creditsIdx, i -> {
             creditsIdx = i;
             refresh();
-        }));
-        rulesBox.addView(chipRow("速度", SPEED_LABEL, speedIdx, i -> {
-            speedIdx = i;
+        }), ruleBlock("超武", new String[]{"开", "关"}, superweapons ? 0 : 1, i -> {
+            superweapons = i == 0;
             refresh();
         }));
-        rulesBox.addView(chipRow("超武", new String[]{"开", "关"}, superweapons ? 0 : 1,
-                i -> {
-                    superweapons = i == 0;
-                    refresh();
-                }));
-        rulesBox.addView(chipRow("胜利", VICTORY_LABEL, victoryIdx, i -> {
+        addRuleRow(ruleBlock("速度", SPEED_LABEL, speedIdx, i -> {
+            speedIdx = i;
+            refresh();
+        }), ruleBlock("胜利", VICTORY_LABEL, victoryIdx, i -> {
             victoryIdx = i;
             refresh();
         }));
@@ -689,7 +820,8 @@ public class MatchSetupActivity extends Activity {
         l.setText("颜色");
         l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
         l.setTextColor(HudSkin.BRASS_DIM);
-        row.addView(l, new LinearLayout.LayoutParams(px(40),
+        // Same 30dp gutter as a rule block, so the label column lines up.
+        row.addView(l, new LinearLayout.LayoutParams(px(30),
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         final int chosen = houseChoice();
         for (int i = 0; i < com.qzrsa.ra3port.Player.HOUSE_RGB.length; ++i) {
@@ -718,8 +850,8 @@ public class MatchSetupActivity extends Activity {
                 refresh();
             });
             final LinearLayout.LayoutParams lp =
-                    new LinearLayout.LayoutParams(0, px(21), 1f);
-            lp.rightMargin = px(3);
+                    new LinearLayout.LayoutParams(0, px(20), 1f);
+            lp.rightMargin = px(2);
             row.addView(chip, lp);
         }
         return row;
@@ -761,7 +893,14 @@ public class MatchSetupActivity extends Activity {
                     }
                 }
             }
-            Collections.sort(found, (a, b) -> a.label.compareTo(b.label));
+            // Lesson order, not alphabetical: the tutorials are meant to be
+            // played 1..6 and a codepoint sort scatters them.
+            Collections.sort(found, (a, b) -> {
+                final int ka = knownOrder(a.label);
+                final int kb = knownOrder(b.label);
+                if (ka != kb) return ka < kb ? -1 : 1;
+                return a.label.compareTo(b.label);
+            });
             ui.post(() -> applyScan(dir, found));
         });
     }
@@ -817,6 +956,14 @@ public class MatchSetupActivity extends Activity {
     private static String folderOf(String entry) {
         final String[] parts = entry.split("[\\\\/]");
         return parts.length >= 2 ? parts[parts.length - 2] : entry;
+    }
+
+    /** Position in {@link #KNOWN_MAPS}, or a large number for an unknown map. */
+    private static int knownOrder(String label) {
+        for (int i = 0; i < KNOWN_MAPS.length; ++i) {
+            if (KNOWN_MAPS[i][1].equals(label)) return i;
+        }
+        return KNOWN_MAPS.length;
     }
 
     private static String labelFor(String folder) {
@@ -923,6 +1070,17 @@ public class MatchSetupActivity extends Activity {
         return null;
     }
 
+    /**
+     * Builds the map picker as two chips per row.
+     *
+     * <p>Why not a tall list: this column shares a 360dp-tall screen with six
+     * seats and five rules, and a two-line row per map left exactly one row
+     * visible - a picker you cannot see is worse than a picker you have to
+     * read twice. A chip carries the name and nothing else; the archive and
+     * pack it will be loaded from are the room's business, not the player's,
+     * and the one case that matters (a map with no model pack) is spelled out
+     * in the briefing instead.
+     */
     private void rebuildMapList() {
         mapColumn.removeAllViews();
         mapRows.clear();
@@ -930,8 +1088,31 @@ public class MatchSetupActivity extends Activity {
         for (MatchMap m : maps) {
             if (!mapVisible(m)) continue;
             mapOrder.add(m);
-            mapColumn.addView(mapRow(m), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        LinearLayout row = null;
+        for (int i = 0; i < mapOrder.size(); ++i) {
+            if (i % 2 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                mapColumn.addView(row, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, px(20)));
+            }
+            final LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            clp.rightMargin = px(3);
+            row.addView(mapChip(mapOrder.get(i)), clp);
+        }
+        // As tall as its rows, no taller: a picker that eats the whole column
+        // pushes the briefing halfway down the screen in a two-map campaign.
+        final int rows = Math.max(1, (mapOrder.size() + 1) / 2);
+        final int height = Math.min(rows, 4) * px(20);
+        final ViewGroup.LayoutParams lp = mapScroll.getLayoutParams();
+        if (lp != null && lp.height != height) {
+            lp.height = height;
+            if (lp instanceof LinearLayout.LayoutParams) {
+                ((LinearLayout.LayoutParams) lp).weight = 0f;
+            }
+            mapScroll.setLayoutParams(lp);
         }
         if (mapColumn.getChildCount() == 0) {
             final TextView empty = new TextView(this);
@@ -947,32 +1128,21 @@ public class MatchSetupActivity extends Activity {
         }
     }
 
-    private View mapRow(final MatchMap m) {
-        final LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(px(7), px(4), px(7), px(4));
-
-        final TextView name = new TextView(this);
-        name.setText(m.label);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        name.setTypeface(null, android.graphics.Typeface.BOLD);
-        row.addView(name);
-
-        final TextView meta = new TextView(this);
-        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f);
-        meta.setText(String.format(Locale.US, "%s · %s · %.1f MB · %s",
-                m.sideHint >= 0 ? Player.LABELS[m.sideHint] + "（关卡）" : "阵营未指定",
-                m.big.getName(), m.bytes / 1048576f,
-                m.pack == null ? "无模型包" : m.pack.getName()));
-        row.addView(meta);
-
-        row.setOnClickListener(v -> {
+    private TextView mapChip(final MatchMap m) {
+        final TextView chip = new TextView(this);
+        chip.setText(m.label);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        chip.setGravity(Gravity.CENTER);
+        chip.setSingleLine(true);
+        chip.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        chip.setPadding(px(4), 0, px(4), 0);
+        chip.setOnClickListener(v -> {
             selected = m;
             if (campaign && m.sideHint >= 0) slots[0].faction = m.sideHint;
             refresh();
         });
-        mapRows.add(row);
-        return row;
+        mapRows.add(chip);
+        return chip;
     }
 
     private void markRemembered(String remembered) {
@@ -1064,27 +1234,35 @@ public class MatchSetupActivity extends Activity {
         }
 
         for (int i = 0; i < mapRows.size(); ++i) {
-            final View row = mapRows.get(i);
+            final TextView chip = (TextView) mapRows.get(i);
             final boolean on = mapOrder.get(i) == selected;
-            final TextView name = (TextView) ((ViewGroup) row).getChildAt(0);
-            name.setTextColor(on ? HudSkin.BRASS_LIT : HudSkin.BRASS);
-            row.setBackground(on ? plate(0x33FFE9AE, 0x66FFE9AE) : null);
+            chip.setTextColor(on ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
+            chip.setTypeface(null, on ? android.graphics.Typeface.BOLD
+                    : android.graphics.Typeface.NORMAL);
+            // Every chip keeps a faint plate, so the picker reads as a grid
+            // rather than a paragraph of names with one highlighted.
+            chip.setBackground(on ? plate(0x33FFE9AE, 0x66FFE9AE)
+                    : plate(0x0C000000, 0x2ADCC98C));
         }
 
         if (selected != null && selected != scrolledFor) {
             scrolledFor = selected;
             final int idx = mapOrder.indexOf(selected);
             if (idx >= 0 && idx < mapRows.size()) {
-                final View row = mapRows.get(idx);
+                // Two chips per row: scroll by rows, not by chips.
                 mapScroll.post(() -> mapScroll.smoothScrollTo(0,
-                        Math.max(0, row.getTop() - px(8))));
+                        Math.max(0, (idx / 2) * px(20) - px(6))));
             }
         }
 
+        if (rulesLabel != null) {
+            rulesLabel.setVisibility(campaign ? View.VISIBLE : View.GONE);
+        }
         final String why = problem();
         if (selection != null) {
             selection.setText(why != null ? why : summary());
         }
+        requestThumb(selected);
         if (startPlate != null) {
             final boolean ready = why == null;
             startPlate.setAlpha(ready ? 1f : 0.5f);
@@ -1142,11 +1320,13 @@ public class MatchSetupActivity extends Activity {
                     .append("规则　").append(CREDITS_LABEL[creditsIdx])
                     .append(" · ").append(SPEED_LABEL[speedIdx])
                     .append(" · 超武").append(superweapons ? "开" : "关")
-                    .append(" · 队伍 ").append(teamSummary())
-                    .append('\n')
-                    .append("裁定　").append(VICTORY_FULL[victoryIdx])
-                    .append(" · 颜色 ").append(com.qzrsa.ra3port.Player.HOUSE_LABELS[houseChoice()]);
+                    .append(" · ").append(teamSummary())
+                    .append(" · ").append(VICTORY_FULL[victoryIdx])
+                    .append(" · ").append(com.qzrsa.ra3port.Player.HOUSE_LABELS[houseChoice()]);
         }
+        // The one archive fact a player can act on: a map whose models are
+        // missing draws as boxes, and nothing on the battlefield explains why.
+        if (selected.pack == null) s.append('\n').append("没有模型包，只能摆盒体");
         infoBox.setText(s);
     }
 

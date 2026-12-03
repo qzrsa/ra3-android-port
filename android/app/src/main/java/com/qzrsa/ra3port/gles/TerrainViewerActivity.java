@@ -1207,25 +1207,41 @@ public class TerrainViewerActivity extends Activity {
 
         new Thread(() -> {
             try {
-                String summary = NativeBridge.nativeTerrainInfo(bigPath, finalMapName, finalTerrainBig);
-                Log.i(TAG, summary);
-                float[] environment = NativeBridge.nativeTerrainEnvironment(bigPath, finalMapName);
-                short[] heights = NativeBridge.nativeTerrainHeights(
-                        bigPath, finalMapName, finalTerrainBig);
-                byte[] pixels = NativeBridge.nativeTerrainPixels(
-                        bigPath, finalMapName, finalTerrainBig);
-                short[] tiles = NativeBridge.nativeTerrainTiles(
-                        bigPath, finalMapName, finalTerrainBig);
-                int[] size = NativeBridge.nativeTerrainSize(
-                        bigPath, finalMapName, finalTerrainBig);
-                int[] atlasSize = NativeBridge.nativeTerrainAtlasSize(
-                        bigPath, finalMapName, finalTerrainBig);
-                byte[] atlas = NativeBridge.nativeTerrainAtlas(
-                        bigPath, finalMapName, finalTerrainBig);
-                float[] tileUv = NativeBridge.nativeTerrainTileUV(
-                        bigPath, finalMapName, finalTerrainBig);
-                String[] objects = NativeBridge.nativeMapObjects(bigPath, finalMapName);
-                NativeBridge.nativeTerrainRelease();
+                // One global terrain cache in C++: a room still rendering a map
+                // thumbnail holds this same lock, and taking it here means the
+                // battle always parses its own copy instead of reading a cache
+                // someone else is halfway through replacing.
+                final String summary;
+                final float[] environment;
+                final short[] heights;
+                final byte[] pixels;
+                final short[] tiles;
+                final int[] size;
+                final int[] atlasSize;
+                final byte[] atlas;
+                final float[] tileUv;
+                final String[] objects;
+                synchronized (NativeBridge.TERRAIN_LOCK) {
+                    summary = NativeBridge.nativeTerrainInfo(bigPath, finalMapName, finalTerrainBig);
+                    Log.i(TAG, summary);
+                    environment = NativeBridge.nativeTerrainEnvironment(bigPath, finalMapName);
+                    heights = NativeBridge.nativeTerrainHeights(
+                            bigPath, finalMapName, finalTerrainBig);
+                    pixels = NativeBridge.nativeTerrainPixels(
+                            bigPath, finalMapName, finalTerrainBig);
+                    tiles = NativeBridge.nativeTerrainTiles(
+                            bigPath, finalMapName, finalTerrainBig);
+                    size = NativeBridge.nativeTerrainSize(
+                            bigPath, finalMapName, finalTerrainBig);
+                    atlasSize = NativeBridge.nativeTerrainAtlasSize(
+                            bigPath, finalMapName, finalTerrainBig);
+                    atlas = NativeBridge.nativeTerrainAtlas(
+                            bigPath, finalMapName, finalTerrainBig);
+                    tileUv = NativeBridge.nativeTerrainTileUV(
+                            bigPath, finalMapName, finalTerrainBig);
+                    objects = NativeBridge.nativeMapObjects(bigPath, finalMapName);
+                    NativeBridge.nativeTerrainRelease();
+                }
                 if (size == null || heights == null || pixels == null || tiles == null ||
                         atlasSize == null || atlas == null || tileUv == null || objects == null) {
                     Log.e(TAG, "native terrain decode failed");

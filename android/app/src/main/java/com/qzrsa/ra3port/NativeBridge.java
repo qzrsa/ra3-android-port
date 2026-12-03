@@ -12,6 +12,15 @@ public final class NativeBridge {
 
     private NativeBridge() {}
 
+    /**
+     * Guards the native terrain cache, which is one global in C++.
+     *
+     * The battle parses terrain on a loader thread and the room parses it again
+     * to draw a thumbnail; both would otherwise write the same global. Callers
+     * hold this around every terrain call they make, including the release.
+     */
+    public static final Object TERRAIN_LOCK = new Object();
+
     public static native String nativeInfo(String path);
 
     public static native String nativeSelftest(String path, String name, String expectedCrcHex);
