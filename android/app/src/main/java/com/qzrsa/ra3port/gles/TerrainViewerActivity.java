@@ -56,6 +56,8 @@ public class TerrainViewerActivity extends Activity {
     private boolean debugHud;
     private String baseInfo = "";
     private String pickedInfo = "";
+    /** Last selection line written to logcat, so it is logged once per change. */
+    private String loggedInfo = "";
     private float lastX;
     private float lastY;
     private float downX;
@@ -342,6 +344,16 @@ public class TerrainViewerActivity extends Activity {
         }
         final int statCount = com.qzrsa.ra3port.GameData.load(gameData);
         Log.i(TAG, "gamedata rows: " + statCount + " (" + gameData + ")");
+        // Veteran thresholds, packed into the APK from the ExperienceLevel
+        // records (tools/veteran_defs.py). Missing means no unit can be
+        // promoted; the fights themselves still work.
+        try {
+            final int vetRows = com.qzrsa.ra3port.Veteran.loadFromAssets(
+                    getAssets().open("veteran.json"));
+            Log.i(TAG, "veteran rows: " + vetRows);
+        } catch (Exception e) {
+            Log.w(TAG, "veteran.json missing (" + e.getMessage() + ")");
+        }
         // Firepower and armour, decoded from the warhead nuggets and the
         // `<type>Armor` tables (tools/object_defs.py --weapondata/--armordata).
         final String weaponData = getIntent().getStringExtra(EXTRA_WEAPONDATA) != null
@@ -478,6 +490,18 @@ public class TerrainViewerActivity extends Activity {
                     }
                 }
             }, 3000);
+        }
+        // Debug: `--ei vet 4` promotes every unit already on the map, so the
+        // chevrons can be photographed without fighting for them. Runs after
+        // the foe drop for the same reason - the spawns are added later.
+        final int vet = getIntent().getIntExtra("vet", 0);
+        if (vet > 0) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    renderer.setVeterancy(vet);
+                }
+            }, 3500);
         }
         // Debug: `--ei tracerms 2500` stretches the shot flash so a screenshot
         // taken over adb can catch it.
@@ -1067,6 +1091,14 @@ public class TerrainViewerActivity extends Activity {
     }
 
     private void applyInfo() {
+        // The selection line is the only readout a game-look session has, and
+        // it is invisible to an adb test. Echo each new one to logcat once.
+        if (!pickedInfo.equals(loggedInfo)) {
+            loggedInfo = pickedInfo;
+            if (!pickedInfo.isEmpty()) {
+                android.util.Log.i("ra3port", "sel: " + pickedInfo.replace('\n', '|'));
+            }
+        }
         if (debugHud) {
             final String picked = pickedInfo;
             // The unit paths already open with 选中/框选, so prefixing "选中: " made

@@ -3379,3 +3379,107 @@ rank 5 xp 2100 points 4                                    ← 正是升级那�
   侧栏现在没有科技树面板，做"挑分支"要先有格子 UI——留到协议面板那一版。
 - 帝国仍缺"伏击"（图标坐标不在任何网格里，见 V65）。
 - 军衔只影响协议，不影响单位老兵等级（`ExperienceLevelTemplate` 已解，是可做的一块）。
+
+## V67 — 单位老兵等级：经验经济与属性加成
+
+V66 结束时把「军衔只影响协议，不影响单位老兵等级」记成了遗留，这一版补上。
+关键点是**两套数据要分开看**：等级加成不在 `ExperienceLevelTemplate` 里。
+
+### 经验经济
+
+`<Type>ExperienceLevel_1..4`，四条一组、共 66 支可晋升部队，扁平结构体：
+
+```
+0x04  u32  level           1..4
+0x08  u32  experience      持有该等级的累计经验
+0x0c  u32  value           阵亡时交给击杀者的经验
+0x2c  u32  count / 0x30 u32 offset   附加属性数组（1 级恒空）
+0x34  f32 ×3               每一级都 1.0 —— 不是加成
+```
+
+三格恒为 1.0 这一点先把我挡了一下：如果它是加成表，那所有等级都没有加成。
+真正的规律在 `0x08 / 0x0c`：
+
+```
+value(第 N 级) = N × V
+need (第 N 级) = 3 × V × (N-1)        V = 1 级的 0x0c
+```
+
+66 支里 **49 支四级全齐且严格符合**，9 支只有 1 级（MCV、支援机等，阈值按公式外推），
+剩下 8 支**手调**：三阵营工兵、三阵营矿车、`AlliedAntiVehicleVehicleTech3`、
+`SovietAntiVehicleVehicleTech2`。导出时记录优先于公式，逐条打在报告里。
+1 级在 `0x08` 写 1 是下限哨兵，不是门槛。
+
+### 属性加成
+
+三条 `AttributeModifier`：`Unit_Veteran (3,1.25)`、`Unit_Elite (16,1.25)`、
+`Unit_Heroic (7,1.25)(17,1.25)(21,1.25)(22,1.20)(29,3)`。结构是
+`count@0x2c` + `offset@0x30`，数组就贴在记录尾巴上，每条 8 字节 `(u32 属性号, f32 倍数)`；
+`AttributeModifier_ArmorUp` 的 `count=2, offset=116` 交叉验证了同一条公式。
+
+属性号没有名字（枚举没字符串），全靠「谁在用」反推，且互相咬合：
+3=输出伤害（棱镜 1.5、磁暴 2.0、缩小 0.25）、16=生命上限（空军协议 1.25、
+`HandicapPercent` 阶梯 0.9→0.01 递减）、7=射程（驻守 ×2）、17=视野（五个 `*VisionBonus` 全落这）、
+21=移速（缩小 0.25）、22=射速（`RapidLaunch` 3.0、`CryoBeam` 冻到 0）、1=受伤倍率
+（`TargetPainted` 1.5 = 被标记更痛、`ArmorUp` 0.25）、28=无敌标志（铁幕）。
+29 号解不出来：五个临时技能都写 999.99、英雄写 3.0，没有能自证的判据，**不模拟**。
+
+### 实现
+
+- `tools/veteran_defs.py` → `assets/veteran.json`（`V` + 三条累计阈值，66 条）。
+- `Veteran.java`：`value / need / worth` + 五个倍数常量。
+- `TerrainRenderer`：`unitXp / unitRank / unitHpBase`；
+  `applyDamage(idx, dmg, byTeam, src)` 新增 `src`，目标倒下时按 `V×等级` 记给开枪的那支；
+  晋升时生命上限按 `unitHpBase × 1.25` 重算、**已受伤按绝对值保留**（否则残血会回满）；
+  开火乘 `damageMul / rangeMul / 除 rofMul`，移动乘 `speedMul`。
+- 徽记：血条上方 1/2/3 枚金色小块 = 老兵/精锐/英雄；满血未选中时只画徽记。
+- 选择行加 `· 老兵`，框选汇总加「含 N 名已晋升」。
+- 调试 `--ei vet N`；日志 `promote <类型> 新兵 -> 老兵 (xp 600, hp 160)`；
+  另外把选择行本身也打进 logcat（`sel: …`），否则 adb 测试读不到那行字。
+
+### 顺带修的一条：自动追击
+
+`stepCombat` 原来只打**已在射程内**的目标，从不接近。投放的敌人落在 35 m 外就永远不交战
+——这也是前几版只能靠指挥官技能制造击杀的原因（`--ei foes` 那几次全白等）。
+现在自动索敌在四倍射程内选最近敌单位并追加路径点，追进射程再开火。
+
+### 验证
+
+```
+veteran rows: 66
+--ei vet 2 → veterancy: 5 units set to 老兵 (SovietAntiVehicleInfantry hp 100/100)
+--ei vet 4 → veterancy: 5 units set to 英雄 (SovietAntiVehicleInfantry hp 125/125)
+```
+
+生命只在精锐起生效，所以老兵 100/100 不变、英雄 125/125 是 ×1.25——两行对上表。
+
+真实战斗（苏军视角投放 10 名敌军，日本近战步兵迎战）：
+
+```
+shot JapanAntiInfantryInfantry -> SovietAntiVehicleInfantry dmg 300 at 0.0114
+destroyed SovietAntiVehicleInfantry     ×4
+promote JapanAntiInfantryInfantry 新兵 -> 老兵 (xp 600, hp 160)
+```
+
+算式核对：击杀者是日本步兵（V=150，老兵门槛 450），被杀的是苏军反坦克兵（V=300），
+两杀 300+300=600 ≥ 450 → 老兵，`xp 600` 正是记录里的数，不是凑出来的。
+
+选择行（长按拖框选中 1 个单位）：
+
+```
+sel: 选中 #1 防空部队 · 老兵 · HP 100/100 · HP 100 · $300 · 5s · 武器 Bomb · 伤害 200(cannon) 射程 0 …
+```
+
+`· 老兵` 这一节来自 `rankTag()`，和徽记同源。
+
+**验证图**：`docs/v67_rank2.png` + `v67_rank2_pips.png`（一枚 = 老兵）、
+`docs/v67_rank4.png` + `v67_rank4_pips.png`（三枚 = 英雄）、
+`docs/v67_promote.png`（真实战斗晋升现场，满编血条 + 金徽）。
+
+### 还没做的
+
+- 29 号属性未解，英雄少一条效果。
+- 经验只来自击杀：经验箱 `VeterancyCrate` 与「精兵学院」
+  （`VETERANCYTECHSTRUCTURE`，`DESC` 明说让新兵出厂即老兵）都还没接。
+- 建筑物不晋升（`ExperienceLevel_Structures*` 存在，但结构没有武器循环）。
+- 地图预置单位点不中（老问题）：点选返回 `unit -1`，只能靠框选。

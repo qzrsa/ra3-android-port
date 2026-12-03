@@ -1350,7 +1350,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private void drawHpBars() {
         if (unitHp == null || unitMove == null || modelScale <= 0f) return;
         final int n = Math.min(instanceCount, unitHp.length);
-        final int maxVerts = Math.min(n, MAX_HP_BARS) * 12;
+        // Five quads per unit at most: trough, fill and three chevrons.
+        final int maxVerts = Math.min(n, MAX_HP_BARS) * 12 * 5;
         if (maxVerts == 0) return;
         if (hpBars == null || hpBars.capacity() < maxVerts * FLOATS_PER_VERTEX) {
             hpBars = ByteBuffer.allocateDirect(maxVerts * FLOATS_PER_VERTEX * 4)
@@ -1360,12 +1361,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float rx = -(float) Math.cos(yaw);
         final float rz = (float) Math.sin(yaw);
         int written = 0;
-        for (int i = 0; i < n && written / 12 < MAX_HP_BARS; ++i) {
+        int bars = 0;
+        for (int i = 0; i < n && bars < MAX_HP_BARS; ++i) {
             if (unitDead[i] || unitHpMax[i] <= 0f || unitHp[i] <= 0f) continue;
+            final int rank = unitRank == null || i >= unitRank.length ? 1 : unitRank[i];
+            final boolean hurt = unitHp[i] < unitHpMax[i];
             // Selected units always show a bar; anything that has taken a hit
             // shows one too, which is the only feedback a fight has without a
-            // projectile model.
-            if (!unitSelected[i] && unitHp[i] >= unitHpMax[i]) continue;
+            // projectile model. A promoted unit shows its chevrons even at full
+            // health and unselected - otherwise veterancy would be invisible
+            // until the squad was shot at.
+            if (!unitSelected[i] && !hurt && rank <= 1) continue;
+            ++bars;
             final int o = i * 5;
             final float cx = instanceData[o + 1];
             final float cz = instanceData[o + 3];
@@ -1381,12 +1388,32 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // Original RA3 style: white border + red fill, always red regardless of HP.
             // The trough (border) is slightly larger than the fill so the border is
             // visible even at full health. The fill shrinks from the centre outward.
-            putBarQuad(cx, cy, cz, rx, rz, hw * 1.12f, hh * 1.8f, 1f, 1f, 1f, 0.9f);
-            final float fill = hw * frac;
-            final float shift = fill - hw;
-            putBarQuad(cx + rx * shift, cy, cz + rz * shift, rx, rz,
-                    fill, hh, 0.88f, 0.12f, 0.12f, 1f);
-            written += 12;
+            if (unitSelected[i] || hurt) {
+                putBarQuad(cx, cy, cz, rx, rz, hw * 1.12f, hh * 1.8f, 1f, 1f, 1f, 0.9f);
+                final float fill = hw * frac;
+                final float shift = fill - hw;
+                putBarQuad(cx + rx * shift, cy, cz + rz * shift, rx, rz,
+                        fill, hh, 0.88f, 0.12f, 0.12f, 1f);
+                written += 24;
+            }
+            // Chevrons above the bar, one per rank past the first: one pip is a
+            // 老兵, two a 精锐, three a 英雄 - the same count the retail badge
+            // uses. Gold on purpose; the health bar underneath is already red.
+            if (rank > 1) {
+                final int pips = Math.min(rank, 4) - 1;
+                final float pw = Math.max(hh * 0.85f, 1.7f * modelScale);
+                // `pw` is a half-width, so the pitch has to clear 2 x pw or the
+                // chevrons merge into one gold bar.
+                final float gap = pw * 2.6f;
+                final float py = cy + hh * 3.0f;
+                final float start = -(pips - 1) * gap * 0.5f;
+                for (int k = 0; k < pips; ++k) {
+                    final float off = start + k * gap;
+                    putBarQuad(cx + rx * off, py, cz + rz * off, rx, rz,
+                            pw, pw * 0.6f, 1f, 0.80f, 0.22f, 0.98f);
+                    written += 12;
+                }
+            }
         }
         if (written == 0) return;
         hpBars.position(0);
@@ -1553,11 +1580,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     // of those indices.
     private float[] unitHp;
     private float[] unitHpMax;
+    /** Health before any rank bonus, so a promotion scales the max cleanly. */
+    private float[] unitHpBase;
     private byte[] unitTeam;           // 0 Allied, 1 Soviet, 2 Japan, -1 neutral
     private float[] unitCool;          // seconds until the next shot
     private float[] unitStun;          // seconds of freeze left (skill effect)
     private float[] unitShield;        // seconds of invulnerability left
     private boolean[] unitDead;
+    // --- veterancy ------------------------------------------------------------
+    // Experience earned per unit and the rank it bought, 1..4. The thresholds
+    // and what each rank is worth come from the game's own ExperienceLevel
+    // records; the bonus itself from the Unit_Veteran/Elite/Heroic modifiers.
+    // See {@link com.qzrsa.ra3port.Veteran}.
+    private float[] unitXp;
+    private byte[] unitRank;
 
     // --- commander-power fields ----------------------------------------------
     // A desolator bomb is the only power whose effect outlives the cast: the
@@ -1708,11 +1744,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private void initCombat(int n) {
         unitHp = new float[n];
         unitHpMax = new float[n];
+        unitHpBase = new float[n];
         unitTeam = new byte[n];
         unitCool = new float[n];
         unitStun = new float[n];
         unitShield = new float[n];
         unitDead = new boolean[n];
+        unitXp = new float[n];
+        unitRank = new byte[n];
+        java.util.Arrays.fill(unitRank, (byte) 1);
         unitTarget = new int[n];
         unitHarvState = new byte[n];
         unitHarvLoad = new float[n];
@@ -1735,8 +1775,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private void resetCombatSlot(int i) {
         final String name = unitTypeName(i);
         final float hp = GameData.hp(name);
+        if (unitHpBase != null) unitHpBase[i] = hp;
         unitHpMax[i] = hp;
         unitHp[i] = hp;
+        if (unitXp != null) unitXp[i] = 0f;
+        if (unitRank != null) unitRank[i] = 1;
         unitTeam[i] = (byte) teamOf(name);
         if (unitTarget != null && i < unitTarget.length) unitTarget[i] = -1;
         unitCool[i] = (float) (Math.random() * WeaponData.cadence(WeaponData.weapon(name)));
@@ -2328,8 +2371,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final WeaponData.Weapon w = WeaponData.weapon(atkType);
             if (w == null || w.damage <= 0f || w.range <= 0f) continue;
             if (unitCool[i] > 0f) continue;
-
-            final float range = w.range * modelScale;
+            // Veteran rank, 1..4. It scales damage, range and the weapon cycle;
+            // health was already applied when the rank was earned.
+            final int rank = unitRank == null || i >= unitRank.length ? 1 : unitRank[i];
+            final float range = w.range * modelScale
+                    * com.qzrsa.ra3port.Veteran.rangeMul(rank);
             final float ax = instanceData[i * 5 + 1];
             final float ay = instanceData[i * 5 + 2];
             final float az = instanceData[i * 5 + 3];
@@ -2360,6 +2406,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 }
             }
             if (best < 0) {
+                // Auto-acquire: the nearest hostile already inside weapon
+                // range. Failing that, one inside four times the range is
+                // worth walking at - a unit that only ever fires at what is
+                // already in reach never closes, so a sandbox drop of enemies
+                // 30 m away used to stand there for the whole session.
+                int chase = -1;
+                float chaseD2 = range * range * 16f;
                 for (int j = 0; j < n; ++j) {
                     if (j == i || unitDead[j] || unitHp[j] <= 0f) continue;
                     if (unitTeam[j] < 0 || unitTeam[j] == unitTeam[i]) continue;
@@ -2369,27 +2422,43 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     if (d2 < bestD2) {
                         bestD2 = d2;
                         best = j;
+                    } else if (d2 < chaseD2) {
+                        chaseD2 = d2;
+                        chase = j;
                     }
                 }
+                if (best < 0) {
+                    if (chase < 0) continue;
+                    clearPath(i);
+                    appendWaypoint(i, instanceData[chase * 5 + 1],
+                            instanceData[chase * 5 + 3]);
+                    continue;
+                }
             }
-            if (best < 0) continue;
 
-            unitCool[i] = WeaponData.cadence(w);
+            // A heroic weapon cycle is 20% shorter, so a rank-4 unit walks the
+            // same cadence down rather than firing a second stream of shots.
+            unitCool[i] = (float) (WeaponData.cadence(w)
+                    / com.qzrsa.ra3port.Veteran.rofMul(rank));
             final String tgtType = unitTypeName(best);
             if (kills == 0 && shotsLogged < 12) {
                 ++shotsLogged;
                 Log.i("ra3port", String.format(Locale.US,
-                        "shot %s -> %s dmg %.0f at %.4f", atkType, tgtType,
-                        w.damage * WeaponData.multiplier(tgtType, w.damageType),
+                        "shot %s%s -> %s dmg %.0f at %.4f", atkType,
+                        rank > 1 ? "[" + com.qzrsa.ra3port.Veteran.name(rank) + "]" : "",
+                        tgtType,
+                        w.damage * com.qzrsa.ra3port.Veteran.damageMul(rank)
+                                * WeaponData.multiplier(tgtType, w.damageType),
                         Math.sqrt(bestD2)));
             }
-            final float dmg = w.damage * WeaponData.multiplier(tgtType, w.damageType);
+            final float dmg = w.damage * com.qzrsa.ra3port.Veteran.damageMul(rank)
+                    * WeaponData.multiplier(tgtType, w.damageType);
             // Fired from turret height, not from the ground plane: a flat line
             // under the hull gets eaten by the terrain's depth test.
             addTracer(ax, ay + 0.030f, az,
                     instanceData[best * 5 + 1], instanceData[best * 5 + 2] + 0.030f,
                     instanceData[best * 5 + 3]);
-            applyDamage(best, dmg, unitTeam[i]);
+            applyDamage(best, dmg, unitTeam[i], i);
             if (w.radius > 0f) {
                 final float r2 = (w.radius * modelScale) * (w.radius * modelScale);
                 for (int j = 0; j < n; ++j) {
@@ -2398,8 +2467,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     final float dx = instanceData[j * 5 + 1] - instanceData[best * 5 + 1];
                     final float dz = instanceData[j * 5 + 3] - instanceData[best * 5 + 3];
                     if (dx * dx + dz * dz <= r2) {
-                        applyDamage(j, w.damage * WeaponData.multiplier(unitTypeName(j), w.damageType),
-                                unitTeam[i]);
+                        applyDamage(j, w.damage * com.qzrsa.ra3port.Veteran.damageMul(rank)
+                                * WeaponData.multiplier(unitTypeName(j), w.damageType),
+                                unitTeam[i], i);
                     }
                 }
             }
@@ -2407,7 +2477,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     private void applyDamage(int idx, float dmg) {
-        applyDamage(idx, dmg, -1);
+        applyDamage(idx, dmg, -1, -1);
     }
 
     /**
@@ -2416,6 +2486,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      *               earns experience from, so it must not credit neutral kills.
      */
     private void applyDamage(int idx, float dmg, int byTeam) {
+        applyDamage(idx, dmg, byTeam, -1);
+    }
+
+    /**
+     * @param src instance index of the shooter, or -1 when nothing on the map
+     *            fired (a commander power, a lingering zone, a trigger). Only a
+     *            unit can earn veterancy from its own kill.
+     */
+    private void applyDamage(int idx, float dmg, int byTeam, int src) {
         if (unitHp == null || idx < 0 || idx >= unitHp.length || dmg <= 0f) return;
         if (unitDead[idx] || unitHp[idx] <= 0f) return;
         if (unitShield != null && idx < unitShield.length && unitShield[idx] > 0f) {
@@ -2424,15 +2503,91 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         unitHp[idx] -= dmg;
         if (unitHp[idx] > 0f) return;
+        // What the kill is worth is read before the victim is marked dead, and
+        // it scales with the victim's rank: a heroic tank hands over four times
+        // what a green one does.
+        final String deadType = unitTypeName(idx);
+        final int deadRank = unitRank == null || idx >= unitRank.length ? 1 : unitRank[idx];
         unitHp[idx] = 0f;
         unitDead[idx] = true;
         ++kills;
         if (byTeam >= 0 && byTeam < killsByTeam.length) ++killsByTeam[byTeam];
+        if (src >= 0 && src != idx && unitXp != null && src < unitXp.length) {
+            awardExperience(src, com.qzrsa.ra3port.Veteran.worth(deadType, deadRank));
+        }
         // Drop it below the map: cheaper than splicing the instance array and
         // it stays culled by the terrain.
         instanceData[idx * 5 + 2] = -50f;
         unitSelected[idx] = false;
-        Log.i("ra3port", "destroyed " + unitTypeName(idx));
+        Log.i("ra3port", "destroyed " + deadType);
+    }
+
+    /**
+     * Banks experience on one unit and promotes it as far as the total carries.
+     *
+     * <p>A promotion is not just a label: max health grows with rank, so the
+     * damage the unit has already taken is preserved as an absolute number
+     * rather than a fraction. Recomputing the fraction would silently heal a
+     * wounded unit to full at the moment it earns the rank.
+     */
+    private void awardExperience(int unit, int amount) {
+        if (amount <= 0 || unitXp == null || unit < 0 || unit >= unitXp.length) return;
+        if (unitRank == null || unit >= unitRank.length || unitDead[unit]) return;
+        final String type = unitTypeName(unit);
+        if (com.qzrsa.ra3port.Veteran.value(type) <= 0) return;   // cannot rank
+        unitXp[unit] += amount;
+        int rank = unitRank[unit];
+        while (rank < com.qzrsa.ra3port.Veteran.MAX_RANK
+                && unitXp[unit] >= com.qzrsa.ra3port.Veteran.need(type, rank + 1)) {
+            ++rank;
+        }
+        if (rank == unitRank[unit]) return;
+        final int was = unitRank[unit];
+        unitRank[unit] = (byte) rank;
+        final float lost = Math.max(0f, unitHpMax[unit] - unitHp[unit]);
+        final float base = unitHpBase != null && unit < unitHpBase.length
+                ? unitHpBase[unit] : unitHpMax[unit];
+        unitHpMax[unit] = base * com.qzrsa.ra3port.Veteran.healthMul(rank);
+        unitHp[unit] = Math.max(1f, unitHpMax[unit] - lost);
+        Log.i("ra3port", String.format(Locale.US,
+                "promote %s %s -> %s (xp %.0f, hp %.0f)",
+                type, com.qzrsa.ra3port.Veteran.name(was),
+                com.qzrsa.ra3port.Veteran.name(rank), unitXp[unit], unitHpMax[unit]));
+    }
+
+    /** Heroic units march 25% faster (attribute 21); every other rank walks. */
+    private float speedMulOf(int unit) {
+        final int rank = unitRank == null || unit >= unitRank.length ? 1 : unitRank[unit];
+        return com.qzrsa.ra3port.Veteran.speedMul(rank);
+    }
+
+    /**
+     * Debug: promotes every promotable unit to {@code rank} so a screenshot can
+     * show the chevrons without waiting for a fight ({@code --ei vet 4}).
+     * Health is refilled, because the point is to photograph the badge.
+     */
+    public void setVeterancy(int rank) {
+        if (unitRank == null || unitHp == null || rank < 1) return;
+        final int r = Math.min(rank, com.qzrsa.ra3port.Veteran.MAX_RANK);
+        int n = 0;
+        int sample = -1;
+        for (int i = 0; i < instanceCount && i < unitRank.length && i < unitHp.length; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            final String type = unitTypeName(i);
+            if (com.qzrsa.ra3port.Veteran.value(type) <= 0) continue;
+            unitRank[i] = (byte) r;
+            unitXp[i] = com.qzrsa.ra3port.Veteran.need(type, r);
+            final float base = unitHpBase != null && i < unitHpBase.length
+                    ? unitHpBase[i] : unitHpMax[i];
+            unitHpMax[i] = base * com.qzrsa.ra3port.Veteran.healthMul(r);
+            unitHp[i] = unitHpMax[i];
+            if (sample < 0) sample = i;
+            ++n;
+        }
+        Log.i("ra3port", "veterancy: " + n + " units set to "
+                + com.qzrsa.ra3port.Veteran.name(r)
+                + (sample < 0 ? "" : String.format(Locale.US, " (%s hp %.0f/%.0f)",
+                unitTypeName(sample), unitHp[sample], unitHpMax[sample])));
     }
 
     private void addTracer(float x0, float y0, float z0, float x1, float y1, float z1) {
@@ -2691,6 +2846,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 unitShield == null ? new float[0] : unitShield, old + 1);
         unitDead = java.util.Arrays.copyOf(unitDead == null ? new boolean[0] : unitDead, old + 1);
         unitTarget = java.util.Arrays.copyOf(unitTarget == null ? new int[0] : unitTarget, old + 1);
+        unitHpBase = java.util.Arrays.copyOf(
+                unitHpBase == null ? new float[0] : unitHpBase, old + 1);
+        unitXp = java.util.Arrays.copyOf(unitXp == null ? new float[0] : unitXp, old + 1);
+        unitRank = java.util.Arrays.copyOf(unitRank == null ? new byte[0] : unitRank, old + 1);
         resetCombatSlot(old);
         if (team >= 0) unitTeam[old] = (byte) team;
         // Economy state grows with the instance array. A built refinery joins
@@ -2789,7 +2948,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 final float dx = unitPathX[pi] - instanceData[o + 1];
                 final float dz = unitPathZ[pi] - instanceData[o + 3];
                 final float d = (float) Math.sqrt(dx * dx + dz * dz);
-                final float step = UNIT_SPEED * dt;
+                final float step = UNIT_SPEED * dt * speedMulOf(i);
                 if (d <= step || d < 1e-4f) {
                     instanceData[o + 1] = unitPathX[pi];
                     instanceData[o + 3] = unitPathZ[pi];
@@ -2958,7 +3117,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float dx = unitPathX[pi] - instanceData[o + 1];
         final float dz = unitPathZ[pi] - instanceData[o + 3];
         final float d = (float) Math.sqrt(dx * dx + dz * dz);
-        final float step = UNIT_SPEED * dt;
+        final float step = UNIT_SPEED * dt * speedMulOf(unit);
         if (d <= step || d < 1e-4f) {
             instanceData[o + 1] = unitPathX[pi];
             instanceData[o + 3] = unitPathZ[pi];
@@ -3135,17 +3294,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final String type = unitTypeName(unit);
             final String hp = hpText(unit);
             final String desc = GameData.description(type);
-            return String.format(Locale.US, "选中 #%d %s%s%s%s", unit,
-                    GameData.display(type),
+            return String.format(Locale.US, "选中 #%d %s%s%s%s%s", unit,
+                    GameData.display(type), rankTag(unit),
                     hp.isEmpty() ? "" : " · HP " + hp, unitStats(type),
                     desc.isEmpty() ? "" : "\n" + desc);
         }
         final java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
         float totalHp = 0f;
+        int promoted = 0;
         for (int j = 0; j < selectedCount; ++j) {
-            final String name = unitTypeName(selectedList[j]);
+            final int u = selectedList[j];
+            final String name = unitTypeName(u);
             counts.put(name, counts.containsKey(name) ? counts.get(name) + 1 : 1);
             totalHp += GameData.hp(name);
+            if (unitRank != null && u < unitRank.length && unitRank[u] > 1) ++promoted;
         }
         final StringBuilder sb = new StringBuilder();
         sb.append("框选 ").append(selectedCount).append(" 个：");
@@ -3159,7 +3321,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (totalHp > 0f) {
             sb.append(String.format(Locale.US, "（总 HP %.0f）", totalHp));
         }
+        if (promoted > 0) {
+            sb.append(" 含 ").append(promoted).append(" 名已晋升");
+        }
         return sb.toString();
+    }
+
+    /** " · 老兵" for a promoted unit, empty for a green one. */
+    private String rankTag(int unit) {
+        if (unitRank == null || unit < 0 || unit >= unitRank.length) return "";
+        final int rank = unitRank[unit];
+        return rank <= 1 ? "" : " · " + com.qzrsa.ra3port.Veteran.name(rank);
     }
 
     /** Health / cost / build time, appended to a type name when it is known. */
