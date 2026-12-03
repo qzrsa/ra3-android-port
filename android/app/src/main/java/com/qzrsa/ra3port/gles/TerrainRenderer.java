@@ -1502,10 +1502,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /**
      * Draws a billboarded health bar over every selected unit.
      *
-     * <p>Two quads per unit: a dark trough and a green fill the width of the
-     * unit's current share of MaxHealth. Nothing damages units yet, so every
-     * bar reads full - what it shows is that the decoded health table reached
-     * the renderer, and which units are under command.
+     * <p>Four quads per unit: a black trough the full width, and three rows of
+     * fill inside it (highlight, body, shade) that shrink from the right as the
+     * unit loses health. The five-row strip is the retail bar's actual shape -
+     * see the comment at the fill for the pixel values it was sampled from.
      *
      * <p>Built per frame like {@link #drawUnitMarkers()}: a patrolling unit
      * moves, and the bar is only ~0.02 world units wide, so it has to follow
@@ -1515,8 +1515,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private void drawHpBars() {
         if (unitHp == null || unitMove == null || modelScale <= 0f) return;
         final int n = Math.min(instanceCount, unitHp.length);
-        // Five quads per unit at most: trough, fill and three chevrons.
-        final int maxVerts = Math.min(n, MAX_HP_BARS) * 12 * 5;
+        // Seven quads per unit at most: trough, three fill rows, three chevrons.
+        final int maxVerts = Math.min(n, MAX_HP_BARS) * 12 * 7;
         if (maxVerts == 0) return;
         if (hpBars == null || hpBars.capacity() < maxVerts * FLOATS_PER_VERTEX) {
             hpBars = ByteBuffer.allocateDirect(maxVerts * FLOATS_PER_VERTEX * 4)
@@ -1547,19 +1547,57 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float cy = instanceData[o + 2] + Math.min(half * 2.5f, 0.085f);
             // Capped: a barracks is five times a soldier's radius and its bar
             // used to span a quarter of the screen.
-            final float hw = Math.min(Math.max(half * 1.15f, 8f * modelScale), 0.022f);
-            final float hh = Math.min(Math.max(half * 0.22f, 2.4f * modelScale), 0.009f);
+            //
+            // Both floors went up in V83 with the five-row strip: the retail
+            // bar is five device pixels tall, and below that the highlight and
+            // the black edges are eaten by antialiasing - what is left reads as
+            // a plain green line, which is what the first attempt looked like.
+            final float hw = Math.min(Math.max(half * 1.15f, 11.5f * modelScale), 0.033f);
+            final float hh = Math.min(Math.max(half * 0.22f, 4.2f * modelScale), 0.0155f);
             final float frac = Math.max(0f, Math.min(1f, unitHp[i] / unitHpMax[i]));
-            // Original RA3 style: white border + red fill, always red regardless of HP.
-            // The trough (border) is slightly larger than the fill so the border is
-            // visible even at full health. The fill shrinks from the centre outward.
-            if (unitSelected[i] || hurt) {
-                putBarQuad(cx, cy, cz, rx, rz, hw * 1.12f, hh * 1.8f, 1f, 1f, 1f, 0.9f);
-                final float fill = hw * frac;
-                final float shift = fill - hw;
-                putBarQuad(cx + rx * shift, cy, cz + rz * shift, rx, rz,
-                        fill, hh, 0.88f, 0.12f, 0.12f, 1f);
-                written += 24;
+            // Retail strip (V83). The bar the game actually draws is five
+            // pixels tall: a black edge row, a near-white highlight, the body
+            // colour, a darker shade of it, and the other black edge. Sampling
+            // one off a 1080p screenshot gives black / (205,255,205) /
+            // (0,255,0) / (77,180,3) / black, and that is what is reproduced
+            // here - a flat red block with a white frame was this port's own
+            // invention, not the game's.
+            //
+            // The colour follows health the way the retail bar does: green
+            // while there is more than half left, amber down to a quarter, red
+            // under that.
+            final float hr, hg, hb;      // highlight row
+            final float mr, mg, mb;      // body row
+            final float dr, dg, db;      // shade row
+            if (frac > 0.5f) {
+                hr = 0.804f; hg = 1f;     hb = 0.804f;
+                mr = 0f;     mg = 1f;     mb = 0f;
+                dr = 0.302f; dg = 0.706f; db = 0.012f;
+            } else if (frac > 0.25f) {
+                hr = 1f;     hg = 1f;     hb = 0.72f;
+                mr = 1f;     mg = 0.80f;  mb = 0f;
+                dr = 0.66f;  dg = 0.47f;  db = 0f;
+            } else {
+                hr = 1f;     hg = 0.78f;  hb = 0.78f;
+                mr = 1f;     mg = 0.10f;  mb = 0.08f;
+                dr = 0.62f;  dg = 0.03f;  db = 0.03f;
+            }
+            // The trough is the whole strip and stays full width: what shrinks
+            // is the fill inside it, from the right edge leftwards, so the
+            // empty part of a bar reads as empty rather than as missing.
+            putBarQuad(cx, cy, cz, rx, rz, hw, hh, 0f, 0f, 0f, 0.94f);
+            written += 12;
+            final float row = hh * 2f / 5f;          // one of the five pixels
+            final float fill = hw * frac;
+            final float shift = fill - hw;           // left anchored
+            if (fill > 0f) {
+                putBarQuad(cx + rx * shift, cy + hh - row * 1.5f, cz + rz * shift,
+                        rx, rz, fill, row * 0.5f, hr, hg, hb, 1f);
+                putBarQuad(cx + rx * shift, cy, cz + rz * shift,
+                        rx, rz, fill, row * 0.5f, mr, mg, mb, 1f);
+                putBarQuad(cx + rx * shift, cy - hh + row * 1.5f, cz + rz * shift,
+                        rx, rz, fill, row * 0.5f, dr, dg, db, 1f);
+                written += 36;
             }
             // Chevrons above the bar, one per rank past the first: one pip is a
             // 老兵, two a 精锐, three a 英雄 - the same count the retail badge
@@ -2947,14 +2985,26 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * the first friendly structure on the map, so the repair key can be
      * exercised without waiting for an enemy to walk into range.
      *
-     * @return "type hp/max" when something was hit, null when there is no
-     *         structure yet
+     * <p>With no structure standing it falls back to the first friendly unit
+     * (V83): the health bar's colour and its left-anchored shrink can only be
+     * photographed on something that is actually hurt, and a tutorial map has
+     * a couple of men before it has a yard.
+     *
+     * @return "type hp/max" when something was hit, null when there is nothing
+     *         of this side on the map yet
      */
     public String debugDamageOwn(float fraction) {
         if (unitHp == null) return null;
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != 0) continue;
             if (!structureType(unitTypeName(i))) continue;
+            unitHp[i] = Math.max(1f, unitHp[i] * (1f - fraction));
+            return unitTypeName(i) + " " + Math.round(unitHp[i])
+                    + "/" + Math.round(unitHpMax[i]);
+        }
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != 0) continue;
+            if (structureType(unitTypeName(i))) continue;
             unitHp[i] = Math.max(1f, unitHp[i] * (1f - fraction));
             return unitTypeName(i) + " " + Math.round(unitHp[i])
                     + "/" + Math.round(unitHpMax[i]);
