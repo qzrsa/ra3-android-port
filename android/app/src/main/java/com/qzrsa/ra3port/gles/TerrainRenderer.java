@@ -601,6 +601,120 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return getUnitSelectionInfo() + "（" + GameData.display(type) + " ×" + selectedCount + "）";
     }
 
+    // --- control groups -------------------------------------------------------
+    // Ctrl+1..9 and 1..9 in the original: nine banks of instance indices.
+    // A bank stores what was assigned, not what is still alive. That is
+    // deliberate - a recall has to be able to say "3 of 5 left", and a bank
+    // whose units all died has to be able to fall empty instead of quietly
+    // selecting nothing. Membership is re-tested on every recall, because a
+    // bank outlives the units in it and an index survives a death (the dead
+    // are dropped under the terrain, never spliced out of the arrays).
+    private static final int GROUP_SLOTS = 9;
+    private final int[][] groups = new int[GROUP_SLOTS][];
+
+    /** Live, ours, on the map - the test a bank runs on each member. */
+    private boolean groupMemberAlive(int i) {
+        if (i < 0 || i >= instanceCount) return false;
+        if (unitDead != null && i < unitDead.length && unitDead[i]) return false;
+        if (unitHp != null && i < unitHp.length && unitHp[i] <= 0f) return false;
+        if (unitTeam == null || i >= unitTeam.length) return false;
+        return playerTeam < 0 || unitTeam[i] == playerTeam;
+    }
+
+    /** Members of bank {@code slot} still standing; 0 for an empty bank. */
+    public int groupCount(int slot) {
+        if (slot < 0 || slot >= GROUP_SLOTS || groups[slot] == null) return 0;
+        int n = 0;
+        for (int i : groups[slot]) if (groupMemberAlive(i)) ++n;
+        return n;
+    }
+
+    /** Size the bank had when it was assigned, dead included. */
+    public int groupSize(int slot) {
+        return slot < 0 || slot >= GROUP_SLOTS || groups[slot] == null
+                ? 0 : groups[slot].length;
+    }
+
+    /** " · 步兵×3、坦克×2" - the first two types, for the status line. */
+    private String groupSummary(int[] list) {
+        if (list == null || list.length == 0) return "";
+        final java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<>();
+        for (int i : list) {
+            if (i < 0 || i >= instanceCount) continue;
+            final String name = unitTypeName(i);
+            if (name == null) continue;
+            counts.put(name, counts.containsKey(name) ? counts.get(name) + 1 : 1);
+        }
+        final StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (java.util.Map.Entry<String, Integer> e : counts.entrySet()) {
+            if (shown >= 2) { sb.append("…"); break; }
+            if (shown > 0) sb.append('、');
+            sb.append(GameData.display(e.getKey())).append('×').append(e.getValue());
+            ++shown;
+        }
+        return sb.length() == 0 ? "" : " · " + sb;
+    }
+
+    /**
+     * Banks the current selection into {@code slot}, overwriting it - the
+     * Ctrl+number half of the pair. An empty selection is refused rather than
+     * silently clearing a bank the player relies on.
+     */
+    public String assignGroup(int slot) {
+        if (slot < 0 || slot >= GROUP_SLOTS) return null;
+        if (selectedCount <= 0 || selectedList == null) {
+            return "编队 " + (slot + 1) + "：先选中单位";
+        }
+        final int[] bank = java.util.Arrays.copyOf(selectedList, selectedCount);
+        groups[slot] = bank;
+        Log.i("ra3port", String.format(Locale.US, "group %d <- %d units%s",
+                slot + 1, bank.length, groupSummary(bank)));
+        return "编队 " + (slot + 1) + "：" + bank.length + " 个单位" + groupSummary(bank);
+    }
+
+    /**
+     * Recalls a bank: selects whoever is still alive, drops the rotation, and
+     * puts the camera on the group's centre - the number half of the pair.
+     * A member that died since the assignment is reported as a loss.
+     */
+    public String recallGroup(int slot) {
+        if (slot < 0 || slot >= GROUP_SLOTS) return null;
+        final int[] bank = groups[slot];
+        if (bank == null || bank.length == 0) return "编队 " + (slot + 1) + "：空";
+        if (unitSelected == null) return null;
+        java.util.Arrays.fill(unitSelected, false);
+        selectedCount = 0;
+        if (selectedList.length < bank.length) selectedList = new int[bank.length];
+        float cx = 0f, cz = 0f;
+        int alive = 0;
+        for (int i : bank) {
+            if (!groupMemberAlive(i)) continue;
+            unitSelected[i] = true;
+            selectedList[selectedCount++] = i;
+            final int o = i * 5;
+            cx += instanceData[o + 1];
+            cz += instanceData[o + 3];
+            ++alive;
+        }
+        final int lost = bank.length - alive;
+        if (alive == 0) {
+            groups[slot] = null;
+            Log.i("ra3port", "group " + (slot + 1) + " wiped, bank dropped");
+            return "编队 " + (slot + 1) + "：已全灭";
+        }
+        centerOnWorld(cx / alive, cz / alive);
+        Log.i("ra3port", String.format(Locale.US, "group %d -> %d/%d units%s",
+                slot + 1, alive, bank.length, groupSummary(bank)));
+        return "编队 " + (slot + 1) + "：" + alive + " 个单位"
+                + (lost > 0 ? "（损失 " + lost + "）" : "") + groupSummary(bank);
+    }
+
+    /** Drops every bank - used when the commanded side changes under them. */
+    public void clearGroups() {
+        java.util.Arrays.fill(groups, null);
+    }
+
     /**
      * Project every object centre through the current MVP and select the one
      * closest to the touch position. Returns true when something was picked.

@@ -79,6 +79,7 @@ public class TerrainViewerActivity extends Activity {
     private SelectionOverlay boxOverlay;
     private MinimapView minimap;
     private AbilityBar abilityBar;
+    private GroupBar groupBar;
     private TextView levelText;
     private TextView xpText;
     private View[] rankTicks;
@@ -140,6 +141,7 @@ public class TerrainViewerActivity extends Activity {
                         + " points " + Rank.points());
             }
             refreshRank();
+            if (groupBar != null) groupBar.refresh();
             showResultIfDecided();
             hud.postDelayed(this, 500);
         }
@@ -944,6 +946,10 @@ public class TerrainViewerActivity extends Activity {
             // map's own army would talk the renderer back into its side and the
             // selection would silently follow a faction the HUD no longer shows.
             final int owned = renderer.pinPlayerTeam(com.qzrsa.ra3port.Player.team());
+            // The banks were written against the old army; keeping them would
+            // let a number recall a group the player no longer commands.
+            renderer.clearGroups();
+            if (groupBar != null) groupBar.refresh();
             pickedInfo = owned == 0
                     ? "阵营：" + label + "（这张地图没有该阵营的单位）"
                     : "玩家阵营：" + label;
@@ -963,6 +969,25 @@ public class TerrainViewerActivity extends Activity {
         abLp.bottomMargin = dp(46);
         root.addView(abilityBar, abLp);
 
+        // ---- Control groups, centred on the bottom edge: the one strip of the
+        // frame that belongs to neither floating island, and short enough to
+        // sit under the action without covering it. Plate size is derived from
+        // what the two islands leave free, so nine of them fit a narrow phone
+        // as well as a wide tablet.
+        final int freeDp = Math.max(9 * 20 + 24,
+                screenW - columnDp - 122 - 12);
+        final int plateDp = Math.max(20, Math.min(30, (freeDp - 24) / 9));
+        groupBar = new GroupBar(this, renderer, line -> {
+            pickedInfo = line;
+            applyInfo();
+        }, plateDp, getResources().getDisplayMetrics().density);
+        final FrameLayout.LayoutParams gbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        gbLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        gbLp.bottomMargin = dp(6);
+        root.addView(groupBar, gbLp);
+
         // ---- the two ways out of a battle. 大厅 is always reachable - retail
         // has a menu for it and this port only had the system back key - and
         // the result card appears once the arbiter says the match is decided.
@@ -977,6 +1002,23 @@ public class TerrainViewerActivity extends Activity {
         buildResultPanel(root);
 
         setContentView(root);
+        // The two gestures on a plate are not guessable from the art, so the
+        // first battle on this install says them out loud. Once only: a hint
+        // that reappears every match is a nag.
+        final android.content.SharedPreferences ui =
+                getSharedPreferences("ui", MODE_PRIVATE);
+        if (!ui.getBoolean("grouphint", false)) {
+            ui.edit().putBoolean("grouphint", true).apply();
+            hud.postDelayed(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                final android.widget.Toast t = android.widget.Toast.makeText(this,
+                        "编队条：点空编号＝存入选中部队，点编号＝召回，长按＝覆盖",
+                        android.widget.Toast.LENGTH_LONG);
+                t.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, dp(60));
+                t.show();
+                android.util.Log.i(TAG, "group hint shown");
+            }, 2500);
+        }
         refreshRank();
         hud.post(progressTick);
         // RA3 is a fullscreen game: hide the status and navigation bars and
@@ -1341,6 +1383,9 @@ public class TerrainViewerActivity extends Activity {
                 android.util.Log.i("ra3port", "sel: " + pickedInfo.replace('\n', '|'));
             }
         }
+        // Every selection change funnels through here, so the group plates are
+        // repainted from the same event that repaints the status line.
+        if (groupBar != null) groupBar.refresh();
         if (debugHud) {
             final String picked = pickedInfo;
             // The unit paths already open with 选中/框选, so prefixing "选中: " made
