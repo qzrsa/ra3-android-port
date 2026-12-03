@@ -4626,9 +4626,146 @@ ai 苏联: 10 units (3 in the yard), 2 miners, 9 buildings, bank 31092, mined 50
 
 ### 还没做的
 
-- 电脑仍然不扩张、不侦察（没有战争迷雾，侦察暂时没有信息价值）。
-- 挨打时它只会"全员回防"，不会判断"这波敌人只有一个步兵，派两个人就够"。
+- 电脑不侦察（没有战争迷雾，侦察暂时没有信息价值）。
 - 矿车不逃跑：基地被拆的时候它还在拉矿（这是有意的取舍，写在 `aiDefend` 的注释里）。
+- ~~不扩张~~、~~挨打只会全员回防~~（V81 补上）。
+
+---
+
+## V81 — 电脑会扩张到远处的矿，也知道自己哪一栋在挨打
+
+V80 的电脑只有一座基地：所有建筑围着 `aiBaseX/Z` 摆，所有矿车都在同一片矿上。近处的
+矿一旦挖干，它就只剩 6+6 的底薪——而 V80 所谓的"扩张"其实只是**在家里再盖一座精炼厂**，
+同一片矿上的第二个卸货点，除了多一样要守的东西什么也没多。这一版把扩张变成真的去别处
+的矿，顺手把 V80 那条"建筑血量求和"的受袭判定换成了逐栋判定。
+
+### 扩张：把精炼厂盖到远处的矿上
+
+这个移植里"扩张"就是一个建筑换个地方站。本方的矿车只能往自己盖的精炼厂卸货（V79），
+所以一片离每座精炼厂都远的矿，对矿车来说就是一段很长的路；在矿旁边立一座精炼厂，同一
+趟路就变成了短途。
+
+`aiExpandField` 挑矿点：
+
+- 储量还 ≥ `AI_FIELD_MIN_ORE`(2500) 的点才算（快挖干的矿不值得再盖一座楼）；
+- 离本方**每一座**精炼厂都 > `AI_FIELD_REACH`(0.22，约两个基地直径)——近处的矿本来就有
+  车在跑，在它上面盖楼等于拿一个卸货点换一片矿；
+- 打分 `储量 / (距离 + 0.15)`。矿是双方共用的（一个矿点一份储量，整局共享，谁先挖谁得），
+  所以地图另一头的高储量点并不比近处的中等矿点值钱。
+
+`aiNextOrder` 在"家里已经有两座精炼厂"之后才提这件事，而且**要求存款 ≥ 造价 + 600** 才
+提。这不是洁癖：这条订单排在出兵那条线前面，一个买不起精炼厂却一直想要它的基地会把整局
+时间花在攒钱上，看起来就是"电脑不玩了"。
+
+落点是矿点朝向基地一侧退 0.06：盖在矿上会把矿埋进楼里，而车是要走到矿上去的。
+
+### 新卡车去哪片矿：按"这片矿有多少、已经几辆车"分
+
+新车原来一律落在**离基地最近**的精炼厂，于是远处的矿永远没人去，新建的前哨精炼厂就是
+个摆设。`aiMinerDump` 改成按工作量分：
+
+- 每个矿点的储量记给"离它最近的自家卸货点"；
+- 每辆矿车按位置记给"离它最近的自家卸货点"；
+- 新车的落点 = `储量 / (车数 + 1)` 最大的那个卸货点。
+
+两条更简单的规则先试过、都失败：按"停在墙边的车数"分，每个点都是 0（正在干活的车在矿
+上，离基地 0.2–0.3，不在墙边）；按"车数最少、并列时选离基地近的"分，并列永远判给家里
+——正好是最不需要车的那一个。前哨还多要一辆车（`want = 2 + 有前哨 ? 1 : 0`），否则前哨
+永远等不到车。
+
+### 受袭判定：逐栋，而不是求和
+
+V80 用"本方建筑血量求和，掉了就算挨打"。它能回答"是不是在挨打"，但**回答不了"哪一半在
+挨打"**——有前哨的基地会把部队派回院子，而挨打的是 0.32 外那座精炼厂。求和还需要一个
+哨兵值来避开"地图自带半毁基地"的误判。
+
+改成 `aiScanDamage`：`aiHpSeen[]` 逐实例记上一眼的血量，0 表示"还没看过"。第一次看只
+记录、不报警——所以地图给的半毁基地照样算正常状态，而任何一次掉血都会记下**那一栋**的
+坐标（`aiAlarmX/Z`）。`aiDefend` 于是走到 `the alarm`，而不是走到基地中心。
+
+### 驻防：两个人来的时候，家里够人就不叫回来
+
+V80 的召回是"全员回家"。现在先数一下：`aiHostilesInYard` 返回院子里的敌人数，如果**院里
+已经有 `敌人数 + 2` 个人**，这次召回就不发——两个探子的活本来就是驻防部队的，把整条战线
+拉回来等于白送地图控制权。
+
+### 卸货点会死
+
+`refineries` 的条目从 `{x,z,owner}` 变成 `{x,z,owner,instance}`，"这个卸货点还在不在"变成
+一次血量查询（`refineryAlive`）：矿车不会再把一车矿开进废墟，`aiExpandField` 也不会把一座
+废墟当成"这片矿已经有人服务"。前哨的精炼厂被拆之后 `aiOutpostX` 清空并打一行日志，扩张
+重新开放——否则丢了前哨的基地会永远只有一处卸货点。
+
+### 实测
+
+**（一）扩张 + 前哨矿车**（`tutorial_basebuilding`，`--es opponents soviet:3`
++ `--es player allied`，`--ez combat false` 让它安静发育）：
+
+```
+ai 苏联 plans an expansion: ore node 2 at -0.304,0.535 still holds 10000, no refinery within 0.22
+ai 苏联 expands: refinery stood at -0.236,0.531, 0.322 from the base, to work the field out there
+economy: refinery built at -0.242,0.487 for team 1
+ai 苏联: 6 units (2 in the yard), 2 miners, 9 buildings, 2 base(s), bank 30893, mined 6500
+ai 苏联 placed a miner at -0.201,0.515 (refinery 2, bank 32247)      // 新车去前哨
+ai 苏联: 7 units (3 in the yard), 3 miners, 9 buildings, 2 base(s), mined 8500
+```
+
+前哨在离基地 0.322 的矿点上，第三辆车直接落在前哨（`refinery 2` 是前哨那座），
+`mined` 从 6500 继续涨——远矿真的在出钱，不再是一个只花钱的建筑。
+
+**（二）逐栋受击**（同图，70 秒时丢一辆坦克进院子）：
+
+```
+debug: dropping 1 raiders on the computer base at 0.048,0.683 as team 2
+ai 苏联: base under attack, calling the army home
+ai 苏联 recalls 4 units to 0.048,0.683 (the alarm, 0 already home, 0 cannot walk)
+ai 苏联: SovietCrane is taking hits at 0.048,0.683 (1500 -> 1375 hp)
+ai 苏联: 3 units (2 in the yard), 0 miners, 4 buildings, bank 33853, mined 0, under attack
+```
+
+V80 在这里只会打 `the base is taking hits (building hit points X -> Y)`，没有"谁"也没有
+"在哪"；现在是 `SovietCrane is taking hits at 0.048,0.683 (1500 -> 1375 hp)`——型号、坐标、
+掉多少血，一行齐了，而 `aiDefend` 用的就是这组坐标。
+
+**（三）部队去找那一栋，不是回院子**（同图，`--es raidat "-0.242,0.487"` 把两辆坦克丢在
+前哨矿点上，第 270 秒，前哨刚落地）：
+
+```
+debug: dropping 2 raiders on the computer base at -0.242,0.487 as team 2
+ai 苏联 expands: refinery stood at -0.236,0.531, 0.322 from the base
+ai 苏联: AlliedRefinery is taking hits at -0.280,0.534 (1844 -> 1688 hp)
+ai 苏联 recalls 6 units to -0.280,0.534 (the alarm, 0 already home, 0 cannot walk)
+ai 苏联: the raid is over, back to the plan
+```
+
+院子在 `0.048,0.683`，召回目标是 `-0.280,0.534`，中间隔着 0.32。V80 会把 6 个人全叫回
+院子，然后看着 0.32 外的精炼厂被拆掉。这是这一版最重要的行为差别。
+
+**（四）驻防代替全员回防**（同图，150 秒时丢两个步兵进院子）：
+
+```
+ai 苏联: 2 raiders against 4 men in the yard - the garrison takes it, the column stays out
+ai 苏联: 6 units (5 in the yard), 1 miners, 5 buildings, bank 30854, mined 1000, under attack
+ai 苏联: the raid is over, back to the plan
+```
+
+第一次召回（院里有 1 个人时）照常打 `recalls 4 units`；四个被叫回来的人站进院子之后，
+下一轮冷却到了只打这一行、不再拉人——`aiSent` 也没被动过，打完照样能出征。
+
+**验证图**：`docs/v81_expand.png` —— 左边是前哨（精炼厂 + 矿车），右边是主基地，两处
+相距 0.32。
+
+### 调试开关（新增）
+
+- `--es raidat "x,z"`：把 `--es raid` 的落点从"电脑院子"改成任意一点。前哨的坐标是
+  扩张日志里打出来的（`refinery stood at -0.236,0.531`），命令行里写不出来。
+
+### 还没做的
+
+- 只会开一个前哨。三个矿点都远离基地时，它只挑分最高的那一个。
+- 前哨的防御塔：`aiNextOrder` 里已经写了"前哨 0.13 内不足两座塔就补塔"，但教学包
+  （`tutorial.pak`）里没有 `basedefense` 模型，这条分支在这张图上一次都没跑到。
+- 电脑不侦察（没有战争迷雾，侦察暂时没有信息价值）。
 
 ---
 

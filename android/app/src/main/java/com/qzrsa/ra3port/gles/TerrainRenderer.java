@@ -287,6 +287,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         java.util.Arrays.fill(aiMinerProbed, false);
         java.util.Arrays.fill(aiMinerType, null);
         java.util.Arrays.fill(aiMined, 0f);
+        // Damage memory, the alarm point and the outpost all describe
+        // buildings on the heightmap that just went away.
+        this.aiHpSeen = null;
+        java.util.Arrays.fill(aiAlarmSet, false);
+        java.util.Arrays.fill(aiOutpostX, Float.NaN);
+        java.util.Arrays.fill(aiOutpostZ, Float.NaN);
+        java.util.Arrays.fill(aiOrderX, Float.NaN);
+        java.util.Arrays.fill(aiOrderZ, Float.NaN);
         this.meshPending = true;
     }
 
@@ -977,6 +985,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final int[] oreInst = new int[list.length];
         java.util.Arrays.fill(oreInst, -1);
         int pendingOreNode = -1;
+        int pendingRefinery = -1;
         int instCount = 0;
         int kept = 0;
         for (String record : list) {
@@ -1006,12 +1015,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (lt.contains("orenode")) {
                 oreNodes.add(new float[]{px, pz});
                 pendingOreNode = oreNodes.size() - 1;
+                pendingRefinery = -1;
             } else {
                 pendingOreNode = -1;
+                pendingRefinery = -1;
                 if (lt.contains("refinery") && !lt.contains("collapse")
                     && !lt.contains("platform") && !lt.contains("hint")
                     && !lt.contains("egg")) {
-                    refineries.add(new float[]{px, pz, -1f});
+                    // The fourth slot is the instance index, filled in below
+                    // once geometry is queued: a dump site has to be able to
+                    // say whether it is still standing (V81), otherwise a truck
+                    // keeps unloading into a ruin and an expansion counts a
+                    // wreck as a refinery it can reach.
+                    refineries.add(new float[]{px, pz, -1f, -1f});
+                    pendingRefinery = refineries.size() - 1;
                 }
             }
             final float base = mapY(h[gy * w + gx] & 0xffff) - 0.002f;
@@ -1035,6 +1052,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     if (pendingOreNode >= 0
                             && pendingOreNode < oreInst.length) {
                         oreInst[pendingOreNode] = instCount;
+                    }
+                    // Same for a dump site: remember which instance it is, so
+                    // its hit points can be asked about later.
+                    if (pendingRefinery >= 0) {
+                        refineries.get(pendingRefinery)[3] = instCount;
                     }
                     ++instCount;
                 }
@@ -3172,6 +3194,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final int AI_GARRISON_FROM = 9;
     /** A unit closer than this to the base centre counts as already home. */
     private static final float AI_HOME_RADIUS = 0.075f;
+    /**
+     * How far an ore node has to sit from every refinery this side already has
+     * before it is worth a refinery of its own. About twice the base footprint:
+     * anything closer is ore a truck already reaches from home, and putting a
+     * building on it earns one dump and loses one field.
+     */
+    private static final float AI_FIELD_REACH = 0.22f;
+    /** Ore a node must still hold to be worth a base; a nearly dry one is not. */
+    private static final float AI_FIELD_MIN_ORE = 2500f;
+    /** How far from the outpost centre a turret still counts as guarding it. */
+    private static final float AI_OUTPOST_GUARD = 0.13f;
 
     private final boolean[] aiOn = new boolean[3];
     private final float[] aiBank = new float[3];
@@ -3209,12 +3242,31 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final float[] aiRaidHeat = new float[3];
     /** Counts up to {@link #AI_RECALL_GAP} while a raid is live. */
     private final float[] aiRaidClock = new float[3];
-    /** Total hit points of this side's buildings last tick - a drop is an attack. */
-    private final float[] aiBaseHpSeen = new float[3];
+    /**
+     * Hit points of every instance as of the last look, indexed like the other
+     * per-unit arrays. A drop in this array is damage; 0 means "never seen",
+     * which is why a map's own half-wrecked base does not read as an attack -
+     * the first look only records what is already there.
+     */
+    private float[] aiHpSeen;
+    /** Where the last hit landed: the army walks to the fire, not to the flag. */
+    private final float[] aiAlarmX = new float[3];
+    private final float[] aiAlarmZ = new float[3];
+    private final boolean[] aiAlarmSet = new boolean[3];
+    /** Where the next finished building should go; NaN means the base spiral. */
+    private final float[] aiOrderX = {Float.NaN, Float.NaN, Float.NaN};
+    private final float[] aiOrderZ = {Float.NaN, Float.NaN, Float.NaN};
+    /** Centre of the far ore field this side has expanded to; NaN = none yet. */
+    private final float[] aiOutpostX = {Float.NaN, Float.NaN, Float.NaN};
+    private final float[] aiOutpostZ = {Float.NaN, Float.NaN, Float.NaN};
     /** Edge detector for the raid log line: one entry per raid, not per second. */
     private final boolean[] aiRaidOn = new boolean[3];
     /** Once per side: which hostile was close enough to be called a raid. */
     private final boolean[] aiYardLogged = new boolean[3];
+    /** Once per raid: the yard answered a probe without calling the column in. */
+    private final boolean[] aiGarrisonLogged = new boolean[3];
+    /** Once per raid: which building was the first to be hit, and where. */
+    private final boolean[] aiHitLogged = new boolean[3];
 
     private static final String[] AI_SIDE = {"allied", "soviet", "japan"};
     private static final String[] AI_SIDE_LABEL = {"盟军", "苏联", "帝国"};
@@ -3238,7 +3290,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // second it lands rather than fourteen seconds later.
         aiRaidHeat[team] = 0f;
         aiRaidClock[team] = AI_RECALL_GAP;
-        aiBaseHpSeen[team] = 0f;
+        aiAlarmSet[team] = false;
+        aiOutpostX[team] = Float.NaN;
+        aiOutpostZ[team] = Float.NaN;
+        aiOrderX[team] = Float.NaN;
+        aiOrderZ[team] = Float.NaN;
         aiRaidOn[team] = false;
         // Where the player is: the centroid of their structures, or the camera
         // target on a map that ships none of theirs.
@@ -3447,6 +3503,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return n;
     }
 
+    /** How many of a role stand within {@code radius} of a point. */
+    private int aiCountNear(int team, int role, float x, float z, float radius) {
+        final float r2 = radius * radius;
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure == null || !unitStructure[i]) continue;
+            if (aiRole(unitTypeName(i)) != role) continue;
+            final float dx = instanceData[i * 5 + 1] - x;
+            final float dz = instanceData[i * 5 + 3] - z;
+            if (dx * dx + dz * dz <= r2) ++n;
+        }
+        return n;
+    }
+
     /** Field units this side has, ignoring buildings. */
     private int aiFieldUnits(int team) {
         int n = 0;
@@ -3494,21 +3565,29 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // and shells the yard from there. Damage is the only thing a base can
         // be certain to feel, so it is the one both paths end in.
         aiRaidHeat[team] = Math.max(0f, aiRaidHeat[team] - dt);
-        if (aiHostileInYard(team)) aiRaidHeat[team] = AI_RAID_MEMORY;
-        final float baseHp = aiBaseHp(team);
-        if (aiBaseHpSeen[team] > 0f && baseHp < aiBaseHpSeen[team] - 0.5f) {
+        final int raiders = aiHostilesInYard(team);
+        if (raiders > 0) {
             aiRaidHeat[team] = AI_RAID_MEMORY;
-            Log.i("ra3port", String.format(Locale.US,
-                    "ai %s: the base is taking hits (building hit points %.0f -> %.0f)",
-                    AI_SIDE_LABEL[team], aiBaseHpSeen[team], baseHp));
+            aiAlarmX[team] = aiBaseX[team];
+            aiAlarmZ[team] = aiBaseZ[team];
+            aiAlarmSet[team] = true;
         }
-        aiBaseHpSeen[team] = baseHp;
+        if (aiScanDamage(team)) aiRaidHeat[team] = AI_RAID_MEMORY;
         final boolean raided = aiRaidHeat[team] > 0f;
         if (raided != aiRaidOn[team]) {
             aiRaidOn[team] = raided;
             Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + (raided
                     ? ": base under attack, calling the army home"
                     : ": the raid is over, back to the plan"));
+            if (!raided) {
+                // Forget the alarm with the raid: the next one may land on the
+                // other side of the map, and the once-per-raid logs have to be
+                // allowed to speak again.
+                aiAlarmSet[team] = false;
+                aiHitLogged[team] = false;
+                aiYardLogged[team] = false;
+                aiGarrisonLogged[team] = false;
+            }
         }
 
         // One line every thirteen seconds: the only way to tell "waiting for
@@ -3522,10 +3601,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 if (unitStructure != null && unitStructure[i]) ++buildings;
             }
             Log.i("ra3port", String.format(Locale.US,
-                    "ai %s: %d units (%d in the yard), %d miners, %d buildings, bank %d,"
-                            + " mined %d, %s, push clock %.0f/%.0f",
+                    "ai %s: %d units (%d in the yard), %d miners, %d buildings, %d base(s),"
+                            + " bank %d, mined %d, %s, push clock %.0f/%.0f",
                     AI_SIDE_LABEL[team], aiFieldUnits(team), aiHomeCount(team),
                     aiMinerCount(team), buildings,
+                    Float.isNaN(aiOutpostX[team]) ? 1 : 2,
                     (int) aiBank[team], (int) aiMined[team],
                     raided ? "under attack" : "quiet",
                     aiWaveClock[team],
@@ -3544,7 +3624,23 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // gate they are walking in through, one order after the next.
             if (aiRaidClock[team] >= AI_RECALL_GAP) {
                 aiRaidClock[team] = 0f;
-                aiDefend(team);
+                // A two-man probe is what a garrison is for. Pulling a whole
+                // column off the map to answer it hands the player the field
+                // for nothing, so the yard answers this one itself whenever it
+                // is holding enough men to outnumber the raiders.
+                final int home = aiHomeCount(team);
+                if (raiders > 0 && home >= raiders + 2) {
+                    if (!aiGarrisonLogged[team]) {
+                        aiGarrisonLogged[team] = true;
+                        Log.i("ra3port", String.format(Locale.US,
+                                "ai %s: %d raiders against %d men in the yard -"
+                                        + " the garrison takes it, the column stays out",
+                                AI_SIDE_LABEL[team], raiders, home));
+                    }
+                } else {
+                    aiGarrisonLogged[team] = false;
+                    aiDefend(team);
+                }
             }
         } else {
             maybePush(team);
@@ -3575,6 +3671,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                         AI_SIDE_LABEL[team], yard[0], yard[1]));
             }
         }
+        if (!Float.isNaN(aiOutpostX[team])
+                && aiCountNear(team, AI_REFINERY, aiOutpostX[team], aiOutpostZ[team],
+                        AI_OUTPOST_GUARD) == 0) {
+            // The far refinery is gone. Clearing the outpost does two things:
+            // the turret line stops sending buildings to a dead field, and the
+            // expansion is open again, so a base that loses its outpost rebuilds
+            // one instead of spending the rest of the match with one dump site.
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s: the outpost at %.3f,%.3f is gone, expansion is open again",
+                    AI_SIDE_LABEL[team], aiOutpostX[team], aiOutpostZ[team]));
+            aiOutpostX[team] = Float.NaN;
+            aiOutpostZ[team] = Float.NaN;
+        }
         final String type = aiNextOrder(team);
         if (type == null) return;
         final float cost = Math.max(0f, GameData.cost(type));
@@ -3599,6 +3708,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * never fields another unit.
      */
     private String aiNextOrder(int team) {
+        // A new decision supersedes any spot the last one asked for. Without
+        // this, a plan that was never paid for would leave its coordinates
+        // behind and the next unit would be stood down at a far ore field.
+        aiOrderX[team] = Float.NaN;
+        aiOrderZ[team] = Float.NaN;
         if (aiCount(team, AI_YARD) == 0) {
             final String yard = aiStructFor(team, "constructionyard", "crane");
             if (yard == null) {
@@ -3631,8 +3745,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // A refinery with no truck is a drip; one with a truck is an economy.
         // One hauler before the first army - a single $500 order that turns the
         // refinery into a real income - and the second once six men are up.
+        // An outpost is worth one more truck than that: standing a refinery on
+        // a far field and never sending a truck to it is a building, not an
+        // expansion (V81).
         if (aiCount(team, AI_REFINERY) > 0) {
-            final int want = aiFieldUnits(team) >= AI_EARLY_ARMY ? 2 : 1;
+            final int want = (aiFieldUnits(team) >= AI_EARLY_ARMY ? 2 : 1)
+                    + (Float.isNaN(aiOutpostX[team]) ? 0 : 1);
             if (aiMinerCount(team) < want) {
                 final String m = aiMinerFor(team);
                 if (m != null) return m;
@@ -3668,6 +3786,48 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (aiCount(team, AI_DEFENSE) < 2) {
             final String d = aiStructFor(team, "basedefenseground");
             if (d != null) return d;
+        }
+        // Expansion, once the home economy is complete: a refinery at a far
+        // field. Only proposed when it can be paid for with a margin, because
+        // this order sits in front of the unit line - a base that wanted a
+        // refinery it could not afford would stop buying army entirely while it
+        // saved, which is how a computer "stops playing" halfway through.
+        if (aiCount(team, AI_REFINERY) >= 2 && Float.isNaN(aiOutpostX[team])) {
+            final String r = aiStructFor(team, "refinery");
+            if (r != null && aiBank[team] >= GameData.cost(r) + 600f) {
+                final int field = aiExpandField(team);
+                if (field >= 0) {
+                    final float[] p = oreNodes.get(field);
+                    // Off the node by one building step, on the home side: a
+                    // refinery standing on the ore would bury the field it is
+                    // there to work, and the truck has to reach the node.
+                    float dx = aiBaseX[team] - p[0], dz = aiBaseZ[team] - p[1];
+                    final float d = (float) Math.hypot(dx, dz);
+                    if (d < 1e-3f) { dx = 0f; dz = 1f; } else { dx /= d; dz /= d; }
+                    aiOrderX[team] = clampWorldX(p[0] + dx * 0.06f);
+                    aiOrderZ[team] = clampWorldZ(p[1] + dz * 0.06f);
+                    Log.i("ra3port", String.format(Locale.US,
+                            "ai %s plans an expansion: ore node %d at %.3f,%.3f still holds"
+                                    + " %.0f, no refinery within %.2f",
+                            AI_SIDE_LABEL[team], field, p[0], p[1], oreReserve[field],
+                            AI_FIELD_REACH));
+                    return r;
+                }
+            }
+        }
+        // Guns for the outpost. It is a long way from the yard and gets no
+        // garrison, so the two turrets by the refinery are what it has; without
+        // them a single raider parks next to the far field and the expansion
+        // pays the player back.
+        if (!Float.isNaN(aiOutpostX[team])
+                && aiCountNear(team, AI_DEFENSE, aiOutpostX[team], aiOutpostZ[team],
+                        AI_OUTPOST_GUARD) < 2) {
+            final String d = aiStructFor(team, "basedefenseground");
+            if (d != null && aiBank[team] >= GameData.cost(d) + 400f) {
+                aiOrderX[team] = clampWorldX(aiOutpostX[team] + 0.035f);
+                aiOrderZ[team] = clampWorldZ(aiOutpostZ[team] + 0.035f);
+                return d;
+            }
         }
         return aiNextUnit(team);
     }
@@ -3810,21 +3970,33 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
-     * Stands a finished building down at the base, clear of what is already
-     * there.
+     * Stands a finished building down, clear of what is already there.
      *
-     * <p>The spot walks a golden-angle spiral out from the base centre and
-     * takes the first ring position with room; the model's own radius is added
-     * by {@link #spawnUnit}, so two neighbouring buildings do not intersect.
+     * <p>The spot walks a golden-angle spiral out from a centre and takes the
+     * first ring position with room; the model's own radius is added by
+     * {@link #spawnUnit}, so two neighbouring buildings do not intersect.
+     *
+     * <p>The centre is the base - unless {@link #aiNextOrder} asked for this
+     * order by name, which is how the expansion refinery and the outpost's
+     * turret end up at a far ore field instead of in the home yard (V81).
      */
     private void aiPlace(int team, String type) {
-        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        float bx = aiBaseX[team], bz = aiBaseZ[team];
+        // The order remembered a spot, or the spot is the base spiral. Read it
+        // before clearing: a truck is placed by its dump, not by this point.
+        final boolean forward = !Float.isNaN(aiOrderX[team]);
+        if (forward) {
+            bx = aiOrderX[team];
+            bz = aiOrderZ[team];
+        }
+        aiOrderX[team] = Float.NaN;
+        aiOrderZ[team] = Float.NaN;
         // A truck parks beside the dump it unloads into, not on the building
         // spiral: the ore run starts and ends there, and a hauler inside the
         // base wall means a slow first trip.
         if (isMinerType(type)) {
             float x = bx, z = bz;
-            final int ref = nearestRefinery(bx, bz, team);
+            final int ref = aiMinerDump(team);
             if (ref >= 0) {
                 final float[] p = refineries.get(ref);
                 // Between the dump and the base, one building radius clear of
@@ -3869,6 +4041,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         aiReserved.add(new float[]{x, z});
         ++aiPlaced[team];
         requestSpawnAt(type, team, x, z);
+        // A refinery put down away from the base is the outpost: it is the dump
+        // that makes the far field a round trip instead of a march, and its
+        // position is what later turret orders and the alarm use.
+        if (forward && aiRole(type) == AI_REFINERY) {
+            aiOutpostX[team] = x;
+            aiOutpostZ[team] = z;
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s expands: refinery stood at %.3f,%.3f, %.3f from the base,"
+                            + " to work the field out there",
+                    AI_SIDE_LABEL[team], x, z,
+                    (float) Math.hypot(x - aiBaseX[team], z - aiBaseZ[team])));
+        }
         Log.i("ra3port", String.format(Locale.US,
                 "ai %s placed %s at %.3f,%.3f (clearance %.3f, bank %d, spent %d)",
                 AI_SIDE_LABEL[team], type, x, z, bestClear,
@@ -3972,9 +4156,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * <p>Trucks are left alone. Their state machine re-paths to the ore field
      * on the very next tick, so a recall would last exactly one frame; the
      * hauler keeps working and the base keeps earning through the fight.
+     *
+     * <p>They walk to the alarm point, not to the flag (V81). A computer with
+     * an outpost has two places to be shot at, and sending the army to the yard
+     * while the far refinery burns is a recall that answers nothing.
      */
     private int aiDefend(int team) {
-        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        float bx = aiBaseX[team], bz = aiBaseZ[team];
+        if (aiAlarmSet[team]) {
+            bx = aiAlarmX[team];
+            bz = aiAlarmZ[team];
+        }
         final float r2 = AI_HOME_RADIUS * AI_HOME_RADIUS;
         int sent = 0, home = 0, stuck = 0;
         for (int i = 0; i < instanceCount; ++i) {
@@ -3998,53 +4190,92 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             ++sent;
         }
         Log.i("ra3port", String.format(Locale.US,
-                "ai %s recalls %d units to %.3f,%.3f (%d already home, %d cannot walk)",
-                AI_SIDE_LABEL[team], sent, bx, bz, home, stuck));
+                "ai %s recalls %d units to %.3f,%.3f (%s, %d already home, %d cannot walk)",
+                AI_SIDE_LABEL[team], sent, bx, bz,
+                aiAlarmSet[team] ? "the alarm" : "the base", home, stuck));
         return sent;
     }
 
-    /** True when something hostile is standing inside the base ring. */
-    private boolean aiHostileInYard(int team) {
+    /**
+     * How many hostiles stand inside the base ring.
+     *
+     * <p>A count, not a flag (V81): the number is what decides whether the yard
+     * can answer a probe on its own or the column has to come home, and it is
+     * what the log line should say.
+     */
+    private int aiHostilesInYard(int team) {
         final float bx = aiBaseX[team], bz = aiBaseZ[team];
         final float r2 = AI_RAID_RADIUS * AI_RAID_RADIUS;
+        int n = 0;
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f) continue;
             if (unitTeam[i] < 0 || !hostile(unitTeam[i], team)) continue;
             final float dx = instanceData[i * 5 + 1] - bx;
             final float dz = instanceData[i * 5 + 3] - bz;
-            if (dx * dx + dz * dz <= r2) {
-                // Once per side: whose unit was close enough to count as a
-                // raid. Without this line "the computer panicked at t=1" has no
-                // answer in the log at all.
-                if (!aiYardLogged[team]) {
-                    aiYardLogged[team] = true;
-                    Log.i("ra3port", String.format(Locale.US,
-                            "ai %s: %s (team %d) is inside the yard ring at %.3f,%.3f",
-                            AI_SIDE_LABEL[team], unitTypeName(i), unitTeam[i],
-                            instanceData[i * 5 + 1], instanceData[i * 5 + 3]));
-                }
-                return true;
+            if (dx * dx + dz * dz > r2) continue;
+            ++n;
+            // Once per side: whose unit was close enough to count as a raid.
+            // Without this line "the computer panicked at t=1" has no answer in
+            // the log at all.
+            if (!aiYardLogged[team]) {
+                aiYardLogged[team] = true;
+                Log.i("ra3port", String.format(Locale.US,
+                        "ai %s: %s (team %d) is inside the yard ring at %.3f,%.3f",
+                        AI_SIDE_LABEL[team], unitTypeName(i), unitTeam[i],
+                        instanceData[i * 5 + 1], instanceData[i * 5 + 3]));
             }
         }
-        return false;
+        return n;
     }
 
     /**
-     * Total hit points of this side's buildings.
+     * Looks for a building of this side that just lost hit points, and remembers
+     * where the hit landed.
      *
-     * <p>Compared with last tick's figure, a drop means somebody is shooting at
-     * the base - even if the shooter never comes into the ring. A sum rather
-     * than a loop over damaged buildings on purpose: a map that ships its own
-     * half-wrecked base would otherwise read as permanently under attack.
+     * <p>Per instance, not as a sum (V81). The sum answered "is the base being
+     * shot at" but never "which half of it", so a computer with an outpost sent
+     * its army to the wrong building; and it needed a sentinel to avoid reading
+     * a map's own half-wrecked base as permanent damage. Both go away with a
+     * per-instance memory: an entry of 0 means "never looked at yet", so the
+     * first look only records what is already standing there, however broken it
+     * is.
+     *
+     * @return true when at least one building lost hit points this tick
      */
-    private float aiBaseHp(int team) {
-        float sum = 0f;
-        for (int i = 0; i < instanceCount; ++i) {
-            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
-            if (unitStructure == null || !unitStructure[i]) continue;
-            sum += unitHp[i];
+    private boolean aiScanDamage(int team) {
+        if (unitHp == null || instanceData == null || unitStructure == null) return false;
+        if (aiHpSeen == null || aiHpSeen.length < instanceCount) {
+            aiHpSeen = java.util.Arrays.copyOf(
+                    aiHpSeen == null ? new float[0] : aiHpSeen, instanceCount);
         }
-        return sum;
+        boolean hit = false;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitTeam[i] != team || !unitStructure[i]) continue;
+            // A dead building has nothing to compare against; clear the slot so
+            // a later reuse of it cannot inherit the old ceiling.
+            if (unitDead[i] || unitHp[i] <= 0f) {
+                aiHpSeen[i] = 0f;
+                continue;
+            }
+            final float hp = unitHp[i];
+            final float was = aiHpSeen[i];
+            aiHpSeen[i] = hp;
+            if (was <= 0f || hp >= was - 0.5f) continue;
+            hit = true;
+            // The newest hit wins: if two buildings are under fire, the army is
+            // sent to the one being shot at right now, not the first of the two.
+            aiAlarmX[team] = instanceData[i * 5 + 1];
+            aiAlarmZ[team] = instanceData[i * 5 + 3];
+            aiAlarmSet[team] = true;
+            if (!aiHitLogged[team]) {
+                aiHitLogged[team] = true;
+                Log.i("ra3port", String.format(Locale.US,
+                        "ai %s: %s is taking hits at %.3f,%.3f (%.0f -> %.0f hp)",
+                        AI_SIDE_LABEL[team], unitTypeName(i),
+                        aiAlarmX[team], aiAlarmZ[team], was, hp));
+            }
+        }
+        return hit;
     }
 
     /**
@@ -4576,13 +4807,29 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * @return how many units were queued; 0 when no computer has a base yet
      */
     public int debugRaidAiBase(String csv) {
+        return debugRaidAt(csv, Float.NaN, Float.NaN);
+    }
+
+    /**
+     * Same drop, at a chosen point ({@code --es raidat "x,z"}).
+     *
+     * <p>The yard is not the only thing worth raiding: an outpost 0.3 away is
+     * where "the army walks to the building being hit, not to the flag" has to
+     * be shown, and its coordinates come out of the expansion log rather than
+     * from anything this harness can compute.
+     */
+    public int debugRaidAt(String csv, float atX, float atZ) {
         if (csv == null || csv.isEmpty()) return 0;
         int owner = -1;
         for (int t = 0; t < 3; ++t) {
             if (aiOn[t]) { owner = t; break; }
         }
         if (owner < 0) return 0;
-        final float bx = aiBaseX[owner], bz = aiBaseZ[owner];
+        float bx = aiBaseX[owner], bz = aiBaseZ[owner];
+        if (!Float.isNaN(atX) && !Float.isNaN(atZ)) {
+            bx = atX;
+            bz = atZ;
+        }
         // A third side when the map has one, the player's when it does not.
         // Never the player's if it can be helped: raiders dropped on team 0
         // become the player's last units, and their death ends the match as a
@@ -4779,7 +5026,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // enemy base to unload and a computer's truck never pays the player.
         // Entries from the map itself carry -1, which reads as the player's.
         if (lower.contains("refinery") && !lower.contains("collapse")) {
-            refineries.add(new float[]{x, z, team});
+            refineries.add(new float[]{x, z, team, old});
             Log.i("ra3port", "economy: refinery built at "
                     + String.format(Locale.US, "%.3f,%.3f", x, z)
                     + " for team " + team);
@@ -5016,8 +5263,155 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final boolean usable = playerSide ? (owner < 0 || owner == team)
                     : owner == team;
             if (!usable) continue;
+            if (!refineryAlive(i)) continue;
             final float d = (p[0] - x) * (p[0] - x) + (p[1] - z) * (p[1] - z);
             if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    /**
+     * Which dump a newly built truck should start from.
+     *
+     * <p>Nearest-to-base would send every truck ever bought into the home
+     * field - which is exactly the field that runs dry first - and leave a
+     * freshly built outpost refinery standing idle with its ore untouched.
+     *
+     * <p>So the choice is by work, not by distance: each dump is credited the
+     * ore of every node it is the nearest dump to, divided by the trucks it
+     * already has. A rich field with no truck scores highest and gets the new
+     * hauler; a field that has been mined out scores nothing and loses it.
+     *
+     * <p>Two simpler rules were tried first and both kept the truck at home
+     * (V81): "fewest trucks parked at the wall" scores zero for every dump,
+     * because a working hauler is out at the ore face 0.2-0.3 away; and "fewest
+     * trucks, tie to the nearest dump" hands the tie to the home yard every
+     * time, which is the one dump that needed the truck least.
+     */
+    private int aiMinerDump(int team) {
+        int dumps = 0;
+        for (int i = 0; i < refineries.size(); ++i) {
+            final float[] p = refineries.get(i);
+            if (p.length <= 2 || (int) p[2] != team || !refineryAlive(i)) continue;
+            ++dumps;
+        }
+        if (dumps == 0) return -1;
+        final float[] px = new float[dumps];
+        final float[] pz = new float[dumps];
+        final int[] entry = new int[dumps];
+        int n = 0;
+        for (int i = 0; i < refineries.size(); ++i) {
+            final float[] p = refineries.get(i);
+            if (p.length <= 2 || (int) p[2] != team || !refineryAlive(i)) continue;
+            px[n] = p[0];
+            pz[n] = p[1];
+            entry[n] = i;
+            ++n;
+        }
+        final float[] ore = new float[n];
+        if (oreNodes != null && oreReserve != null) {
+            for (int i = 0; i < oreNodes.size() && i < oreReserve.length; ++i) {
+                if (oreReserve[i] <= 0f) continue;
+                final float[] node = oreNodes.get(i);
+                int near = 0;
+                float nearD = Float.MAX_VALUE;
+                for (int d = 0; d < n; ++d) {
+                    final float dd = (px[d] - node[0]) * (px[d] - node[0])
+                            + (pz[d] - node[1]) * (pz[d] - node[1]);
+                    if (dd < nearD) { nearD = dd; near = d; }
+                }
+                ore[near] += oreReserve[i];
+            }
+        }
+        final int[] trucks = new int[n];
+        for (int u = 0; u < instanceCount; ++u) {
+            if (unitDead[u] || unitHp[u] <= 0f || unitTeam[u] != team) continue;
+            if (!isMinerType(unitTypeName(u))) continue;
+            final float ux = instanceData[u * 5 + 1];
+            final float uz = instanceData[u * 5 + 3];
+            int near = 0;
+            float nearD = Float.MAX_VALUE;
+            for (int d = 0; d < n; ++d) {
+                final float dd = (px[d] - ux) * (px[d] - ux) + (pz[d] - uz) * (pz[d] - uz);
+                if (dd < nearD) { nearD = dd; near = d; }
+            }
+            ++trucks[near];
+        }
+        int best = 0;
+        float bestScore = -1f;
+        for (int d = 0; d < n; ++d) {
+            final float score = ore[d] / (trucks[d] + 1f);
+            if (score > bestScore) {
+                bestScore = score;
+                best = d;
+            }
+        }
+        return entry[best];
+    }
+
+    /**
+     * Whether a dump site is still standing.
+     *
+     * <p>Entries carry the instance they were built as (see {@code spawnUnit}),
+     * so this is a hit-point question rather than a list-maintenance one.
+     * An entry with no instance - a map refinery whose mesh never resolved -
+     * stays valid: it is a landmark and a dump in the object list, and nothing
+     * in this engine can destroy something that has no hit points.
+     */
+    private boolean refineryAlive(int ref) {
+        if (ref < 0 || ref >= refineries.size()) return false;
+        final float[] p = refineries.get(ref);
+        final int inst = p.length > 3 ? (int) p[3] : -1;
+        if (inst < 0) return true;
+        if (unitDead == null || unitHp == null || inst >= instanceCount) return false;
+        return !unitDead[inst] && unitHp[inst] > 0f;
+    }
+
+    /**
+     * The ore field this side should expand to, or -1 when there is none.
+     *
+     * <p>"Expanding" in this port is one building on a different spot: the
+     * refineries this side owns are the only places its trucks may unload, so a
+     * field far from every one of them is a field its trucks cannot work
+     * profitably - they spend the load's worth of time on the road. Standing a
+     * refinery next to that field turns the same drive into a short one.
+     *
+     * <p>The score is reserve over distance: ore is shared between sides (one
+     * reserve per node for the whole match), so a rich field across the map is
+     * worth less than a decent one a little way out. Fields the home refinery
+     * already reaches are not candidates at all - a building on top of them
+     * costs a dump-site's worth of space and buys nothing.
+     */
+    private int aiExpandField(int team) {
+        if (oreNodes.isEmpty() || oreReserve == null) return -1;
+        // The map's own refineries carry owner -1 and belong to the player, so
+        // they cannot serve as evidence that this side already has a dump: with
+        // no refinery of its own the computer has nowhere to unload at all, and
+        // the answer to that is a first refinery, not an expansion.
+        int mine = 0;
+        for (int i = 0; i < refineries.size(); ++i) {
+            final float[] p = refineries.get(i);
+            if (p.length > 2 && (int) p[2] == team && refineryAlive(i)) ++mine;
+        }
+        if (mine == 0) return -1;
+        int best = -1;
+        float bestScore = 0f;
+        for (int i = 0; i < oreNodes.size() && i < oreReserve.length; ++i) {
+            if (oreReserve[i] < AI_FIELD_MIN_ORE) continue;
+            final float[] p = oreNodes.get(i);
+            float near = Float.MAX_VALUE;
+            for (int r = 0; r < refineries.size(); ++r) {
+                final float[] q = refineries.get(r);
+                if (q.length <= 2 || (int) q[2] != team || !refineryAlive(r)) continue;
+                final float d = (float) Math.hypot(q[0] - p[0], q[1] - p[1]);
+                if (d < near) near = d;
+            }
+            if (near < AI_FIELD_REACH) continue;
+            final float score = oreReserve[i] / (near + 0.15f);
+            if (score > bestScore) {
+                bestScore = score;
+                best = i;
+            }
         }
         return best;
     }

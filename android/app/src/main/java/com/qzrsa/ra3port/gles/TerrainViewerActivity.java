@@ -761,10 +761,25 @@ public class TerrainViewerActivity extends Activity {
         final String raid = getIntent().getStringExtra("raid");
         if (raid != null && !raid.isEmpty()) {
             final long at = Math.max(5000, getIntent().getIntExtra("raidms", 45000));
+            // --es raidat "x,z" drops them on that point instead of the yard:
+            // the outpost is the case where a recall target actually matters.
+            float rx = Float.NaN, rz = Float.NaN;
+            final String raidAt = getIntent().getStringExtra("raidat");
+            if (raidAt != null && raidAt.contains(",")) {
+                try {
+                    final String[] p = raidAt.split(",");
+                    rx = Float.parseFloat(p[0].trim());
+                    rz = Float.parseFloat(p[1].trim());
+                } catch (NumberFormatException ignored) {
+                    rx = Float.NaN;
+                    rz = Float.NaN;
+                }
+            }
+            final float dropX = rx, dropZ = rz;
             hud.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    final int n = renderer.debugRaidAiBase(raid);
+                    final int n = renderer.debugRaidAt(raid, dropX, dropZ);
                     android.util.Log.i(TAG, "debug raid -> " + n + " units");
                 }
             }, at);
