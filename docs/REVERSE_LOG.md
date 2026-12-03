@@ -3954,6 +3954,33 @@ player team 0 (pinned, hud 0, map majority 1)   ← 地图上多数是苏军，�
 `docs/v73_japan.png`（大厅选帝国 → 战场侧栏就是帝国）、
 `docs/v73_cannes.png`（战役图戛纳首次运行，阵营按关卡固定为盟军）。
 
+### 补测：模型包选错会让整支部队走不动
+
+大厅点开「苏联 01 · 列宁格勒运河」时，第一版配对选了 `s01.pak`：
+
+```
+match start: campaign, 苏联 01 · 列宁格勒运河 side soviet (hint 1), pack s01.pak
+unit pass: 0 of 188 instances can travel        ← 一个都走不了
+```
+
+`s01.pak` 是**没有动画通道**的老包；`s01_anim.pak` 是 `tools/anim_pack.py` 把 clip 贴回去
+重建的同一份包，属于**超集**而不是补充包。旧逻辑为了避开「纯动画补充包」把 `_anim`
+后缀一刀切排除，结果正好选中了不能走的那一份。改成：同名前缀下 `_anim` 优先。
+
+```
+match start: … pack s01_anim.pak
+unit pass: 111 of 2126 instances can travel     ← 2126 个实例能对上一个带 clip 的模型
+GLES terrain 410x410 … objects=4605
+combat: 159 of 2126 instances armed
+```
+
+列宁格勒这张图也在跑：苏军围墙、厂房、雪地地形、小地图、`协议 6/6`（`docs/v73_s01.png`）。
+注意这一张的多数派是**帝国**（147/173）——这正是「地图多数派」只能当兜底、不能当规则的
+例子：多军队地图上它只是噪声，战役关卡的阵营必须由关卡给。
+
+到这一版为止，大厅里有三张图各自验证过一遍：操作训练（遭遇战 · 帝国）、戛纳（战役 · 盟军）、
+列宁格勒运河（战役 · 苏联）。
+
 ### 还没做的
 
 - 真正的大厅还差「对手 / 难度 / 开局资金 / 地图缩略图」，现在只有阵营与地图。

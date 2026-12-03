@@ -475,13 +475,19 @@ public class MatchSetupActivity extends Activity {
         File largest = null;
         for (File f : files) {
             final String n = f.getName().toLowerCase(Locale.US);
-            if (!n.endsWith(".pak") || n.endsWith("_anim.pak")) continue;
-            if (largest == null || f.length() > largest.length()) largest = f;
-            final String base = n.substring(0, n.length() - 4);
+            if (!n.endsWith(".pak")) continue;
+            final boolean anim = n.endsWith("_anim.pak");
+            if (!anim && (largest == null || f.length() > largest.length())) largest = f;
+            // `X_anim.pak` is X rebuilt with its clips attached (tools/anim_pack.py),
+            // so it is a superset, not a supplement: prefer it. The plain pack
+            // would load models that cannot walk - s01.pak has 0 of 188 units
+            // with a travel clip, s01_anim.pak has them all.
+            final String base = n.substring(0, n.length() - 4)
+                    .replace("_anim", "");
             if (needle.contains(base)) {
-                // Longer name = more specific match, so "s01" loses to a pack
-                // that spells the map out.
-                final int score = base.length();
+                // Longer name = more specific match, plus a bonus for the
+                // animated build of the same pack.
+                final int score = base.length() + (anim ? 1000 : 0);
                 if (score > bestScore) {
                     bestScore = score;
                     best = f;
