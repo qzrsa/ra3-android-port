@@ -1589,7 +1589,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             written += 12;
             final float row = hh * 2f / 5f;          // one of the five pixels
             final float fill = hw * frac;
-            final float shift = fill - hw;           // left anchored
+            // Anchored so the bar empties from the right. The offset is
+            // measured against +halfW, not -halfW, because (rx,rz) is the
+            // camera's *left* vector - the billboard is symmetric, so the
+            // sign never mattered until the fill had an end to anchor to.
+            final float shift = hw - fill;
             if (fill > 0f) {
                 putBarQuad(cx + rx * shift, cy + hh - row * 1.5f, cz + rz * shift,
                         rx, rz, fill, row * 0.5f, hr, hg, hb, 1f);
