@@ -3688,3 +3688,17 @@ STRINGHASH 全表已在 bin/l/m 三个 LOD 变体里），要么调试器调运�
 stringhashes 四表（独立 id 空间）。模块参数语义（lifetime/size/gravity
 对应哪个 f32）无公开规格，需对照 WB 的 .fx INI 人工标注——数据本身可完整
 解析，渲染侧够用。
+
+## 2026-12-03 剩余资产收尾（Task #12）
+
+- **EnglishMovieAudio .snd 全解**：575 个文件全部解析（SCHl 容器：
+  GSTR 全局头 + SCCl 分块列表 + SCDl 音频帧（u32 尺寸**含 8 字节头**，帧首尾平铺）
+  + SCEl 结束块）。192,030 帧，帧大小 17 种（语音 ~2152/2180、音乐 6432/6516 交替）。
+  `tools/snd_chunks3.py` 可遍历任意 .snd。
+- **GlobalStream global.bin 解码**：RefPack 解压后 2.2 MB、11,253 条记录、
+  92 类型——AudioEvent(5,234 音效事件表)、Video(719 影片清单含文件名)、
+  AIStrategicState(704)、HotKeySlot(325 热键)、EvaEvent(314)、
+  PathMusicEvent(243)等。locale cdata 7×8MB 流式语音。
+- **scrap.shs** = RefPack 包装的 OLE2 复合文档（地形贴图集索引，渲染已通，不深解）。
+- **scripts.lua** = 序列化 Lua 字节码（含 NAMED_KILL 等函数符号，非源码）。
+- 知识库更新：kb/ra3_kb.json 17.0KB（新增 global_stream、.snd 规格）。

@@ -14,6 +14,8 @@
 - 505 条 GameObject（单位/建筑定义）、334 条 WeaponTemplate、154 条 ArmorTemplate
 - 10,484 条 CSF 游戏字符串（中文已解，导出在 `kb_csf_strings.tsv`）
 - EnglishAudio.big：11,920 个 `.cdata` 实测为标准 EA SAGE `.mus`（codec 4 XAS ADPCM，48kHz 单声道，可解码）
+- EnglishMovieAudio.big：575 个 `.snd` = SCHl 容器（GSTR 头 + SCCl 列表 + SCDl 帧，帧大小含头，192,030 帧全量解析）
+- GlobalStream global.bin：11,253 条全局数据（AudioEvent 5,234 / Video 719 / AI 战略状态 704 / 热键 325）
 
 ## 格式规格（按调用频率排序）
 
@@ -29,7 +31,7 @@
 | 对象定义 | `docs/OBJECT_DEFS.md` | GameObject：127 槽 12B 根表 + 值堆 |
 | 战斗 | `docs/COMBAT.md` | WeaponTemplate 105 槽 + nugget 区；ArmorTemplate 8B |
 | 字符串 | `docs/CSF_STRINGS.md` | CSF：长度数 16 位字、每 u16 异或 0xFFFF |
-| 音频 | `docs/AUDIO_FORMAT.md` | .mus 16B 大端头（codec 2–7）；音乐块是容器需 mus.exe |
+| 音频 | `docs/AUDIO_FORMAT.md` | .mus 16B 大端头（codec 2–7）；.snd SCHl 容器；global.bin 全局数据 |
 | 其他载荷 | `docs/PAYLOAD_TYPES.md` | 通用容器格式；151 类型探测结论 |
 | 逆向日志 | `docs/REVERSE_LOG.md` | 全部调查过程（含哈希调查的阴性路径） |
 

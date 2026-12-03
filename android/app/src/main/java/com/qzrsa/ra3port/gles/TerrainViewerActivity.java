@@ -477,6 +477,10 @@ public class TerrainViewerActivity extends Activity {
         final String startSide = getIntent().getStringExtra("player");
         if (startSide != null && !startSide.isEmpty()) {
             com.qzrsa.ra3port.Player.setSide(startSide);
+            // The side the HUD shows and the side the renderer lets you select
+            // have to be the same one; without this the selection follows the
+            // map vote while the sidebar shows another army's protocols.
+            renderer.setPlayerTeam(sideIndex());
             android.util.Log.i("ra3port", "player side "
                     + com.qzrsa.ra3port.Player.side() + " team " + sideIndex());
         }

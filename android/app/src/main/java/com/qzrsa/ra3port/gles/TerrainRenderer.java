@@ -1593,6 +1593,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Health before any rank bonus, so a promotion scales the max cleanly. */
     private float[] unitHpBase;
     private byte[] unitTeam;           // 0 Allied, 1 Soviet, 2 Japan, -1 neutral
+    /**
+     * Side the player commands, -1 until it is known. Everything else on the
+     * map is a target: tapping it issues an attack instead of selecting it.
+     */
+    private int playerTeam = -1;
+    /** True when a launch extra pinned the side, so the map vote stands down. */
+    private boolean playerTeamFixed;
     private float[] unitCool;          // seconds until the next shot
     private float[] unitStun;          // seconds of freeze left (skill effect)
     private float[] unitShield;        // seconds of invulnerability left
@@ -1750,6 +1757,46 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return -1;
     }
 
+    /**
+     * Pins the side the player commands ({@code --es player soviet} and
+     * friends). Without it the map decides: see {@link #votePlayerTeam}.
+     */
+    public void setPlayerTeam(int team) {
+        playerTeam = team;
+        playerTeamFixed = team >= 0;
+        Log.i("ra3port", "player team " + team + " (from launch options)");
+    }
+
+    /**
+     * Works out whose army the player was handed, from the map itself.
+     *
+     * <p>A single-player map puts the player's whole base on one side, so the
+     * majority vote is the answer the file itself gives; a launch extra
+     * overrides it. Until this existed the renderer had no notion of ownership
+     * at all, which is why box selection would happily scoop up enemy tanks.
+     */
+    private void votePlayerTeam(int n) {
+        if (playerTeamFixed || unitTeam == null) return;
+        final int[] votes = new int[8];
+        for (int i = 0; i < n && i < unitTeam.length; ++i) {
+            final int t = unitTeam[i];
+            if (t >= 0 && t < votes.length) ++votes[t];
+        }
+        int best = -1;
+        int bestVotes = 0;
+        int total = 0;
+        for (int t = 0; t < votes.length; ++t) {
+            total += votes[t];
+            if (votes[t] > bestVotes) {
+                bestVotes = votes[t];
+                best = t;
+            }
+        }
+        playerTeam = total == 0 ? -1 : best;
+        Log.i("ra3port", String.format(Locale.US,
+                "player team %d (map vote %d of %d sided instances)", playerTeam, bestVotes, total));
+    }
+
     /** Allocates hp/team/cooldown for {@code n} instances and fills them. */
     private void initCombat(int n) {
         unitHp = new float[n];
@@ -1775,6 +1822,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             resetCombatSlot(i);
             unitHarvState[i] = (byte) (isMinerType(unitTypeName(i)) ? HARV_IDLE : -1);
         }
+        votePlayerTeam(n);
         int armed = 0;
         for (int i = 0; i < n; ++i) {
             if (WeaponData.weapon(unitTypeName(i)) != null) ++armed;
@@ -2339,9 +2387,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
         final int foeTeam = ownTeam == 0 ? 1 : 0;
-        final String type = firstWithMesh(new String[]{
-                "sovietantiinfantryinfantry", "alliedantiinfantryinfantry",
-                "japanantiinfantryinfantry", "sovietantivehicleinfantry"});
+        // Prefer an infantry mesh that actually belongs to the hostile side:
+        // a Japanese soldier labelled team 0 makes every ownership check read
+        // like a bug when the log says "team 0" and the model says "帝国".
+        final String[] sameSide = foeTeam == 0
+                ? new String[]{"alliedantiinfantryinfantry", "alliedantivehicleinfantry"}
+                : foeTeam == 2
+                ? new String[]{"japanantiinfantryinfantry", "japanantivehicleinfantry"}
+                : new String[]{"sovietantiinfantryinfantry", "sovietantivehicleinfantry"};
+        String type = firstWithMesh(sameSide);
+        final boolean standIn = type == null;
+        if (standIn) {
+            type = firstWithMesh(new String[]{
+                    "alliedantiinfantryinfantry", "sovietantiinfantryinfantry",
+                    "japanantiinfantryinfantry", "sovietantivehicleinfantry"});
+        }
         if (type == null) return 0;
         // No own structure yet (a fresh tutorial map): land them where the
         // camera is looking instead, so they are on screen either way.
@@ -2355,7 +2415,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         Log.i("ra3port", "debug spawn " + count + " x " + type
                 + " team " + foeTeam + " at " + ax + "," + az
-                + (anchor >= 0 ? " near " + unitTypeName(anchor) : " (camera)"));
+                + (anchor >= 0 ? " near " + unitTypeName(anchor) : " (camera)")
+                + (standIn ? " (no " + (foeTeam == 0 ? "Allied" : foeTeam == 2
+                        ? "Japan" : "Soviet") + " infantry mesh in this pack, stand-in)"
+                        : ""));
         return count;
     }
 
@@ -3161,9 +3224,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * walk animation in this pack) would otherwise be unselectable. Moving is
      * still gated on {@link #unitMove}, only selection is not.
      */
-    private boolean selectable(int i) {
+    private boolean pickable(int i) {
         if (unitTeam == null || i >= unitTeam.length || unitTeam[i] < 0) return false;
         return unitDead == null || i >= unitDead.length || !unitDead[i];
+    }
+
+    /**
+     * Same as {@link #pickable} plus ownership: only the player's own side can
+     * join a selection. Retail never hands you the enemy - selecting one would
+     * let the player walk it around and spend its weapons - so an enemy under
+     * the finger is a target, not a unit of yours.
+     */
+    private boolean selectable(int i) {
+        if (!pickable(i)) return false;
+        return playerTeam < 0 || unitTeam[i] == playerTeam;
     }
 
     /**
@@ -3222,7 +3296,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float[] base = new float[2];
         final float[] top = new float[2];
         for (int i = 0; i < instanceCount; ++i) {
-            if (!selectable(i)) continue;
+            if (!pickable(i)) continue;
             final int o = i * 5;
             final float x = instanceData[o + 1];
             final float y = instanceData[o + 2];
@@ -3509,7 +3583,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     private void setSingleSelection(int unit) {
-        if (unitSelected == null || unit < 0 || unit >= instanceCount) {
+        // One choke point for "this one is now my group": an enemy index can
+        // never get here (a tap on the enemy is an attack), but a stale caller
+        // must not be able to smuggle one in either.
+        if (unitSelected == null || unit < 0 || unit >= instanceCount || !selectable(unit)) {
             clearUnitSelection();
             return;
         }
@@ -3588,11 +3665,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // nearest the viewer, the same rule a tap uses when units overlap.
         final float[] hitW = new float[Math.max(1, selectedList.length)];
         int bodyOnly = 0;
+        int foesInBox = 0;
         int nearMiss = -1;
         float nearMissPx = Float.MAX_VALUE;
         final StringBuilder detail = new StringBuilder();
         for (int i = 0; i < instanceCount; ++i) {
-            if (!selectable(i)) continue;
+            if (!pickable(i)) continue;
+            final boolean own = selectable(i);
             // A marquee follows the silhouette, so no fingertip floor here.
             final float half = projectUnitFootprint(mvp, i, 0f, base, topPt);
             if (half < 0f) continue;
@@ -3600,6 +3679,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     && base[1] >= top && base[1] <= bottom;
             final boolean hit = feetIn || footprintInBox(base, topPt, half,
                     left, top, right, bottom);
+            if (hit && !own) {
+                // The enemy is under the box, which is worth saying out loud:
+                // a sweep that visibly covers six tanks but reports two is
+                // otherwise indistinguishable from a broken hit test.
+                ++foesInBox;
+                continue;
+            }
             if (hit) {
                 unitSelected[i] = true;
                 final int o = i * 5;
@@ -3652,9 +3738,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
         Log.i("ra3port", String.format(Locale.US,
-                "box select %.0fx%.0f -> %d units (%d by body%s)%s",
+                "box select %.0fx%.0f -> %d units (%d by body%s)%s%s",
                 right - left, bottom - top, selectedCount, bodyOnly,
                 detail.length() > 0 ? ":" + detail : "",
+                foesInBox > 0 ? String.format(Locale.US, ", %d enemy left alone", foesInBox) : "",
                 nearMiss >= 0 && nearMissPx < 120f
                         ? String.format(Locale.US, " nearest miss %d %s %.0f px",
                                 nearMiss, unitTypeName(nearMiss), nearMissPx)
@@ -3731,6 +3818,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         Log.i("ra3port", String.format(Locale.US, "tap %.0f,%.0f of %dx%d -> unit %d (group %d)",
                 screenX, screenY, viewportWidth, viewportHeight, unit, selectedCount));
         if (unit >= 0) {
+            // Not yours: with a group selected this is the attack order, with
+            // nothing selected it is only a look. Retail never lets the player
+            // take the enemy's units, so the selection stays untouched - the
+            // old code happily selected an enemy tank and let it be driven.
+            if (!selectable(unit)) {
+                final String enemyType = unitTypeName(unit);
+                if (selectedCount > 0 && isEnemyOfSelection(unit)) {
+                    final String line = orderAttack(unit);
+                    if (line != null) return line;
+                }
+                Log.i("ra3port", String.format(Locale.US,
+                        "tap %.0f,%.0f -> enemy %d %s (team %d), not selectable",
+                        screenX, screenY, unit, enemyType, unitTeam[unit]));
+                return String.format(Locale.US, "敌方 %s%s（不可选中，选中本方单位后点击即攻击）",
+                        GameData.display(enemyType), unitStats(enemyType));
+            }
             // With units selected, a tap on the other side is an attack order,
             // not a change of selection - otherwise a fight can only be watched.
             if (selectedCount > 0 && isEnemyOfSelection(unit)) {

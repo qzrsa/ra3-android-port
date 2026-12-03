@@ -135,7 +135,8 @@ def main():
             "WeaponTemplate": "docs/COMBAT.md (105-slot root + zero-separated nugget region)",
             "ArmorTemplate": "docs/COMBAT.md (8B: u32 damage_type_id, f32 multiplier; 16 damage types)",
             "CSF": "docs/CSF_STRINGS.md (' FSC' + ' LBL' chain; lengths in u16 words, each u16 XOR 0xFFFF)",
-            "audio": "docs/AUDIO_FORMAT.md (16B BE header: codec 2-7, (ch-1)*4, sr u16, samples u32 x2, size u32; streaming header external + 8B chunk headers); EnglishAudio.big 11,920 .cdata verified standard EA SAGE .mus (codec 4 XAS ADPCM, 48kHz mono) — decodable with ealayer3",
+            "audio": "docs/AUDIO_FORMAT.md (16B BE header: codec 2-7, (ch-1)*4, sr u16, samples u32 x2, size u32; streaming header external + 8B chunk headers); EnglishAudio.big 11,920 .cdata verified standard EA SAGE .mus (codec 4 XAS ADPCM, 48kHz mono) — decodable with ealayer3; EnglishMovieAudio .snd = SCHl container (GSTR header + SCCl list + SCDl frames size-incl-header + SCEl terminator, 575 files / 192,030 frames fully parsed)",
+            "global_stream": "docs/AUDIO_FORMAT.md §4 (global.bin RefPack-decoded 2.2MB, 11,253 records / 92 types: AudioEvent 5,234 / Video 719 / AIStrategicState 704 / HotKeySlot 325 / EvaEvent 314 / PathMusicEvent 243; locale cdata 7x8MB streaming)",
             "payload_types": "docs/PAYLOAD_TYPES.md (151 static.bin types probed: generic container 8B header + (u32 key, u32 off) stream + value heap — LogicCommand/W3DContainer/JoypadCommandBar/ButtonSingleState; Locomotor/ProjectilePath/RadiusCursor/UnitIntro/HealthBar/ShadowMap/PackedTextureImage small structs; FXParticleSystemTemplate variable-size records: header counts + f32 params + 16-slot offset array + module chain, module type ids form 74-value vocabulary not in stringhashes)",
             "generic_container": "docs/PAYLOAD_TYPES.md §1 (8B header + (u32 key, u32 off) stream + value heap)",
             "Texture": "12B header (u32 0, u32 12, u32 DDS size) + standard 124B DDS stream",
@@ -173,6 +174,7 @@ def main():
             "hash_crack.py / hash_variants.py / hash_param.py": "early hash negative-result generators",
             "hash_*.py (20 scripts)": "exhaustive hash-function investigation: binary locate, imul sweep, algebraic solve, encoding variants, finalizer inversion, dynamic debug attempts — all NEGATIVE, see negative_results[0]",
             "fx_particles*.py / fx_structure.py / fx_hash_lookup.py": "FXParticleSystemTemplate structural analysis (docs/PAYLOAD_TYPES.md §4.4)",
+            "snd_chunks*.py": "SCHl/.snd container full walk (docs/AUDIO_FORMAT.md section 3)",
         },
     }
     with open(os.path.join(OUT, "ra3_kb.json"), "w", encoding="utf-8") as f:
