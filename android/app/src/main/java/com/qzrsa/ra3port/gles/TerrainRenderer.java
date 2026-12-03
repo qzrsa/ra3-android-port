@@ -586,6 +586,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public String selectAllSameType(int unit) {
         if (unit < 0 || unit >= instanceCount) return null;
+        syncPlayerTeam();
         final String type = unitTypeName(unit);
         if (type == null) return null;
         java.util.Arrays.fill(unitSelected, false);
@@ -1598,8 +1599,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * map is a target: tapping it issues an attack instead of selecting it.
      */
     private int playerTeam = -1;
-    /** True when a launch extra pinned the side, so the map vote stands down. */
-    private boolean playerTeamFixed;
+    /** Majority side of the map's instances, -1 when nothing on it is sided. */
+    private int mapSide = -1;
+    /** {@code Player.team()} as of the last resolve, so a stale HUD is noticed. */
+    private int lastHudTeam = -1;
     private float[] unitCool;          // seconds until the next shot
     private float[] unitStun;          // seconds of freeze left (skill effect)
     private float[] unitShield;        // seconds of invulnerability left
@@ -1758,29 +1761,54 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
-     * Pins the side the player commands ({@code --es player soviet} and
-     * friends). Without it the map decides: see {@link #votePlayerTeam}.
+     * Works out whose units the player may select.
+     *
+     * <p>The HUD's side ({@code Player.team()}) is the answer whenever that side
+     * actually has something on the map. A single-player map ships one army and
+     * nothing else, so when the launch default (Allied) disagrees with the file
+     * the map's majority side is adopted instead - otherwise the player would
+     * be handed a selection that excludes every unit in the level. Picking
+     * another faction from the sidebar takes over the moment that side has
+     * something on the field.
      */
-    public void setPlayerTeam(int team) {
-        playerTeam = team;
-        playerTeamFixed = team >= 0;
-        Log.i("ra3port", "player team " + team + " (from launch options)");
+    private void resolvePlayerTeam() {
+        final int hud = com.qzrsa.ra3port.Player.team();
+        lastHudTeam = hud;
+        boolean hudOnMap = false;
+        if (unitTeam != null) {
+            for (int i = 0; i < instanceCount && i < unitTeam.length; ++i) {
+                if (unitTeam[i] == hud) {
+                    hudOnMap = true;
+                    break;
+                }
+            }
+        }
+        final int resolved = !hudOnMap && mapSide >= 0 ? mapSide : hud;
+        if (resolved != playerTeam) {
+            playerTeam = resolved;
+            Log.i("ra3port", String.format(Locale.US,
+                    "player team %d (hud %d, map majority %d)%s", resolved, hud, mapSide,
+                    resolved != hud ? " - the map ships no " + com.qzrsa.ra3port.Player.LABELS[hud]
+                            + " units, so the map's side is yours" : ""));
+        }
+    }
+
+    /** Re-resolves ownership only when the HUD side moved, so a gesture stays cheap. */
+    private void syncPlayerTeam() {
+        if (com.qzrsa.ra3port.Player.team() != lastHudTeam) resolvePlayerTeam();
     }
 
     /**
-     * Works out whose army the player was handed, from the map itself.
-     *
-     * <p>A single-player map puts the player's whole base on one side, so the
-     * majority vote is the answer the file itself gives; a launch extra
-     * overrides it. Until this existed the renderer had no notion of ownership
-     * at all, which is why box selection would happily scoop up enemy tanks.
+     * Counts the map's own army: a single-player level puts every unit on one
+     * side, so the majority is the answer the file itself gives.
      */
     private void votePlayerTeam(int n) {
-        if (playerTeamFixed || unitTeam == null) return;
         final int[] votes = new int[8];
-        for (int i = 0; i < n && i < unitTeam.length; ++i) {
-            final int t = unitTeam[i];
-            if (t >= 0 && t < votes.length) ++votes[t];
+        if (unitTeam != null) {
+            for (int i = 0; i < n && i < unitTeam.length; ++i) {
+                final int t = unitTeam[i];
+                if (t >= 0 && t < votes.length) ++votes[t];
+            }
         }
         int best = -1;
         int bestVotes = 0;
@@ -1792,9 +1820,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 best = t;
             }
         }
-        playerTeam = total == 0 ? -1 : best;
+        mapSide = total == 0 ? -1 : best;
         Log.i("ra3port", String.format(Locale.US,
-                "player team %d (map vote %d of %d sided instances)", playerTeam, bestVotes, total));
+                "map majority side %d (%d of %d sided instances)", mapSide, bestVotes, total));
+        resolvePlayerTeam();
     }
 
     /** Allocates hp/team/cooldown for {@code n} instances and fills them. */
@@ -2912,8 +2941,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitHome[old * 2] = x;
         unitHome[old * 2 + 1] = z;
         unitPhase[old] = old * 2.399f;
-        unitSelected[old] = true;
-        selectedList[selectedCount++] = old;
+        // A delivery selects itself so the player can place it at once, but an
+        // enemy drop (the debug hostile wave) must not join the player's group.
+        final boolean ownSpawn = playerTeam < 0 || team < 0 || team == playerTeam;
+        unitSelected[old] = ownSpawn;
+        if (ownSpawn) selectedList[selectedCount++] = old;
         // Combat state grows with the instance array. A delivery inherits the
         // side that ordered it, which is what makes two built units fight when
         // they come from different tabs.
@@ -3287,6 +3319,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public int pickUnitAt(float screenX, float screenY) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return -1;
+        syncPlayerTeam();
         int best = -1;
         float bestDist = Float.MAX_VALUE;
         float bestW = Float.MAX_VALUE;
@@ -3403,6 +3436,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public String selectWorldRect(float x0, float z0, float x1, float z1) {
         if (unitSelected == null || selectedList == null) return null;
+        syncPlayerTeam();
         final float left = Math.min(x0, x1);
         final float right = Math.max(x0, x1);
         final float near = Math.min(z0, z1);
@@ -3648,6 +3682,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public String endBoxSelection(float x0, float y0, float x1, float y1) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return getUnitSelectionInfo();
+        syncPlayerTeam();
         if (Math.abs(x1 - x0) < 14f && Math.abs(y1 - y0) < 14f) {
             setSingleSelection(pickUnitAt((x0 + x1) * 0.5f, (y0 + y1) * 0.5f));
             return getUnitSelectionInfo();

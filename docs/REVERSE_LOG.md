@@ -3643,6 +3643,72 @@ order: group 2 -> -0.324,-0.059; unit 1 has 1 waypoints
 
 ---
 
+## V70 — 选择归属：只能选自己的人
+
+V69 的收尾清单第一条：**框选不分敌我**。查下去发现不止框选——渲染器里根本没有
+「我是哪一边」这个概念，`selectable()` 只问「活的、有阵营」，于是：
+
+- 点一下敌方坦克，它就进了选择列表，还能被你指挥走、替它开火；
+- 框选把敌我一起收，`框选 9 个` 里混着 4 辆敌方车；
+- 最糟的是 `--ei foes` 投放的敌人**自己把自己选中**（`spawnUnit` 里
+  `unitSelected[old] = true`），开局第一帧选择里就坐着敌人。
+
+### 改法：把「能被点到」和「能被选中」分开
+
+```
+pickable(i)    : 活的、阵营 >= 0        —— 指尖能碰到的一切
+selectable(i)  : pickable 且属于本方      —— 能进选择列表的一切
+```
+
+`pickUnitAt` 用 `pickable`（敌方仍可被点，否则攻击指令没了入口），其余所有选择路径
+（框选、小地图点选/拉框、双击同类、`setSingleSelection`）走 `selectable`。
+
+敌方落点分两种，正是原版的两种语义：
+
+- **已有选择时点敌人** → 攻击令（`order: 5 units attack AlliedAntiVehicleInfantry`），
+  选择不变；
+- **空选择时点敌人** → 只报身份，不进选择：
+  `敌方 标枪兵 · HP 100 · $400 · 5s · 武器 Launcher …（不可选中，选中本方单位后点击即攻击）`。
+
+### 「我是哪一边」怎么定
+
+HUD 的 `Player.team()` 就是答案，**前提是那一边在地图上有东西**。单人图只发一支军队，
+启动默认（盟军）经常和关卡不符（这张教程图全是苏军），那时就直接采纳地图的多数派：
+
+```
+map majority side 1 (5 of 5 sided instances)
+player team 1 (hud 0, map majority 1) - the map ships no 盟军 units, so the map's side is yours
+```
+
+从侧栏长按切阵营后，只要那一边在地图上有单位，归属立刻跟着 HUD 走（`syncPlayerTeam()`
+在每个手势入口做一次比对，`Player.team()` 没变就零开销）。`--es player soviet` 不再需要
+额外接线——它本来就是改 `Player`。
+
+顺带修好投放：新单位只有当它属于本方时才自动进选择，敌人空投不会混进你的编队。
+
+### 验证
+
+```
+box select 370x450 -> 5 units (0 by body), 4 enemy left alone
+sel: 框选 5 个：防空部队×5（总 HP 500）        ← 框里 9 个，只收本方的 5 个
+tap 906,475 -> enemy 8 AlliedAntiVehicleInfantry (team 0), not selectable   ← 空选择时
+tap 906,475 -> unit 8 (group 5) / order: 5 units attack …                    ← 有选择时
+```
+
+**验证图**：`docs/v70_box_drag.png` / `_zoom`（绿框罩住 9 个，敌方蓝色单位不在其中）、
+`docs/v70_box_after.png` / `_zoom`（松手后只有 5 个本方单位带血条）、
+`docs/v70_enemy.png`（空选择点敌方：顶部只报身份）。
+
+### 还没做的
+
+- HUD 与地图阵营不一致时，侧栏协议条仍是 HUD 那套（采纳地图阵营没有回写 `Player`，
+  需要一次 HUD 重建）。
+- 顶部信息条与模拟器的 FPS 悬浮窗（外部窗口）位置重叠，左半截被遮住——应用侧只能
+  把信息行挪开，不在这一版处理。
+- 选择只有"当前组"，还没有原版的编队编号（Ctrl+1..9）。
+
+---
+
 ## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
 
 **结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，
