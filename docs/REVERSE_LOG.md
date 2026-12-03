@@ -3709,6 +3709,78 @@ tap 906,475 -> unit 8 (group 5) / order: 5 units attack …                    �
 
 ---
 
+## V71 — 阵营判定回写 HUD：归属和侧栏必须说同一支军队
+
+V70 的收尾第一条：采纳地图阵营只改了渲染器的 `playerTeam`，`Player` 没动，于是
+**选择按苏军算、侧栏按盟军画**——协议条是盟军的 5 格树、阵营徽章是盟军、连造价权限
+都读盟军。命令的是苏军，看到的是盟军，这是 V70 留下的半截工程。
+
+### 改法：一次判定，两处落地
+
+`resolvePlayerTeam()` 算出 `resolved` 后不再只写字段：
+
+```
+Player.setSide(SIDES[resolved])      ← 归属写回唯一的真源
+lastHudTeam = resolved               ← 这次写回不算"玩家改的"
+SideAdoptListener.onSideAdopted(...) ← GL 线程通知，Activity 转到 UI 线程重建
+```
+
+中间那行是关键：写回会改 `Player.team()`，而 `syncPlayerTeam()` 正是拿它和
+`lastHudTeam` 比对来决定要不要重算。不更新 `lastHudTeam`，自己写的值会被当成
+「玩家刚切了阵营」，每个手势都重算一遍。
+
+Activity 侧不做线程假设：监听器从 GL 线程来，`hud.post` 转到 UI 线程，若侧栏
+（`abilityBar` / `buildBar`）还没建好就 100ms 后重试——第一帧可能在 `onCreate`
+结束之前就把归属解出来了。
+
+`BuildBar.adoptSide(id,label)` 换页签皮肤：打开的商店页、阵营小圆点、货架一起换。
+这时玩家还没浏览过任何页，跟着走才是对的；之后想翻另外两页，沙盒的自由照旧保留。
+
+### 验证
+
+默认启动（HUD=盟军）在这张全苏军的教程图上：
+
+```
+map majority side 1 (5 of 5 sided instances)
+player team 1 (hud 0, map majority 1) - the map ships no 盟军 units, so the map's side is yours
+side adopted from map: soviet (team 1), sidebar rebuilt
+hud adopted 苏联 (team 1)
+```
+
+侧栏随之变成苏军：表头 `协议 5/6`（苏军树 6 格，盟军是 5 格）、打开的页是「苏联」、
+红点落在苏联上（`docs/v71_default.png`，裁剪对比 `docs/v71_tabs_zoom.png`）。
+
+反向也测了：长按「盟军」页签 → `sel: 玩家阵营：盟军`，红点跟着变蓝移到盟军；下一次
+触摸触发重算，被拉回苏军：
+
+```
+side adopted from map: soviet (team 1), sidebar rebuilt
+sel: 阵营：苏联（按地图判定）
+hud adopted 苏联 (team 1)
+```
+
+`--es player japan` 走同一条路（`the map ships no 帝国 units` → 采纳苏军）；
+`--es player soviet` 则一行采纳日志都没有（`player team 1 (hud 1, map majority 1)`）。
+
+### 代价
+
+长按切到**地图上没有的阵营**，下一次触摸就会被拉回来。这是「归属与侧栏同名」的必然
+结果，也是 V70 已经定下的规则：单人图只发一支军队，HUD 报另一支只会让玩家按着
+不存在的兵种打。日志会写明原因（`the map ships no … units`），侧栏也会退回。
+
+**验证图**：`docs/v71_default.png`（默认启动即苏军侧栏）、`docs/v71_tabs_zoom.png`
+（协议 5/6 + 苏联页签 + 红点）、`docs/v71_allied_tab.png`（长按盟军后的瞬间，
+红点变蓝）、`docs/v71_revert.png`（下一次触摸后自动退回苏联）。
+
+### 还没做的
+
+- 顶部信息条与模拟器 FPS 悬浮窗重叠，采纳提示左半截被遮住（应用侧只能挪信息行）。
+- 编队编号（Ctrl+1..9）仍然没有，选择只有「当前组」。
+- 建筑横向容差未实测、经验箱/精兵学院未接、29 号属性未解、帝国「伏击」图标、
+  侧栏大边框贴图。
+
+---
+
 ## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
 
 **结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，

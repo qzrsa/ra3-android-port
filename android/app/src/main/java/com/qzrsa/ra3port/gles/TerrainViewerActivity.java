@@ -421,6 +421,14 @@ public class TerrainViewerActivity extends Activity {
             });
         }
         renderer = new TerrainRenderer();
+        // Ownership is resolved from Player.team(), and a campaign level ships
+        // one army: the launch default (Allied) is usually not the one on the
+        // ground. The renderer then adopts the map's side and writes it back to
+        // Player, which leaves the sidebar painting another army's protocols
+        // over the troops the player actually commands. Repaint it on the UI
+        // thread when the renderer says so.
+        renderer.setSideAdoptListener((team, label) -> hud.post(
+                () -> applyAdoptedSide(team, label)));
         // Diagnostic: --ez noanim true draws the pack's bind pose, which tells a
         // broken skin apart from a broken mesh.
         renderer.setAnimationEnabled(!getIntent().getBooleanExtra("noanim", false));
@@ -1093,6 +1101,29 @@ public class TerrainViewerActivity extends Activity {
         renderer.setModelPack(packPath, names, verts, tris, texSize, texPixels);
         return String.format(java.util.Locale.US,
                 " 模型 %d/%d 种 / %,d 面 / 动画 %d 条", decoded, names.length, triangles, prepared);
+    }
+
+    /**
+     * The renderer decided the level's own army is the player's, and has
+     * already written it to {@code Player}. Bring the HUD over: the commander
+     * strip, the shop page and the allegiance pip all read Player, and the
+     * strip in particular was painted in onCreate from the launch default.
+     *
+     * <p>The listener fires on the GL thread as soon as the first frame
+     * resolves ownership, which can be before this activity has finished
+     * building the sidebar - hence the retry instead of an assumption.
+     */
+    private void applyAdoptedSide(int team, String label) {
+        if (abilityBar == null || buildBar == null) {
+            hud.postDelayed(() -> applyAdoptedSide(team, label), 100);
+            return;
+        }
+        abilityBar.setSide(com.qzrsa.ra3port.Player.side());
+        buildBar.adoptSide(com.qzrsa.ra3port.Player.side(), label);
+        pickedInfo = "阵营：" + label + "（按地图判定）";
+        applyInfo();
+        refreshRank();
+        android.util.Log.i("ra3port", "hud adopted " + label + " (team " + team + ")");
     }
 
     private void applyInfo() {

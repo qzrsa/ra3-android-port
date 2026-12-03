@@ -107,6 +107,25 @@ public class BuildBar extends LinearLayout {
         playerListener = l;
     }
 
+    /**
+     * Re-skins the sidebar for the side the map handed us.
+     *
+     * <p>Called once, when ownership was resolved from the level instead of the
+     * launch option: a campaign map ships one army, so the launch default is
+     * usually wrong. The open page moves with it - at that point the player has
+     * not browsed anywhere yet - and the allegiance pip follows. Browsing the
+     * other two pages afterwards still works as a sandbox.
+     */
+    public void adoptSide(String id, String label) {
+        if (id == null) return;
+        side = id;
+        buildTabs();
+        rebuild();
+        if (sideListener != null) {
+            sideListener.onSideChanged(id, Math.max(0, com.qzrsa.ra3port.Player.indexOf(id)), label);
+        }
+    }
+
     /** Hands the power gauge over so the bar follows the standing base. */
     public void setPowerBar(PowerBar p) {
         powerBar = p;

@@ -1603,6 +1603,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int mapSide = -1;
     /** {@code Player.team()} as of the last resolve, so a stale HUD is noticed. */
     private int lastHudTeam = -1;
+    /** Set from the UI thread, fired on the GL thread when the map wins. */
+    private volatile SideAdoptListener sideAdoptListener;
     private float[] unitCool;          // seconds until the next shot
     private float[] unitStun;          // seconds of freeze left (skill effect)
     private float[] unitShield;        // seconds of invulnerability left
@@ -1770,6 +1772,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * be handed a selection that excludes every unit in the level. Picking
      * another faction from the sidebar takes over the moment that side has
      * something on the field.
+     *
+     * <p>Adoption is written back to {@code Player} and announced through
+     * {@link SideAdoptListener}: ownership and the sidebar have to name the same
+     * army, or the strip offers one side's protocols while the other side's
+     * units take orders.
      */
     private void resolvePlayerTeam() {
         final int hud = com.qzrsa.ra3port.Player.team();
@@ -1784,13 +1791,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
         final int resolved = !hudOnMap && mapSide >= 0 ? mapSide : hud;
+        final boolean adopted = resolved != hud;
         if (resolved != playerTeam) {
             playerTeam = resolved;
             Log.i("ra3port", String.format(Locale.US,
                     "player team %d (hud %d, map majority %d)%s", resolved, hud, mapSide,
-                    resolved != hud ? " - the map ships no " + com.qzrsa.ra3port.Player.LABELS[hud]
+                    adopted ? " - the map ships no " + com.qzrsa.ra3port.Player.LABELS[hud]
                             + " units, so the map's side is yours" : ""));
         }
+        if (!adopted) return;
+        // Ownership came from the map, so the HUD has to be told. Without this
+        // the sidebar keeps painting the launch default's protocols, badges and
+        // credit permission over an army of a different side - the player sees
+        // Allied powers while commanding Soviet troops.
+        final boolean moved =
+                com.qzrsa.ra3port.Player.setSide(com.qzrsa.ra3port.Player.SIDES[resolved]);
+        // The write-back is the HUD's new side, so the next gesture must not
+        // read it as a change the player made and resolve again.
+        lastHudTeam = resolved;
+        final SideAdoptListener l = sideAdoptListener;
+        if (moved && l != null) l.onSideAdopted(resolved, com.qzrsa.ra3port.Player.label());
+        Log.i("ra3port", "side adopted from map: " + com.qzrsa.ra3port.Player.side()
+                + " (team " + resolved + ")" + (moved ? ", sidebar rebuilt" : ", already shown"));
     }
 
     /** Re-resolves ownership only when the HUD side moved, so a gesture stays cheap. */
@@ -1887,6 +1909,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Turns automatic engagement on or off ({@code --ez combat false}). */
     public void setCombat(boolean on) {
         combatOn = on;
+    }
+
+    /**
+     * Told, on the GL thread, when the map overrode the launch faction. The
+     * listener must hand the work to the UI thread itself - the sidebar views
+     * are being read here, not written.
+     */
+    public interface SideAdoptListener {
+        void onSideAdopted(int team, String label);
+    }
+
+    public void setSideAdoptListener(SideAdoptListener l) {
+        sideAdoptListener = l;
     }
 
     /** One line for the status bar: who is fighting and how many died. */
