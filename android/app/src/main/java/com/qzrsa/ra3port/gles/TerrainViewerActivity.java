@@ -754,6 +754,20 @@ public class TerrainViewerActivity extends Activity {
                 if (!t.trim().isEmpty()) renderer.requestSpawnAuto(t.trim());
             }
         }
+        // Debug: `--ei aiarmy 9` fields that many of the computer's own men at
+        // its yard, so the defence can be measured against a real army instead
+        // of the two or three a tutorial build order produces.
+        final int aiArmy = getIntent().getIntExtra("aiarmy", 0);
+        if (aiArmy > 0) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (renderer.debugFieldAiArmy(aiArmy) == 0) {
+                        hud.postDelayed(this, 1500);
+                    }
+                }
+            }, 5000);
+        }
         // Debug: `--es raid "type,type" --ei raidms 45000` drops those units
         // into the computer's yard once its base exists, so the defence can be
         // watched without playing a raid by hand. Delayed on purpose: the base

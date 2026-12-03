@@ -3195,6 +3195,24 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** A unit closer than this to the base centre counts as already home. */
     private static final float AI_HOME_RADIUS = 0.075f;
     /**
+     * How many men answer a raid, by its size (V82). Pulling every man on the
+     * map home for a two-man probe is a free win for the player: he parks a
+     * pair of riflemen at the fence, the column walks back, and the field he
+     * was losing is his again. The answer now scales - the raiders plus a
+     * pair of spares, never fewer than three - and only the men nearest the
+     * fire go, so the far half of the army keeps its ground.
+     */
+    private static final int AI_DEFEND_MIN = 3;
+    /** A raid this big is answered by everyone; there is no field left to hold. */
+    private static final int AI_DEFEND_ALL = 6;
+    /**
+     * Radius around the alarm point inside which hostiles count as the raid.
+     * Wider than {@link #AI_RAID_RADIUS} because the men shelling a building
+     * stand outside the base ring, and the alarm point is the building, not
+     * the guns.
+     */
+    private static final float AI_THREAT_RADIUS = 0.20f;
+    /**
      * How far an ore node has to sit from every refinery this side already has
      * before it is worth a refinery of its own. About twice the base footprint:
      * anything closer is ore a truck already reaches from home, and putting a
@@ -3249,6 +3267,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * the first look only records what is already there.
      */
     private float[] aiHpSeen;
+    /** Scratch list of the men a recall may take, reused so a raid allocates nothing. */
+    private int[] aiDefendBuf;
     /** Where the last hit landed: the army walks to the fire, not to the flag. */
     private final float[] aiAlarmX = new float[3];
     private final float[] aiAlarmZ = new float[3];
@@ -3639,7 +3659,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     }
                 } else {
                     aiGarrisonLogged[team] = false;
-                    aiDefend(team);
+                    aiDefend(team, raiders);
                 }
             }
         } else {
@@ -4161,14 +4181,24 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * an outpost has two places to be shot at, and sending the army to the yard
      * while the far refinery burns is a recall that answers nothing.
      */
-    private int aiDefend(int team) {
+    private int aiDefend(int team, int raiders) {
         float bx = aiBaseX[team], bz = aiBaseZ[team];
         if (aiAlarmSet[team]) {
             bx = aiAlarmX[team];
             bz = aiAlarmZ[team];
         }
+        // How big the raid actually is (V82). Two counts, whichever is larger:
+        // hostiles inside the yard ring, and hostiles around the building that
+        // was hit - the second is what catches guns standing outside the ring.
+        final int threat = Math.max(raiders, aiThreatAt(team, bx, bz, AI_THREAT_RADIUS));
+        final int need = threat >= AI_DEFEND_ALL
+                ? Integer.MAX_VALUE
+                : Math.max(AI_DEFEND_MIN, threat + 2);
+        if (aiDefendBuf == null || aiDefendBuf.length < instanceCount) {
+            aiDefendBuf = new int[Math.max(16, instanceCount)];
+        }
         final float r2 = AI_HOME_RADIUS * AI_HOME_RADIUS;
-        int sent = 0, home = 0, stuck = 0;
+        int home = 0, stuck = 0, n = 0;
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
             if (unitStructure != null && unitStructure[i]) continue;
@@ -4181,6 +4211,27 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 aiSent.clear(i);   // he is here: the next wave may take him
                 continue;
             }
+            aiDefendBuf[n++] = i;
+        }
+        // Closest to the alarm first: a man already in the middle of the map
+        // gets there long before the one still in the yard, and the men left
+        // out keep their "sent" bit, so neither a recall nor the next push
+        // re-orders them twice.
+        final int take = Math.min(need, n);
+        for (int k = 0; k < take; ++k) {
+            int best = k;
+            float bd = aiDist2(aiDefendBuf[k], bx, bz);
+            for (int m = k + 1; m < n; ++m) {
+                final float d = aiDist2(aiDefendBuf[m], bx, bz);
+                if (d < bd) { bd = d; best = m; }
+            }
+            final int tmp = aiDefendBuf[k];
+            aiDefendBuf[k] = aiDefendBuf[best];
+            aiDefendBuf[best] = tmp;
+        }
+        int sent = 0;
+        for (int k = 0; k < take; ++k) {
+            final int i = aiDefendBuf[k];
             clearPath(i);
             final double a = sent * 0.7;
             appendWaypoint(i,
@@ -4190,10 +4241,40 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             ++sent;
         }
         Log.i("ra3port", String.format(Locale.US,
-                "ai %s recalls %d units to %.3f,%.3f (%s, %d already home, %d cannot walk)",
+                "ai %s recalls %d units to %.3f,%.3f (%s, a threat of %d,"
+                        + " %d already home, %d hold the field, %d cannot walk)",
                 AI_SIDE_LABEL[team], sent, bx, bz,
-                aiAlarmSet[team] ? "the alarm" : "the base", home, stuck));
+                aiAlarmSet[team] ? "the alarm" : "the base", threat, home,
+                n - sent, stuck));
         return sent;
+    }
+
+    /** Squared distance from one instance to a point on the ground. */
+    private float aiDist2(int i, float x, float z) {
+        final float dx = instanceData[i * 5 + 1] - x;
+        final float dz = instanceData[i * 5 + 3] - z;
+        return dx * dx + dz * dz;
+    }
+
+    /**
+     * Hostile units within {@code radius} of a point.
+     *
+     * <p>The yard counter only sees what is inside the ring. A player who parks
+     * his tanks one step outside it and shells a refinery never trips that
+     * counter, so the recall used to answer a six-tank battery with the
+     * minimum squad. Buildings are skipped: a turret across the road is not
+     * something a squad can walk up to and kill.
+     */
+    private int aiThreatAt(int team, float x, float z, float radius) {
+        final float r2 = radius * radius;
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] < 0 || !hostile(unitTeam[i], team)) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            if (aiDist2(i, x, z) <= r2) ++n;
+        }
+        return n;
     }
 
     /**
@@ -4789,6 +4870,46 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             return new float[]{aiBaseX[t], aiBaseZ[t]};
         }
         return null;
+    }
+
+    /**
+     * Debug only ({@code --ei aiarmy 9}): puts that many of the first
+     * computer's own men on the ground just outside its yard.
+     *
+     * <p>For the defence tests. A tutorial computer's army is whatever its
+     * three-minute build order produced, which is two or three men - enough to
+     * show a recall, not enough to show that a recall leaves anybody behind.
+     * Fielding the army directly makes "two raiders pull four men, six pull
+     * the lot" measurable in ninety seconds instead of four.
+     *
+     * <p>They stand out on the map at {@code AI_FIELD_REACH - 0.02}, which is
+     * the case the recall is actually for: the column is away, the base is hit,
+     * and only part of the army can come back. Filed at the fence instead they
+     * kill a two-man probe in a second and the recall never fires at all - the
+     * garrison has already answered it.
+     *
+     * @return how many were queued; 0 when no computer has a base yet
+     */
+    public int debugFieldAiArmy(int n) {
+        if (n <= 0) return 0;
+        int team = -1;
+        for (int t = 0; t < 3; ++t) {
+            if (aiOn[t]) { team = t; break; }
+        }
+        if (team < 0) return 0;
+        final String[] roster = aiRoster(team);
+        if (roster.length == 0) return 0;
+        final float lead = AI_FIELD_REACH - 0.02f;
+        for (int k = 0; k < n; ++k) {
+            final double a = k * 0.9;
+            requestSpawnAt(roster[k % roster.length], team,
+                    clampWorldX(aiBaseX[team] + (float) Math.cos(a) * lead),
+                    clampWorldZ(aiBaseZ[team] + (float) Math.sin(a) * lead));
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "debug: fielded %d units for %s at %.3f,%.3f",
+                n, AI_SIDE_LABEL[team], aiBaseX[team], aiBaseZ[team]));
+        return n;
     }
 
     /**

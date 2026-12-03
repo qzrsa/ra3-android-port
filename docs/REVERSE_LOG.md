@@ -4769,6 +4769,111 @@ ai 苏联: the raid is over, back to the plan
 
 ---
 
+## V82 — 电脑按来袭规模派兵，不再全员回家
+
+V80 教会了电脑"挨打就把部队叫回来"，V81 让它走到挨打的那一栋。两次都留着同一个漏子：
+**召回没有配额**——院子里的敌人数是 2，它也会把地图上所有人叫回来。玩家于是有了一个免费
+的战术：两个步枪兵在围墙边站一下，电脑的整条战线就往回走，刚打下来的地图控制权白送。
+
+V81 的驻防只在"院里已经站着 `敌人+2` 个人"时才生效。院子刚出征、家里空着的时候，那条
+判据不成立，回到全员召回。这一版把"派多少人"这件事单独拿出来算。
+
+### 来袭有多大：两个数取大
+
+```
+threat = max( 院子环(0.15)内的敌人数, 报警点 AI_THREAT_RADIUS(0.20) 内的敌人数 )
+```
+
+第二个数是为"站在环外开炮"的玩家准备的：`AI_RAID_RADIUS` 只有 0.15，坦克停在 0.16 处
+轰精炼厂，`aiHostilesInYard` 永远是 0。但那种情况一定会先掉血，报警点就落在**被轰的那一
+栋**上，以它为中心量 0.20 就能把炮口数出来。房子不算敌人——隔一条街的炮塔不是一支小队
+能走过去拆的东西。
+
+### 配额：`max(3, threat + 2)`，6 人以上全员
+
+- `AI_DEFEND_MIN = 3`：再少就不是一支能打的小队，是给对面送人头；
+- `+2`：要打得过，不是在院子里对峙；
+- `AI_DEFEND_ALL = 6`：到这个规模，留下的"战线"其实也守不住什么，全员回家。
+
+### 派谁：离报警点最近的那几个
+
+以前的循环是从 0 号实例往下扫，扫到谁是谁。现在先把"在外面、能走"的人收进一张表，
+按到报警点的距离做部分选择排序，只取最近的 `need` 个。近的人先到，远的人继续压着地图。
+
+没被叫回来的人 **`aiSent` 不清**。这一点和 V81 相反，也是这一版的关键：清了就等于把
+他们重新交给出征逻辑，下一波会把一个正在前线打仗的人再"派"一次。留着位，他们既不会被
+这次召回打断，也不会被下一波重复下单。
+
+### 一轮召回不是一次性的
+
+召回冷却还是 14 秒。如果 3 个人打不完，14 秒后 `aiDefend` 会再量一次威胁、再派最近的
+几个人——这就是增援，不需要另写一套逻辑。日志里能看到 `recalls 3 units` 连着两轮。
+
+### 调试开关：`--ei aiarmy 9`
+
+教学图上电脑的建军速度是三分钟 3 个兵。3 个兵能演示"召回"，演示不了"留下 8 个"。
+`debugFieldAiArmy` 直接把它自己的 9 个兵摆到 `AI_FIELD_REACH - 0.02`（0.24）处：
+
+- 放在**院子外**（0.075 以外）才算"在外面"，才在召回范围内；
+- 放在**离基地 0.24**、而不是墙边：贴在墙边的 9 个人两枪就把两个探子打死，`aiRaidClock`
+  攒不到 14 秒，召回一次都不会触发（第一版就是这么白跑的）。
+
+### 实测
+
+同一张图（`tutorial_controls_smith`）、同一座基地、9 个自摆的兵，只改突袭人数：
+
+```
+// 两个探子
+ai 帝国: base under attack, calling the army home
+ai 帝国 recalls 3 units to 0.052,-0.593 (the alarm, a threat of 1, 0 already home, 8 hold the field, 0 cannot walk)
+ai 帝国: the raid is over, back to the plan
+```
+
+```
+// 七个
+ai 帝国: base under attack, calling the army home
+ai 帝国 recalls 11 units to 0.052,-0.593 (the alarm, a threat of 6, 0 already home, 0 hold the field, 0 cannot walk)
+```
+
+2 人：派 3 个、**留 8 个在战场上**；7 人：11 个全回。V81 的实现在这两次里都会打
+`recalls 11 units`。两次都是满帧（60 fps），建筑零掉血，9 秒后 `the raid is over`——
+3 个人足以解决两个探子。
+
+冷却到了还在打，就会再派一批（`tutorial_aicommander_smith`，院子边上一直有个地图自带的
+敌人在开火，所以连续三轮）：
+
+```
+ai 帝国 recalls 3 units to -0.572,0.261 (the alarm, a threat of 1, 0 already home, 8 hold the field, 0 cannot walk)
+ai 帝国 recalls 3 units to -0.572,0.261 (the alarm, a threat of 1, 0 already home, 8 hold the field, 0 cannot walk)
+ai 帝国 recalls 3 units to -0.523,0.319 (the alarm, a threat of 1, 2 already home, 6 hold the field, 0 cannot walk)
+```
+
+第一轮派走的人还在路上（`0 already home`），所以第二轮又按"最近的 3 个"派了一批；到第三轮
+院子里的 2 个人被算作"已经在里面"，外面只剩 6 个可以派。
+
+### 坑（调试这一版踩的）
+
+- 地图名带 `_smith` 后缀：`tutorial_basebuilding_smith.map`。写成 `tutorial_basebuilding`
+  是 `native terrain parse failed`，但界面照样起来，只是没有地形。
+- `--es opponents "soviet:2"` 在**苏联玩家的图**上等于给自己加两个人：6 秒后判"胜利
+  （没有敌方阵营）"，然后 `stepAi` 因为 `matchResult != 0` 停摆，后面所有 AI 日志都没有。
+  电脑席位要选敌对阵营（这张图是 `japan`）。
+- `--ei victory 1`（全歼）也救不了"玩家一方 0 兵 0 建筑"的图，12 秒后照样判负——调试局
+  必须让玩家有兵。
+- 教学图自带敌人：`tutorial_basebuilding` 上的苏军会主动打电脑摆出来的兵，8 个兵活不到
+  一分钟。同一套脚本换到 `tutorial_controls_smith` 才稳定。
+
+**验证图**：`docs/v82_defend.png` —— 指挥教程图的院子：两个探子落在基地边缘（红色血条是
+被回防的人打中的那个），被叫回来的人已经站在房子周围，其余的人还在外面。
+
+### 还没做的
+
+- 退守：现在只攻不撤，打输了也是往前送。
+- 按方向派兵：只按距离挑人，不考虑那个人在哪个方向、路上会不会被截。
+- 驻防与配额还是两套独立判据（院里人够就不发召回），没有统一成"院子里需要几个人"。
+
+---
+
 ## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
 
 **结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，
