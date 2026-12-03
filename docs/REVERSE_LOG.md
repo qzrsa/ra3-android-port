@@ -3993,6 +3993,103 @@ combat: 159 of 2126 instances armed
 
 ---
 
+## V74 — 房间设置：把「开战设置」补成真房间
+
+V73 的大厅只有阵营和地图，等于零售版进房界面的三分之一。这一版按游戏自己的文本
+（`gamestrings.csf` 里的 `参战者 / 队伍 / 颜色 / AI挑战性 / 初始资源 / 游戏速度 /
+超级武器 / 胜利条件`）把房间补齐，并且每一条都必须真的作用到战场上：能显示的开关
+才留，做不到的宁可不放。
+
+### 房间里有什么
+
+- **参战者**：六个座位。1 号永远是你，其余是「电脑 N」或空位。每个电脑带
+  阵营 / 难度 / 队伍三列，本轮设置的正是零售主机逐座位能改的那三项。
+  点座位上的标签就地循环（阵营 → 难度 → 队伍），不再开第二个编辑面板：
+  一台 640×360dp 的横屏塞不下两份状态，而隐藏面板正是「看着是一回事、开战是
+  另一回事」的来源。
+- **战斗规则**：初始资源 5000 / 1 万 / 2 万 / 4 万；游戏速度 慢 / 正常 / 快 / 极快；
+  超级武器 开 / 关。
+- **战役 / 遭遇战**：战役只留你一个座位，阵营由关卡（`camp_a/s/j##`）决定，
+  地图列表只显示有关卡的图；遭遇战才让主机搭阵容。
+- **底部**：当前房间一句话摘要 + 校验失败的原因（没地图 / 没电脑 / 电脑全在自己队里）。
+
+### 规则怎么落到战场上
+
+| 设置 | 落地方式 | 日志证据 |
+| --- | --- | --- |
+| 初始资源 | `Economy.set()`，并 `Rank.set(0)`（RA3 军衔是每局重新挣的） | `match credits 40000, rank reset` |
+| 游戏速度 | `TerrainRenderer.setTimeScale()`，乘在帧 dt 上：移动、采矿、冷却、动作同步变快 | `time scale 1.5` |
+| 超级武器 | 建造表过滤 `*superweapon*`，四格受超级武器门禁的协议显示「禁用」并拒绝施放 | `build list soviet: 39 rows (superweapons hidden)`，`协议 6/6` 下两格「禁用」 |
+| 难度 | 敌军伤害倍率 0.75 / 1.0 / 1.25 / 1.5；开局小队人数 2/3/4/5 | `enemy damage x1.0` |
+| 阵容 | 每个电脑座位投一支该阵营小队（步兵），按环摆放 | `opponents: 6 units in 2 squads (japan:3, allied:3)` |
+| 队伍 | 同队阵营不再互相开火，唯一的敌对判定 `hostile(a,b)` | `teams: 1,1,2` |
+
+`hostile()` 是这一版新加的单一判定点：战斗索敌、溅射、辐射场、冻结/瘫痪类技能、
+点击下令全部走它，所以「队伍」不是某个地方记得检查、另一个地方忘了的装饰。
+
+### 三个真 bug
+
+1. **房间记不住**。V73 只在 `onPause` 写盘，而 `force-stop` 和覆盖安装都不触发
+   pause——重开永远回到旧房间。改成每次 `refresh()` 落盘（扫描完成前不写，
+   免得把「记住的地图」覆盖成空）。重开日志：
+   `room restored: {"campaign":false,"credits":3,"speed":3,"sw":false,...}`
+2. **超级武器开关取反**。写成了 `!campaign || superweapons`，遭遇战永远「开」。
+   界面显示「关」、开战日志却是 `superweapons on`，两个真值打脸才抓出来。
+   现在 `campaign || superweapons`，并保留一行 `startMatch state:` 打印原始值，
+   下次这类错不用靠猜。
+3. **随机对手抽到自己的阵营**。这个引擎的归属是按阵营的，同阵营的电脑不会开火，
+   等于一个不打的「对手」。现在：电脑阵营循环跳过玩家阵营；「随机」优先分发
+   没人用的阵营；万一还是撞上（旧存档、玩家也是随机）就改判并写日志。
+
+顺带修掉两处口径不一致：战役不再继承遭遇战的资金/速度/超武（固定 1 万 / 正常 /
+开，难度才是战役唯一的旋钮）；「2 名对手」改成「2 台电脑」——同队电脑是队友，
+不是对手。全队同盟时开战按钮会拒绝：`电脑都在你的队伍里，至少要有一个敌对队伍`。
+
+### 两个诚实缺席的开关
+
+- **颜色**：模型是按阵营烘焙的贴图，实例数据只有 model/x/y/z/yaw 五个分量，
+  没有逐实例染色通道。做一个只改大厅色块的「颜色」等于骗人。
+- **胜利条件**：战场还没有胜负仲裁（判定谁输、弹结算），现在放这个下拉框只会
+  是装饰。
+
+两者连同做法写在上面，等引擎有了对应能力再补。
+
+### 实测（1080×1920 / density 480，横屏）
+
+```
+match start: skirmish, 苏联 01 · 列宁格勒运河 side soviet (hint 1), pack s01_anim.pak;
+  seats 3, ai 2, credits 40000, speed x1.50, superweapons off, teams 0,1,1, ai damage x1.00
+match credits 40000, rank reset
+time scale 1.5
+match rules: speed x1.5, superweapons off, ai damage x1.00
+build list soviet: 39 rows (superweapons hidden)      ← 开启时是 41 行
+opponents: 6 units in 2 squads (japan:3, allied:3) around -0.037,-0.022 (own structure)
+```
+
+战役（戛纳，直接从大厅开局）：
+
+```
+match start: campaign, 盟军 02 · 戛纳 side allied (hint 0); seats 1, ai 0,
+  credits 10000, speed x1.00, superweapons on, teams 0,1,2, ai damage x1.00
+player team 0 (pinned, hud 0, map majority 1)     ← 地图多数派是苏军，关卡说是盟军
+```
+
+**验证图**：`docs/v74_lobby_room.png`（六座 + 规则齐全的遭遇战房间）、
+`docs/v74_same_team_block.png`（全同盟被拒）、
+`docs/v74_battle_sw_off2.png`（超武关：资金 40000、建造表 39 行）、
+`docs/v74_sw_disabled_rank6.png`（满级下两格协议「禁用」）、
+`docs/v74_campaign.png`（战役只留一个座位、地图只剩关卡图）。
+
+### 还没做的
+
+- 地图缩略图还没有；地图人数上限未知（`.map` 的出生点没有解出来），所以座位上限
+  固定 6，暂不按地图校验。
+- 颜色、胜利条件（见上）。
+- 电脑对手是一支开局小队，不是会造基地、会扩张的 AI。
+- 战场仍没有「返回大厅」按钮，只有系统返回键。
+
+---
+
 ## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
 
 **结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，

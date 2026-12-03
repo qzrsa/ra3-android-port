@@ -25,41 +25,60 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Match setup - the screen retail puts in front of a skirmish.
+ * Match setup - the room screen retail puts in front of a skirmish.
  *
  * <p>Why this exists: the port used to start a battle straight from an intent,
  * so "which side am I" was a launch extra with an arbitrary default, and the
  * renderer had to guess when that extra was missing (see V70-V72 in
  * {@code docs/REVERSE_LOG.md}). Retail has no such guess: the faction is picked
  * when the match is set up, and a campaign mission ships its side with the
- * level. This screen is that step, so {@code pinPlayerTeam} receives a decision
- * the player actually made.
+ * level. This screen is that step.
  *
- * <p>Two modes, because RA3 has two:
+ * <p>What a room contains. The labels are the game's own strings
+ * ({@code gamestrings.csf}: 参战者 / 队伍 / 颜色 / AI挑战性 / 初始资源 /
+ * 游戏速度 / 超级武器), so the screen speaks the same language as the original:
  * <ul>
- *   <li><b>战役</b> - the level decides the side. Campaign maps are named
- *       {@code camp_a##} / {@code camp_s##} / {@code camp_j##}, so the side can
- *       be read off the map instead of asked for; the picker is disabled and
- *       says so.</li>
- *   <li><b>遭遇战</b> - the player picks the side, as in a skirmish lobby.</li>
+ *   <li><b>参战者</b> - six seats. Seat 1 is you; the rest are computers or
+ *       empty. Every computer carries a faction, a team and a difficulty - the
+ *       three columns a retail host sets per seat.</li>
+ *   <li><b>初始资源</b> - 5000 / 10000 / 20000 / 40000.</li>
+ *   <li><b>游戏速度</b> - slow / normal / fast / fastest, applied as a
+ *       simulation time scale rather than by skipping frames.</li>
+ *   <li><b>超级武器</b> - on/off. Off removes the superweapon buildings from
+ *       the build lists and darkens the four gated protocols with 禁用.</li>
+ *   <li><b>队伍</b> - no team or 1..3. Two sides on one team stop being
+ *       hostile to each other, the same rule the original applies.</li>
+ *   <li><b>战役 / 遭遇战</b> - a campaign level fixes the side and hides the
+ *       opponent list; a skirmish lets the host build one.</li>
  * </ul>
  *
- * <p>The map list is whatever is installed in the app's external files
- * directory: every {@code *.big} holding a {@code .map} entry, paired with the
- * model pack whose name matches the map (and {@code Terrain.big}, {@code
- * gamedata.txt} when present). Nothing is hard-coded to the test rig's paths.
+ * <p>The table is the interaction: each chip cycles its own field, so there is
+ * no second screen to keep in sync with the first. On a 640x360dp landscape
+ * display a separate editor panel would not fit anyway, and a hidden panel is
+ * how a room ends up showing one thing and starting another.
+ *
+ * <p>Two retail controls are deliberately absent rather than faked:
+ * <b>颜色</b> needs a per-instance tint channel the model pass does not have
+ * (faction colours are baked into each sheet), and <b>胜利条件</b> needs a
+ * win/lose arbiter the battle does not have yet. Both are listed in the
+ * "还没做的" section of the reverse log instead of being a switch that does
+ * nothing.
  */
 public class MatchSetupActivity extends Activity {
 
     private static final String TAG = "ra3port";
     private static final String PREFS = "match_setup";
+    private static final String PREF_STATE = "state";
+    // Old keys, still read so a player who set up a match before V74 keeps it.
     private static final String PREF_SIDE = "side";
     private static final String PREF_MAP = "map";
     private static final String PREF_CAMPAIGN = "campaign";
+
     /** Archive names that never hold a playable map. */
     private static final String[] NOT_A_MAP = {"terrain.big", "english.big", "audio.big",
             "apt.big", "global.big", "maps.big"};
@@ -80,6 +99,43 @@ public class MatchSetupActivity extends Activity {
             {"camp_s01_leningradcanals_rao", "苏联 01 · 列宁格勒运河", "1"},
     };
 
+    // ------------------------------------------------------------- the room
+
+    static final int MAX_SLOTS = 6;
+    static final int SLOT_EMPTY = 0;
+    static final int SLOT_HUMAN = 1;
+    static final int SLOT_AI = 2;
+    static final int FACTION_RANDOM = 3;
+
+    static final String[] FACTION_LABEL = {"盟军", "苏联", "帝国", "随机"};
+    static final int[] FACTION_COLOR = {0xFF6FA8D6, 0xFFD66A5A, 0xFFD9B45A, 0xFF8C8570};
+    static final String[] DIFFICULTY_LABEL = {"简单", "中等", "困难", "残酷"};
+    /** Damage the computers deal to us, per difficulty. */
+    static final float[] DIFFICULTY_DAMAGE = {0.75f, 1f, 1.25f, 1.5f};
+    /** Units in one computer's opening squad, per difficulty. */
+    static final int[] DIFFICULTY_SQUAD = {2, 3, 4, 5};
+    static final int[] CREDITS = {5000, 10000, 20000, 40000};
+    static final String[] CREDITS_LABEL = {"5千", "1万", "2万", "4万"};
+    static final float[] SPEED_MUL = {0.75f, 1f, 1.25f, 1.5f};
+    static final String[] SPEED_LABEL = {"慢", "正常", "快", "极快"};
+    static final String[] TEAM_LABEL = {"无队", "队伍1", "队伍2", "队伍3"};
+
+    /** One seat at the table. Seat 1 is always the player. */
+    static final class Slot {
+        int kind = SLOT_EMPTY;
+        int faction = FACTION_RANDOM;
+        int team;          // 0 = no team, 1..3 = team number
+        int difficulty = 1;
+
+        boolean ai() {
+            return kind == SLOT_AI;
+        }
+
+        boolean human() {
+            return kind == SLOT_HUMAN;
+        }
+    }
+
     /** One loadable match: a map inside an archive plus the packs it needs. */
     static final class MatchMap {
         File big;
@@ -95,29 +151,42 @@ public class MatchSetupActivity extends Activity {
         String key() {
             return big.getAbsolutePath() + "!" + entry;
         }
+
+        boolean campaignMap() {
+            return sideHint >= 0;
+        }
     }
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final List<MatchMap> maps = new ArrayList<>();
-    private final List<TextView[]> sideCards = new ArrayList<>();
     private final List<View> mapRows = new ArrayList<>();
+    private final List<MatchMap> mapOrder = new ArrayList<>();
     private final List<View> modeButtons = new ArrayList<>();
 
+    private LinearLayout slotBox;
+    private LinearLayout rulesBox;
+    private TextView infoBox;
     private LinearLayout mapColumn;
     private ScrollView mapScroll;
-    /** Row the list was last scrolled to, so a refresh does not fight the finger. */
-    private MatchMap scrolledFor;
     private TextView status;
     private TextView selection;
     private TextView startLabel;
     private View startPlate;
 
-    private String side = Player.side();
-    private boolean campaign = true;
+    /** Row the list was last scrolled to, so a refresh does not fight the finger. */
+    private MatchMap scrolledFor;
     private MatchMap selected;
     /** Archive key of the last match, applied once the scan lands. */
     private String rememberedKey;
+
+    private final Slot[] slots = new Slot[MAX_SLOTS];
+    private boolean campaign = true;
+    private int creditsIdx = 1;    // 10000
+    private int speedIdx = 1;      // normal
+    private boolean superweapons = true;
+
+    // ------------------------------------------------------------------ life
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -132,12 +201,18 @@ public class MatchSetupActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-        final SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-        side = p.getString(PREF_SIDE, Player.side());
-        campaign = p.getBoolean(PREF_CAMPAIGN, true);
-        rememberedKey = p.getString(PREF_MAP, null);
+        for (int i = 0; i < MAX_SLOTS; ++i) slots[i] = new Slot();
+        slots[0].kind = SLOT_HUMAN;
+        slots[0].faction = Math.max(0, Player.indexOf(Player.side()));
+        restoreState();
         buildUi();
         scanAsync();
+    }
+
+    @Override
+    protected void onPause() {
+        saveState();
+        super.onPause();
     }
 
     @Override
@@ -156,12 +231,15 @@ public class MatchSetupActivity extends Activity {
         final FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF0B0C08);
 
-        final int cw = (int) (sw * 0.94f);
-        final int ch = (int) (sh * 0.90f);
+        final int cw = (int) (sw * 0.95f);
+        // 0.86 rather than 0.92: the test rig draws its own CPU/FPS overlay
+        // over the top-left corner of the screen, and at 0.94 the room title
+        // sat underneath it. A centred console at 0.86 clears it and still
+        // leaves the table room to breathe.
+        final int ch = (int) (sh * 0.86f);
         final LinearLayout console = new LinearLayout(this);
         console.setOrientation(LinearLayout.VERTICAL);
-        final int pad = px(20);
-        console.setPadding(pad, pad, pad, pad);
+        console.setPadding(px(16), px(10), px(16), px(10));
         console.setBackground(HudSkin.panel(cw, ch, d, HudSkin.STRIPES_LEFT | HudSkin.RIVETS));
         final FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(cw, ch);
         clp.gravity = Gravity.CENTER;
@@ -172,15 +250,15 @@ public class MatchSetupActivity extends Activity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         final TextView title = new TextView(this);
-        title.setText("红警 3 · 开战设置");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
+        title.setText("红警 3 · 战斗设置");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         title.setTextColor(HudSkin.BRASS_LIT);
         header.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         status = new TextView(this);
         status.setText("正在扫描资源…");
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
         status.setTextColor(HudSkin.BRASS_DIM);
         status.setGravity(Gravity.END);
         status.setMaxLines(1);
@@ -193,12 +271,12 @@ public class MatchSetupActivity extends Activity {
         rule.setBackgroundColor(0x66DCC98C);
         final LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, px(1)));
-        rlp.topMargin = px(8);
-        rlp.bottomMargin = px(10);
+        rlp.topMargin = px(5);
+        rlp.bottomMargin = px(6);
         console.addView(rule, rlp);
 
-        // Body: sides on the left, maps on the right - the same split the
-        // lobby uses, and the same order the player thinks in.
+        // Body: the table on the left, the map and the rules on the right -
+        // the same split the original lobby uses.
         final LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.HORIZONTAL);
         console.addView(body, new LinearLayout.LayoutParams(
@@ -207,26 +285,44 @@ public class MatchSetupActivity extends Activity {
         final LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         final LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 0.36f);
-        llp.rightMargin = px(14);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0.50f);
+        llp.rightMargin = px(12);
         body.addView(left, llp);
 
-        left.addView(sectionLabel("你的阵营"));
-        for (int t = 0; t < Player.LABELS.length; ++t) {
-            left.addView(sideCard(t), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        }
-        final TextView note = new TextView(this);
-        note.setText("战役关卡由地图决定阵营，不能改；遭遇战可以。");
-        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
-        note.setTextColor(HudSkin.BRASS_DIM);
-        note.setPadding(0, px(6), 0, 0);
-        left.addView(note);
+        left.addView(sectionLabel("参战者"));
+        slotBox = new LinearLayout(this);
+        slotBox.setOrientation(LinearLayout.VERTICAL);
+        left.addView(slotBox);
+
+        final LinearLayout seatActions = new LinearLayout(this);
+        seatActions.setOrientation(LinearLayout.HORIZONTAL);
+        final LinearLayout.LayoutParams salp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, px(22));
+        salp.topMargin = px(3);
+        left.addView(seatActions, salp);
+        seatActions.addView(smallButton("+ 电脑", v -> addAi()),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        final TextView del = smallButton("− 移除", v -> removeLastAi());
+        final LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        dlp.leftMargin = px(4);
+        seatActions.addView(del, dlp);
+
+        final TextView hint = new TextView(this);
+        hint.setText("点阵营 / 难度 / 队伍标签切换。战役关卡由地图决定阵营。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+        hint.setTextColor(0xFF6F6A52);
+        hint.setPadding(px(2), px(4), 0, 0);
+        left.addView(hint);
+
+        // (The briefing block lives in the right column, above the rules:
+        // the seat table needs every pixel it can get, and a two-line panel
+        // under six seats was being squeezed to one clipped line.)
 
         final LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         body.addView(right, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.MATCH_PARENT, 0.64f));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0.50f));
         right.addView(sectionLabel("地图"));
         mapScroll = new ScrollView(this);
         mapColumn = new LinearLayout(this);
@@ -235,39 +331,58 @@ public class MatchSetupActivity extends Activity {
         right.addView(mapScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // The room's own briefing: what the match will actually be, built
+        // from the same state the intent is, so the two cannot disagree.
+        infoBox = new TextView(this);
+        infoBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        infoBox.setTextColor(HudSkin.BRASS_DIM);
+        infoBox.setLineSpacing(px(1), 1f);
+        infoBox.setPadding(px(7), px(5), px(7), px(5));
+        infoBox.setBackground(plate(0x10000000, 0x2EDCC98C));
+        final LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = px(5);
+        ilp.bottomMargin = px(4);
+        right.addView(infoBox, ilp);
+
+        right.addView(sectionLabel("战斗规则"));
+        rulesBox = new LinearLayout(this);
+        rulesBox.setOrientation(LinearLayout.VERTICAL);
+        right.addView(rulesBox);
+
         // Footer: mode on the left, the one action that matters on the right.
         final LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         final LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        flp.topMargin = px(12);
+        flp.topMargin = px(6);
         console.addView(footer, flp);
 
         final LinearLayout modes = new LinearLayout(this);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         footer.addView(modes, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
         modes.addView(modeChip("战役", true));
         modes.addView(modeChip("遭遇战", false));
         final TextView dev = new TextView(this);
         dev.setText("开发工具");
-        dev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        dev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
         dev.setTextColor(0xFF6F6A52);
-        dev.setPadding(px(10), px(7), px(10), px(7));
+        dev.setPadding(px(8), px(6), px(8), px(6));
         dev.setOnClickListener(v -> startActivity(
                 new Intent(this, com.qzrsa.ra3port.MainActivity.class)));
         modes.addView(dev);
 
         selection = new TextView(this);
-        selection.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        selection.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
         selection.setTextColor(HudSkin.BRASS_DIM);
         selection.setGravity(Gravity.CENTER_VERTICAL);
         footer.addView(selection, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
 
         startPlate = startButton();
-        footer.addView(startPlate, new LinearLayout.LayoutParams(px(190), px(42)));
+        footer.addView(startPlate, new LinearLayout.LayoutParams(px(150), px(36)));
 
         setContentView(root);
         refresh();
@@ -276,85 +391,280 @@ public class MatchSetupActivity extends Activity {
     private TextView sectionLabel(String text) {
         final TextView v = new TextView(this);
         v.setText(text);
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
         v.setTypeface(null, android.graphics.Typeface.BOLD);
         v.setTextColor(HudSkin.BRASS);
-        v.setPadding(px(2), 0, 0, px(5));
+        v.setPadding(px(2), px(2), 0, px(3));
         return v;
-    }
-
-    /**
-     * One faction card. Selected state is a lit label plus a faction-coloured
-     * rule, the same two marks the build tabs use - one language for "this is
-     * the active one" across the whole HUD.
-     */
-    private View sideCard(final int team) {
-        final LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(px(12), px(6), px(10), px(6));
-
-        final TextView name = new TextView(this);
-        name.setText(Player.LABELS[team]);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        name.setTypeface(null, android.graphics.Typeface.BOLD);
-        card.addView(name);
-
-        final TextView sub = new TextView(this);
-        sub.setText(TEAM_TAG[team]);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
-        card.addView(sub);
-
-        final View accent = new View(this);
-        final GradientDrawable g = new GradientDrawable();
-        g.setCornerRadius(px(2));
-        g.setColor(TEAM_COLOR[team]);
-        accent.setBackground(g);
-        final LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(2, px(2)));
-        alp.topMargin = px(3);
-        card.addView(accent, alp);
-
-        card.setOnClickListener(v -> {
-            if (campaign) {
-                status.setText("战役模式下阵营由关卡决定，切到「遭遇战」才可选");
-                return;
-            }
-            side = Player.SIDES[team];
-            refresh();
-        });
-        sideCards.add(new TextView[]{name, sub});
-        return card;
     }
 
     private View modeChip(final String text, final boolean isCampaign) {
         final TextView chip = new TextView(this);
         chip.setText(text);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
         chip.setTypeface(null, android.graphics.Typeface.BOLD);
         chip.setGravity(Gravity.CENTER);
-        chip.setPadding(px(16), px(7), px(16), px(7));
-        chip.setOnClickListener(v -> {
-            campaign = isCampaign;
-            refresh();
-        });
+        chip.setPadding(px(14), px(5), px(14), px(5));
+        chip.setOnClickListener(v -> setCampaign(isCampaign));
         modeButtons.add(chip);
         return chip;
     }
 
     private View startButton() {
         final FrameLayout plate = new FrameLayout(this);
-        plate.setBackground(HudSkin.button(px(190), px(42),
+        plate.setBackground(HudSkin.button(px(150), px(36),
                 getResources().getDisplayMetrics().density, HudSkin.STRIPES_TOP));
         startLabel = new TextView(this);
         startLabel.setText("开 战");
-        startLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        startLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         startLabel.setTypeface(null, android.graphics.Typeface.BOLD);
         startLabel.setGravity(Gravity.CENTER);
         plate.addView(startLabel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         plate.setOnClickListener(v -> startMatch());
         return plate;
+    }
+
+    // ------------------------------------------------------------- the seats
+
+    /**
+     * Rebuilt on every change. Six seats is small enough that diffing them
+     * would cost more code than it saves; what matters is that one state (the
+     * {@link Slot} array) drives the table, the footer and the intent, so a tap
+     * can never leave two of them disagreeing.
+     */
+    private void rebuildSlots() {
+        slotBox.removeAllViews();
+        final int count = campaign ? 1 : MAX_SLOTS;
+        for (int i = 0; i < count; ++i) {
+            slotBox.addView(slotRow(i), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, px(22)));
+        }
+        if (campaign) {
+            final TextView note = new TextView(this);
+            note.setText("战役只有你一个；切到「遭遇战」才能加电脑。");
+            note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+            note.setTextColor(HudSkin.BRASS_DIM);
+            note.setPadding(px(2), px(3), 0, 0);
+            slotBox.addView(note);
+        }
+    }
+
+    private View slotRow(final int index) {
+        final Slot s = slots[index];
+        final boolean empty = s.kind == SLOT_EMPTY;
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(px(5), 0, px(3), 0);
+        row.setBackground(plate(0x12000000, 0x2EDCC98C));
+
+        final TextView num = new TextView(this);
+        num.setText(String.valueOf(index + 1));
+        num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+        num.setTextColor(empty ? 0xFF4F4B3C : HudSkin.BRASS_DIM);
+        row.addView(num, new LinearLayout.LayoutParams(px(14),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView name = new TextView(this);
+        name.setText(s.human() ? "你" : s.ai() ? "电脑 " + index : "空位");
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        name.setTypeface(null, empty ? android.graphics.Typeface.NORMAL
+                : android.graphics.Typeface.BOLD);
+        name.setTextColor(empty ? 0xFF6F6A52 : HudSkin.BRASS_LIT);
+        row.addView(name, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (empty) {
+            final TextView hint = new TextView(this);
+            hint.setText("可加入电脑");
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+            hint.setTextColor(0xFF4F4B3C);
+            row.addView(hint);
+            row.setOnClickListener(v -> addAiAt(index));
+            return row;
+        }
+
+        // The faction shown is the level's when a campaign fixes it, otherwise
+        // the seat's own pick. Cycling is disabled where the level decides.
+        final int shownFaction = campaign ? campaignSide() : s.faction;
+        final TextView faction = seatChip(FACTION_LABEL[shownFaction],
+                FACTION_COLOR[shownFaction], !campaign);
+        if (!campaign) {
+            faction.setOnClickListener(v -> {
+                s.faction = nextAiFaction(s.faction);
+                refresh();
+            });
+        }
+        row.addView(faction);
+
+        if (s.ai()) {
+            final TextView difficulty = seatChip(DIFFICULTY_LABEL[s.difficulty],
+                    0xFFC9B27A, true);
+            difficulty.setOnClickListener(v -> {
+                s.difficulty = (s.difficulty + 1) % DIFFICULTY_LABEL.length;
+                refresh();
+            });
+            row.addView(difficulty);
+        } else if (campaign) {
+            // Campaign difficulty is the level's difficulty setting; the same
+            // three retail steps, and it scales enemy damage in the battle.
+            final TextView difficulty = seatChip(DIFFICULTY_LABEL[s.difficulty],
+                    0xFFC9B27A, true);
+            difficulty.setOnClickListener(v -> {
+                s.difficulty = (s.difficulty + 1) % DIFFICULTY_LABEL.length;
+                refresh();
+            });
+            row.addView(difficulty);
+        }
+
+        if (!campaign) {
+            final TextView team = seatChip(TEAM_LABEL[s.team],
+                    s.team == 0 ? 0xFF8C8570 : 0xFFA8C08A, true);
+            team.setOnClickListener(v -> {
+                s.team = (s.team + 1) % TEAM_LABEL.length;
+                refresh();
+            });
+            row.addView(team);
+        }
+        return row;
+    }
+
+    /**
+     * Cycles a computer's faction, skipping the player's own. A same-side seat
+     * is not an opponent in this engine - hostility is per faction, so an AI on
+     * our side would simply be an ally - and offering it as "对手" would make
+     * the seat count a lie. "随机" is still in the cycle; the roll also avoids
+     * our side.
+     */
+    private int nextAiFaction(int current) {
+        final int mine = slots[0].faction;
+        int f = current;
+        for (int i = 0; i < FACTION_LABEL.length; ++i) {
+            f = (f + 1) % FACTION_LABEL.length;
+            if (f == FACTION_RANDOM || f != mine) return f;
+        }
+        return current;
+    }
+
+    /** A small tappable tag inside a seat row. */
+    private TextView seatChip(String text, int color, boolean tappable) {
+        final TextView chip = new TextView(this);
+        chip.setText(text);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        chip.setTextColor(color);
+        chip.setPadding(px(5), px(1), px(5), px(1));
+        if (tappable) chip.setBackground(plate(0x1C000000, 0x33DCC98C));
+        return chip;
+    }
+
+    private TextView smallButton(String text, View.OnClickListener click) {
+        final TextView b = new TextView(this);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        b.setGravity(Gravity.CENTER);
+        b.setTextColor(HudSkin.BRASS_DIM);
+        b.setBackground(plate(0x14000000, 0x33DCC98C));
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    private void addAi() {
+        for (int i = 1; i < MAX_SLOTS; ++i) {
+            if (slots[i].kind == SLOT_EMPTY) {
+                addAiAt(i);
+                return;
+            }
+        }
+        status.setText("六个位置都满了");
+    }
+
+    private void addAiAt(int index) {
+        if (index <= 0 || index >= MAX_SLOTS || campaign) return;
+        final Slot s = new Slot();
+        s.kind = SLOT_AI;
+        s.faction = FACTION_RANDOM;
+        s.difficulty = 1;
+        slots[index] = s;
+        refresh();
+    }
+
+    /** Removes the highest computer seat, closing the gap the way retail does. */
+    private void removeLastAi() {
+        for (int i = MAX_SLOTS - 1; i >= 1; --i) {
+            if (!slots[i].ai()) continue;
+            for (int j = i; j < MAX_SLOTS - 1; ++j) slots[j] = slots[j + 1];
+            slots[MAX_SLOTS - 1] = new Slot();
+            refresh();
+            return;
+        }
+        status.setText("没有可以移除的电脑");
+    }
+
+    // ----------------------------------------------------------------- rules
+
+    private LinearLayout chipRow(String label, String[] options, int chosen, Picker onPick) {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+        l.setTextColor(HudSkin.BRASS_DIM);
+        row.addView(l, new LinearLayout.LayoutParams(px(40),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < options.length; ++i) {
+            final int pick = i;
+            final TextView chip = ruleChip(options[i], i == chosen, v -> onPick.pick(pick));
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, px(21), 1f);
+            lp.rightMargin = px(3);
+            row.addView(chip, lp);
+        }
+        return row;
+    }
+
+    private TextView ruleChip(String text, boolean on, View.OnClickListener click) {
+        final TextView chip = new TextView(this);
+        chip.setText(text);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        chip.setTypeface(null, on ? android.graphics.Typeface.BOLD
+                : android.graphics.Typeface.NORMAL);
+        chip.setGravity(Gravity.CENTER);
+        chip.setTextColor(on ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
+        chip.setBackground(on ? plate(0x2EFFE9AE, 0x88FFE9AE)
+                : plate(0x10000000, 0x2EDCC98C));
+        chip.setOnClickListener(click);
+        return chip;
+    }
+
+    private interface Picker {
+        void pick(int index);
+    }
+
+    private void rebuildRules() {
+        rulesBox.removeAllViews();
+        if (campaign) {
+            final TextView note = new TextView(this);
+            note.setText("战役：资金、速度与超级武器由关卡决定。");
+            note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+            note.setTextColor(0xFF6F6A52);
+            note.setPadding(px(2), 0, 0, 0);
+            rulesBox.addView(note);
+            return;
+        }
+        rulesBox.addView(chipRow("资源", CREDITS_LABEL, creditsIdx, i -> {
+            creditsIdx = i;
+            refresh();
+        }));
+        rulesBox.addView(chipRow("速度", SPEED_LABEL, speedIdx, i -> {
+            speedIdx = i;
+            refresh();
+        }));
+        rulesBox.addView(chipRow("超武", new String[]{"开", "关"}, superweapons ? 0 : 1,
+                i -> {
+                    superweapons = i == 0;
+                    refresh();
+                }));
     }
 
     // ------------------------------------------------------------------ scan
@@ -509,47 +819,77 @@ public class MatchSetupActivity extends Activity {
     private void applyScan(File dir, List<MatchMap> found) {
         maps.clear();
         maps.addAll(found);
-        mapColumn.removeAllViews();
-        mapRows.clear();
-        for (MatchMap m : maps) {
-            mapColumn.addView(mapRow(m), new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-        if (maps.isEmpty()) {
-            final TextView empty = new TextView(this);
-            empty.setText("没有找到可用的地图。\n\n把 Maps*.big（或别的含 .map 的 .big）、Terrain.big、\n"
-                    + "模型包 *.pak 和 gamedata.txt 放进：\n"
-                    + (dir == null ? "（无外部目录）" : dir.getAbsolutePath()));
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-            empty.setTextColor(0xFFC86A5A);
-            empty.setPadding(px(6), px(6), px(6), px(6));
-            mapColumn.addView(empty);
-            status.setText("未找到地图");
-        } else {
-            status.setText(String.format(Locale.US, "本机 %d 张地图 · %s",
-                    maps.size(), dir == null ? "" : dir.getName()));
-        }
         if (rememberedKey != null) {
             markRemembered(rememberedKey);
             rememberedKey = null;
         }
-        if (selected == null) selected = maps.isEmpty() ? null : maps.get(0);
+        if (selected == null || !mapVisible(selected)) {
+            selected = firstVisible();
+        }
+        if (maps.isEmpty()) {
+            status.setText("未找到地图");
+        } else {
+            int camp = 0;
+            for (MatchMap m : maps) if (m.campaignMap()) ++camp;
+            status.setText(String.format(Locale.US, "本机 %d 张地图 · 战役 %d · %s",
+                    maps.size(), camp, dir == null ? "" : dir.getName()));
+        }
+        scrolledFor = null;
+        rebuildMapList();
         refresh();
+    }
+
+    private boolean mapVisible(MatchMap m) {
+        // Campaign missions are the maps that name their side. A tutorial map
+        // has no side to lock and no mission briefing, so it stays in the
+        // skirmish list instead of pretending to be a campaign level.
+        return !campaign || m.campaignMap();
+    }
+
+    private MatchMap firstVisible() {
+        for (MatchMap m : maps) {
+            if (mapVisible(m)) return m;
+        }
+        return null;
+    }
+
+    private void rebuildMapList() {
+        mapColumn.removeAllViews();
+        mapRows.clear();
+        mapOrder.clear();
+        for (MatchMap m : maps) {
+            if (!mapVisible(m)) continue;
+            mapOrder.add(m);
+            mapColumn.addView(mapRow(m), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        if (mapColumn.getChildCount() == 0) {
+            final TextView empty = new TextView(this);
+            empty.setText(maps.isEmpty()
+                    ? "没有找到可用的地图。\n\n把 Maps*.big（或别的含 .map 的 .big）、Terrain.big、\n"
+                    + "模型包 *.pak 和 gamedata.txt 放进应用的外部目录。"
+                    : "这张模式下没有可用的地图。\n战役需要 camp_a## / camp_s## / camp_j## 关卡；"
+                    + "教程图切到「遭遇战」可以玩。");
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+            empty.setTextColor(0xFFC86A5A);
+            empty.setPadding(px(6), px(4), px(6), px(4));
+            mapColumn.addView(empty);
+        }
     }
 
     private View mapRow(final MatchMap m) {
         final LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(px(10), px(6), px(10), px(6));
+        row.setPadding(px(7), px(4), px(7), px(4));
 
         final TextView name = new TextView(this);
         name.setText(m.label);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         name.setTypeface(null, android.graphics.Typeface.BOLD);
         row.addView(name);
 
         final TextView meta = new TextView(this);
-        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f);
         meta.setText(String.format(Locale.US, "%s · %s · %.1f MB · %s",
                 m.sideHint >= 0 ? Player.LABELS[m.sideHint] + "（关卡）" : "阵营未指定",
                 m.big.getName(), m.bytes / 1048576f,
@@ -558,6 +898,7 @@ public class MatchSetupActivity extends Activity {
 
         row.setOnClickListener(v -> {
             selected = m;
+            if (campaign && m.sideHint >= 0) slots[0].faction = m.sideHint;
             refresh();
         });
         mapRows.add(row);
@@ -576,37 +917,74 @@ public class MatchSetupActivity extends Activity {
 
     // ----------------------------------------------------------------- state
 
+    /** The side a campaign level fixes; the seat's pick when there is none. */
+    private int campaignSide() {
+        return selected != null && selected.sideHint >= 0 ? selected.sideHint : slots[0].faction;
+    }
+
+    private void setCampaign(boolean on) {
+        if (campaign == on) return;
+        campaign = on;
+        if (campaign) {
+            if (selected != null && !mapVisible(selected)) selected = firstVisible();
+            if (selected != null && selected.campaignMap()) slots[0].faction = selected.sideHint;
+        }
+        scrolledFor = null;
+        rebuildMapList();
+        refresh();
+    }
+
+    /**
+     * Resolves "随机" for a seat, the way retail rolls it at match start.
+     * {@code avoid} keeps a computer roll off the player's own side: a seat
+     * that resolves to our faction would be an ally, not an opponent.
+     */
+    private int resolveFaction(Slot s, Random rnd, int avoid) {
+        if (s.faction != FACTION_RANDOM) return s.faction;
+        int f = rnd.nextInt(3);
+        while (avoid >= 0 && f == avoid) f = rnd.nextInt(3);
+        return f;
+    }
+
+    private int aiCount() {
+        int n = 0;
+        for (int i = 1; i < MAX_SLOTS; ++i) if (slots[i].ai()) ++n;
+        return n;
+    }
+
+    /**
+     * True when at least one computer is not on the player's team. A seat can
+     * only be known to be friendly when both sides name a team and the numbers
+     * match; "no team" is a group of its own, so it still counts as hostile
+     * until the factions are rolled.
+     */
+    private boolean hasEnemySeat() {
+        final int mine = slots[0].team;
+        for (int i = 1; i < MAX_SLOTS; ++i) {
+            if (!slots[i].ai()) continue;
+            if (mine > 0 && slots[i].team == mine) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /** Why 开战 is unavailable, or null when the room is ready. */
+    private String problem() {
+        if (selected == null) return "先选一张地图";
+        if (campaign) {
+            return selected.campaignMap() ? null : "战役需要一张关卡地图";
+        }
+        if (aiCount() == 0) return "遭遇战至少要加一台电脑";
+        // Two computers in our own team, and no other seat, would start a
+        // match nobody can win: the room must contain at least one side the
+        // player is actually hostile to.
+        return hasEnemySeat() ? null : "电脑都在你的队伍里，至少要有一个敌对队伍";
+    }
+
     private void refresh() {
-        // Which side this match will hand the renderer: the level's own in
-        // campaign mode, the player's pick otherwise.
-        final int team;
-        if (campaign && selected != null && selected.sideHint >= 0) {
-            team = selected.sideHint;
-        } else {
-            team = Math.max(0, Player.indexOf(side));
-        }
-
-        for (int t = 0; t < sideCards.size(); ++t) {
-            final boolean on = t == team;
-            final TextView name = sideCards.get(t)[0];
-            final TextView sub = sideCards.get(t)[1];
-            name.setTextColor(on ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
-            name.setText(on ? Player.LABELS[t] + " · 你的军队" : Player.LABELS[t]);
-            sub.setTextColor(on ? HudSkin.BRASS : 0xFF6F6A52);
-            // Campaign locks the picker without hiding it: the player should
-            // still see which side the mission gives them.
-            final View card = (View) name.getParent();
-            final boolean dimmed = campaign && card != null;
-            card.setAlpha(dimmed ? 0.72f : 1f);
-        }
-
-        for (int i = 0; i < mapRows.size(); ++i) {
-            final View row = mapRows.get(i);
-            final boolean on = maps.get(i) == selected;
-            final TextView name = (TextView) ((ViewGroup) row).getChildAt(0);
-            name.setTextColor(on ? HudSkin.BRASS_LIT : HudSkin.BRASS);
-            row.setBackground(on ? plate(0x33FFE9AE, 0x66FFE9AE) : null);
-        }
+        rebuildSlots();
+        rebuildRules();
+        refreshInfo();
 
         for (int i = 0; i < modeButtons.size(); ++i) {
             final TextView chip = (TextView) modeButtons.get(i);
@@ -615,37 +993,208 @@ public class MatchSetupActivity extends Activity {
             chip.setBackground(on ? plate(0x2EFFE9AE, 0x88FFE9AE) : null);
         }
 
+        for (int i = 0; i < mapRows.size(); ++i) {
+            final View row = mapRows.get(i);
+            final boolean on = mapOrder.get(i) == selected;
+            final TextView name = (TextView) ((ViewGroup) row).getChildAt(0);
+            name.setTextColor(on ? HudSkin.BRASS_LIT : HudSkin.BRASS);
+            row.setBackground(on ? plate(0x33FFE9AE, 0x66FFE9AE) : null);
+        }
+
         if (selected != null && selected != scrolledFor) {
             scrolledFor = selected;
-            final int idx = maps.indexOf(selected);
+            final int idx = mapOrder.indexOf(selected);
             if (idx >= 0 && idx < mapRows.size()) {
                 final View row = mapRows.get(idx);
                 mapScroll.post(() -> mapScroll.smoothScrollTo(0,
-                        Math.max(0, row.getTop() - px(10))));
+                        Math.max(0, row.getTop() - px(8))));
             }
         }
 
+        final String why = problem();
         if (selection != null) {
-            if (selected == null) {
-                selection.setText("先选一张地图");
-            } else {
-                selection.setText(String.format(Locale.US, "%s · %s · %s",
-                        campaign ? "战役" : "遭遇战", Player.LABELS[team], selected.label));
-            }
+            selection.setText(why != null ? why : summary());
         }
         if (startPlate != null) {
-            final boolean ready = selected != null;
+            final boolean ready = why == null;
             startPlate.setAlpha(ready ? 1f : 0.5f);
-            startPlate.setEnabled(ready);
+            startPlate.setEnabled(true);
             startLabel.setTextColor(ready ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
         }
+        // Written here rather than only in onPause: force-stop and an app
+        // update both kill the process without a pause callback, and a room
+        // that forgets the seats it was just given is worse than a few extra
+        // preference writes. Nothing is saved before the scan lands, so the
+        // remembered map key is not overwritten with "none".
+        if (selected != null) saveState();
+    }
+
+    /**
+     * The briefing block under the table: what the room will hand the battle.
+     * It reads the same state the intent is built from, so the two cannot
+     * disagree - the panel is a view of the room, not a second description of
+     * it.
+     */
+    private void refreshInfo() {
+        if (infoBox == null) return;
+        if (selected == null) {
+            infoBox.setText("还没有选地图。");
+            return;
+        }
+        // Two lines, because a full table leaves the left column about that
+        // much room. Everything here is derived from the same state the intent
+        // is built from, so the panel cannot promise a match the battle will
+        // not start.
+        final StringBuilder s = new StringBuilder();
+        if (campaign) {
+            final int side = campaignSide();
+            s.append("关卡　").append(selected.label).append('\n')
+                    .append("阵营　").append(side >= 0 ? Player.LABELS[side] : "?")
+                    .append("（关卡决定） · 难度 ").append(DIFFICULTY_LABEL[slots[0].difficulty])
+                    .append(" 敌军伤害 ×").append(DIFFICULTY_DAMAGE[slots[0].difficulty]);
+        } else {
+            s.append("电脑　");
+            if (aiCount() == 0) {
+                s.append("还没加电脑");
+            } else {
+                boolean first = true;
+                for (int i = 1; i < MAX_SLOTS; ++i) {
+                    final Slot a = slots[i];
+                    if (!a.ai()) continue;
+                    s.append(first ? "" : "、").append("电脑").append(i).append(' ')
+                            .append(a.faction == FACTION_RANDOM
+                                    ? "随机" : shortFaction(a.faction))
+                            .append('×').append(DIFFICULTY_SQUAD[a.difficulty]);
+                    first = false;
+                }
+            }
+            s.append('\n')
+                    .append("规则　").append(CREDITS_LABEL[creditsIdx])
+                    .append(" · ").append(SPEED_LABEL[speedIdx])
+                    .append(" · 超武").append(superweapons ? "开" : "关")
+                    .append(" · 队伍 ").append(teamSummary());
+        }
+        infoBox.setText(s);
+    }
+
+    private static String shortFaction(int faction) {
+        return faction >= 0 && faction < 3 ? Player.LABELS[faction].substring(0, 1) : "?";
+    }
+
+    /** Which sides share a team, in the room as it stands. */
+    private String teamSummary() {
+        final StringBuilder s = new StringBuilder();
+        for (int f = 0; f < 3; ++f) {
+            int team = -1;
+            if (f == slots[0].faction && slots[0].team > 0) team = slots[0].team;
+            for (int i = 1; i < MAX_SLOTS && team < 0; ++i) {
+                if (slots[i].ai() && slots[i].faction == f && slots[i].team > 0) {
+                    team = slots[i].team;
+                }
+            }
+            if (team > 0) {
+                s.append(s.length() == 0 ? "" : "/")
+                        .append(shortFaction(f)).append(team);
+            }
+        }
+        return s.length() == 0 ? "各自为战" : s.toString();
+    }
+
+    /** One line describing the match that 开战 would start. */
+    private String summary() {        if (campaign) {
+            final int side = campaignSide();
+            return String.format(Locale.US, "战役 · %s · %s · 难度 %s",
+                    side >= 0 ? Player.LABELS[side] : "?",
+                    selected.label, DIFFICULTY_LABEL[slots[0].difficulty]);
+        }
+        final Slot me = slots[0];
+        return String.format(Locale.US, "遭遇战 · %s · %d 台电脑 · %s · %s · 超武%s",
+                me.faction == FACTION_RANDOM ? "随机" : FACTION_LABEL[me.faction],
+                aiCount(), CREDITS_LABEL[creditsIdx], SPEED_LABEL[speedIdx],
+                superweapons ? "开" : "关");
     }
 
     private void startMatch() {
-        if (selected == null) return;
-        final int team = campaign && selected.sideHint >= 0
-                ? selected.sideHint
-                : Math.max(0, Player.indexOf(side));
+        final String why = problem();
+        if (why != null) {
+            status.setText(why);
+            return;
+        }
+        final Random rnd = new Random();
+        Log.i(TAG, "startMatch state: campaign=" + campaign + " creditsIdx=" + creditsIdx
+                + " speedIdx=" + speedIdx + " superweapons=" + superweapons);
+        final int team = campaign ? campaignSide() : resolveFaction(slots[0], rnd, -1);
+
+        // Opponent squads: one per computer seat, sized by its difficulty.
+        final StringBuilder opponents = new StringBuilder();
+        final int[] factionTeam = {-1, -1, -1};
+        int hardest = 0;
+        if (!campaign) {
+            // A faction can only be one side in this engine, so two computers
+            // rolling the same side would merge into one force. "Random" hands
+            // out the factions nobody has yet, and an explicit pick that
+            // collides with the player's side is moved rather than started as
+            // an "opponent" that never fires.
+            final boolean[] usedFaction = {false, false, false};
+            usedFaction[team] = true;
+            for (int i = 1; i < MAX_SLOTS; ++i) {
+                final Slot s = slots[i];
+                if (!s.ai()) continue;
+                int f;
+                if (s.faction != FACTION_RANDOM) {
+                    f = s.faction;
+                } else {
+                    int chosen = -1;
+                    int free = 0;
+                    for (int k = 0; k < 3; ++k) if (!usedFaction[k]) ++free;
+                    if (free > 0) {
+                        int pick = rnd.nextInt(free);
+                        for (int k = 0; k < 3; ++k) {
+                            if (usedFaction[k]) continue;
+                            if (pick-- == 0) { chosen = k; break; }
+                        }
+                    }
+                    if (chosen < 0) {
+                        do { chosen = rnd.nextInt(3); } while (chosen == team);
+                    }
+                    f = chosen;
+                }
+                if (f == team) {
+                    int alt = rnd.nextInt(3);
+                    while (alt == team) alt = rnd.nextInt(3);
+                    Log.i(TAG, "seat " + (i + 1) + " shares the player's side "
+                            + Player.SIDES[team] + "; moved to " + Player.SIDES[alt]);
+                    f = alt;
+                }
+                usedFaction[f] = true;
+                opponents.append(opponents.length() == 0 ? "" : ",")
+                        .append(Player.SIDES[f]).append(':')
+                        .append(DIFFICULTY_SQUAD[s.difficulty]);
+                hardest = Math.max(hardest, s.difficulty);
+                if (s.team > 0) {
+                    // Same faction on two different teams cannot be expressed:
+                    // allegiance is per faction in this engine. First seat wins
+                    // and the log says so rather than silently picking one.
+                    if (factionTeam[f] >= 0 && factionTeam[f] != s.team) {
+                        Log.i(TAG, "team conflict on " + Player.SIDES[f]
+                                + " (seat " + (i + 1) + " wants " + s.team
+                                + ", already team " + factionTeam[f] + ")");
+                    } else {
+                        factionTeam[f] = s.team;
+                    }
+                }
+            }
+            // The player's own team, and the default for sides with no seat:
+            // everyone on their own team unless the room said otherwise.
+            final int mine = slots[0].team;
+            if (mine > 0) factionTeam[team] = mine;
+        }
+        final StringBuilder teams = new StringBuilder();
+        for (int f = 0; f < 3; ++f) {
+            final int t = factionTeam[f] > 0 ? factionTeam[f] : f;
+            teams.append(teams.length() == 0 ? "" : ",").append(t);
+        }
+
         final Intent i = new Intent(this, TerrainViewerActivity.class);
         i.putExtra(TerrainViewerActivity.EXTRA_BIGPATH, selected.big.getAbsolutePath());
         i.putExtra(TerrainViewerActivity.EXTRA_MAPNAME, selected.entry.replace('\\', '/'));
@@ -662,26 +1211,125 @@ public class MatchSetupActivity extends Activity {
         // point of this screen: nothing downstream has to infer the side.
         i.putExtra("player", Player.SIDES[team]);
         Player.setSide(Player.SIDES[team]);
+        // Rules. A campaign level owns its resources and pace, so the room's
+        // skirmish settings must not leak into it: 10000 / normal speed /
+        // superweapons on is the retail default, and the difficulty chip is
+        // the one knob a campaign actually offers. `startcredits` also tells
+        // the battle this is a fresh match, which is what makes it reset the
+        // stored ledger instead of carrying the previous match's balance in.
+        final int startCredits = campaign ? CREDITS[1] : CREDITS[creditsIdx];
+        final float speedMul = campaign ? 1f : SPEED_MUL[speedIdx];
+        // `campaign || superweapons`, not `!campaign || ...`: a campaign always
+        // has them, a skirmish uses the room's switch.
+        final boolean sw = campaign || superweapons;
+        i.putExtra("startcredits", startCredits);
+        i.putExtra("speed", speedMul);
+        i.putExtra("superweapons", sw);
+        i.putExtra("teams", teams.toString());
+        if (!campaign) {
+            if (opponents.length() > 0) i.putExtra("opponents", opponents.toString());
+            // One global damage multiplier has to stand for per-seat
+            // difficulties; the hardest seat setting it is the only choice that
+            // does not quietly weaken the opponent the player asked to be hard.
+            i.putExtra("aidmg", DIFFICULTY_DAMAGE[hardest]);
+        } else {
+            i.putExtra("aidmg", DIFFICULTY_DAMAGE[slots[0].difficulty]);
+        }
 
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                .putString(PREF_SIDE, Player.SIDES[team])
-                .putString(PREF_MAP, selected.key())
-                .putBoolean(PREF_CAMPAIGN, campaign)
-                .apply();
+        saveState();
 
         Log.i(TAG, String.format(Locale.US,
                 "match start: %s, %s side %s (hint %d), pack %s, terrain %s",
                 campaign ? "campaign" : "skirmish", selected.label, Player.SIDES[team],
                 selected.sideHint, selected.pack == null ? "-" : selected.pack.getName(),
-                selected.terrain == null ? "-" : selected.terrain.getName()));
+                selected.terrain == null ? "-" : selected.terrain.getName())
+                + String.format(Locale.US, "; seats %d, ai %d, credits %d, speed x%.2f,"
+                        + " superweapons %s, teams %s, ai damage x%.2f",
+                campaign ? 1 : 1 + aiCount(), campaign ? 0 : aiCount(), startCredits,
+                speedMul, sw ? "on" : "off", teams,
+                DIFFICULTY_DAMAGE[campaign ? slots[0].difficulty : hardest]));
         startActivity(i);
     }
 
-    // ------------------------------------------------------------------ misc
+    // ------------------------------------------------------------ persistence
 
-    private static final int[] TEAM_COLOR = {0xFF6FA8D6, 0xFFD66A5A, 0xFFD9B45A};
-    /** One-line character sketch per side, so the cards are not just labels. */
-    private static final String[] TEAM_TAG = {"科技与空军", "重装与磁暴", "机甲与波动"};
+    /**
+     * The whole room, in one JSON blob, written on every change and again in
+     * {@link #onPause} (the screen is paused as the battle starts), so
+     * reopening the lobby shows exactly the room that was left.
+     */
+    private void saveState() {
+        try {
+            final org.json.JSONObject o = new org.json.JSONObject();
+            o.put("campaign", campaign);
+            o.put("credits", creditsIdx);
+            o.put("speed", speedIdx);
+            o.put("sw", superweapons);
+            if (selected != null) o.put("map", selected.key());
+            final org.json.JSONArray arr = new org.json.JSONArray();
+            for (int i = 0; i < MAX_SLOTS; ++i) {
+                final Slot s = slots[i];
+                final org.json.JSONObject j = new org.json.JSONObject();
+                j.put("k", s.kind);
+                j.put("f", s.faction);
+                j.put("t", s.team);
+                j.put("d", s.difficulty);
+                arr.put(j);
+            }
+            o.put("slots", arr);
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(PREF_STATE, o.toString()).apply();
+        } catch (org.json.JSONException e) {
+            Log.w(TAG, "state save failed: " + e.getMessage());
+        }
+    }
+
+    private void restoreState() {
+        final SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+        final String raw = p.getString(PREF_STATE, null);
+        if (raw != null) {
+            try {
+                final org.json.JSONObject o = new org.json.JSONObject(raw);
+                campaign = o.optBoolean("campaign", campaign);
+                creditsIdx = clamp(o.optInt("credits", creditsIdx), CREDITS.length);
+                speedIdx = clamp(o.optInt("speed", speedIdx), SPEED_MUL.length);
+                superweapons = o.optBoolean("sw", superweapons);
+                rememberedKey = o.optString("map", null);
+                if (rememberedKey != null && rememberedKey.isEmpty()) rememberedKey = null;
+                final org.json.JSONArray arr = o.optJSONArray("slots");
+                if (arr != null) {
+                    for (int i = 0; i < MAX_SLOTS && i < arr.length(); ++i) {
+                        final org.json.JSONObject j = arr.optJSONObject(i);
+                        if (j == null) continue;
+                        final Slot s = new Slot();
+                        s.kind = clamp(j.optInt("k", SLOT_EMPTY), 3);
+                        s.faction = clamp(j.optInt("f", FACTION_RANDOM), FACTION_LABEL.length);
+                        s.team = clamp(j.optInt("t", 0), TEAM_LABEL.length);
+                        s.difficulty = clamp(j.optInt("d", 1), DIFFICULTY_LABEL.length);
+                        slots[i] = s;
+                    }
+                }
+                // Seat 1 is the player by definition; a stored file that says
+                // otherwise is corrupt, not a valid room.
+                slots[0].kind = SLOT_HUMAN;
+                Log.i(TAG, "room restored: " + raw);
+                return;
+            } catch (org.json.JSONException e) {
+                Log.w(TAG, "state restore failed (" + e.getMessage() + "), using defaults");
+            }
+        }
+        // Migration from the V73 keys.
+        campaign = p.getBoolean(PREF_CAMPAIGN, campaign);
+        final int side = Player.indexOf(p.getString(PREF_SIDE, Player.side()));
+        if (side >= 0) slots[0].faction = side;
+        rememberedKey = p.getString(PREF_MAP, null);
+    }
+
+    private static int clamp(int v, int n) {
+        return v < 0 ? 0 : Math.min(v, n - 1);
+    }
+
+    // ------------------------------------------------------------------ misc
 
     /** A flat rounded plate: cheaper and crisper than a stretched brass bitmap. */
     private GradientDrawable plate(int fill, int stroke) {

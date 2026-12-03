@@ -238,6 +238,13 @@ final class AbilityBar extends LinearLayout {
     private Listener listener;
     private Gate gate;
     private int armed = -1;
+    /**
+     * Lobby rule "超级武器". Off means the four superweapon-tied protocols are
+     * not castable at all, which is what retail's switch does - the strip keeps
+     * the tiles visible and dark with 禁用 on the foot, so the player can see
+     * the rule rather than wonder where a power went.
+     */
+    private boolean superweaponsAllowed = true;
     private String side = "allied";
     private Power[] table = ALLIED;
     private TextView header;
@@ -446,7 +453,16 @@ final class AbilityBar extends LinearLayout {
     private boolean locked(int index) {
         final Power p = index >= 0 && index < table.length ? table[index] : null;
         if (p == null || p.requires == null) return false;
+        // A match that turned superweapons off has no gate to satisfy: the
+        // power is out for the whole match, even if the building stands.
+        if (!superweaponsAllowed) return true;
         return gate != null && !gate.standing(p.requires, com.qzrsa.ra3port.Player.team());
+    }
+
+    /** Lobby rule "超级武器"; repaints the strip so the change is immediate. */
+    void setSuperweaponsAllowed(boolean on) {
+        superweaponsAllowed = on;
+        refresh();
     }
 
     /**
@@ -482,7 +498,9 @@ final class AbilityBar extends LinearLayout {
                     + " 级（当前 " + com.qzrsa.ra3port.Rank.level() + " 级）";
         }
         if (locked(index)) {
-            return "需先建造 " + com.qzrsa.ra3port.GameData.display(p.requires);
+            return superweaponsAllowed
+                    ? "需先建造 " + com.qzrsa.ra3port.GameData.display(p.requires)
+                    : "本局禁用超级武器：" + p.name;
         }
         final long left = readyAt[index] - System.currentTimeMillis();
         if (left > 0) return "冷却中 " + Math.max(1, left / 1000) + "s";
@@ -592,7 +610,8 @@ final class AbilityBar extends LinearLayout {
                 // ring over a locked tile reads as "ready".
                 masks[i].setVisibility(View.GONE);
                 icons[i].setAlpha(0.26f);
-                costLabels[i].setText("需" + table[i].needs);
+                costLabels[i].setText(superweaponsAllowed
+                        ? "需" + table[i].needs : "禁用");
                 costLabels[i].setTextColor(0xFFB08878);
                 if (armed == i) clearArmed();
                 continue;

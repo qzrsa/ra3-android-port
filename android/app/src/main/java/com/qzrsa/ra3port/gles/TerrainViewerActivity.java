@@ -20,6 +20,8 @@ import com.qzrsa.ra3port.NativeBridge;
 import com.qzrsa.ra3port.Rank;
 import com.qzrsa.ra3port.Save;
 
+import java.util.Locale;
+
 /**
  * Displays a native-decoded RA3 map as an interactive GLES scene: terrain mesh
  * with the real tile atlas, extruded object boxes, map lighting, fog and water.
@@ -469,6 +471,33 @@ public class TerrainViewerActivity extends Activity {
         // so a test run can cast several powers without waiting on harvesters.
         final int bonus = getIntent().getIntExtra("credits", 0);
         if (bonus > 0) com.qzrsa.ra3port.Economy.set(bonus);
+
+        // --- match settings from the setup screen -------------------------
+        // A lobby start carries its starting balance. It is applied after
+        // Save.restore() so a new match never inherits the previous one's
+        // bank, and it resets the stored rank: RA3 ranks are earned within a
+        // match, not carried across matches, which is also why the commander
+        // strip starts back at "协议 1/N".
+        final int startCredits = getIntent().getIntExtra("startcredits", -1);
+        if (startCredits >= 0) {
+            com.qzrsa.ra3port.Economy.set(startCredits);
+            com.qzrsa.ra3port.Rank.set(0);
+            com.qzrsa.ra3port.Save.persist();
+            Log.i(TAG, "match credits " + startCredits + ", rank reset");
+        }
+        // Game speed and difficulty, both from the room settings.
+        final float speed = getIntent().getFloatExtra("speed", 0f);
+        if (speed > 0f) renderer.setTimeScale(speed);
+        final float aiDamage = getIntent().getFloatExtra("aidmg", 0f);
+        if (aiDamage > 0f) renderer.setEnemyDamageMul(aiDamage);
+        // Superweapons have two halves: the build list and the four gated
+        // protocols. The build list is read when the sidebar is built below,
+        // so the flag has to be set before that happens.
+        final boolean superweapons = getIntent().getBooleanExtra("superweapons", true);
+        com.qzrsa.ra3port.GameData.superweaponsAllowed = superweapons;
+        Log.i(TAG, "match rules: speed x" + (speed > 0f ? speed : 1f)
+                + ", superweapons " + (superweapons ? "on" : "off")
+                + (aiDamage > 0f ? String.format(Locale.US, ", ai damage x%.2f", aiDamage) : ""));
         // Debug: `--ei rank 4` jumps the commander to that rank, which is what
         // clears the lower protocols on the strip. Must land before the strip
         // is built, since every tile is painted from Rank at construction.
@@ -498,6 +527,20 @@ public class TerrainViewerActivity extends Activity {
         // structure. Used to check the freeze and shield powers, which need
         // live targets; the tutorial map ships none.
         final int foes = getIntent().getIntExtra("foes", 0);
+        // Opponents from the room: `faction:count` per AI slot, e.g.
+        // "soviet:3,japan:2". Placed like the debug wave - after the map is
+        // assembled, retried until the renderer has its instances.
+        final String opponents = getIntent().getStringExtra("opponents");
+        if (opponents != null && !opponents.isEmpty()) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (renderer.spawnOpponents(opponents, sideIndex()) == 0) {
+                        hud.postDelayed(this, 1500);
+                    }
+                }
+            }, 3000);
+        }
         if (foes > 0) {
             hud.postDelayed(new Runnable() {
                 @Override
@@ -755,6 +798,9 @@ public class TerrainViewerActivity extends Activity {
         // Superweapon gate: four powers are the click of a building, so the
         // strip asks the world whether that building is standing for us.
         abilityBar.setGate(renderer::ownsStructure);
+        // Room setting "超级武器" - off shows the four gated protocols dark
+        // with 禁用 on the foot instead of a gate the player can never meet.
+        abilityBar.setSuperweaponsAllowed(superweapons);
         buildBar.setPlayerListener((id, label) -> {
             abilityBar.setSide(id);
             // Same thing as the lobby picker, just mid-match: the long press is

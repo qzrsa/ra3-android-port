@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -496,6 +497,11 @@ public class BuildBar extends LinearLayout {
         creditsText.setText(String.format(Locale.US, "%d", Economy.get()));
         items.removeAllViews();
         final List<GameData.Row> list = GameData.buildList(side);
+        // One line per repaint so a room with superweapons off can be checked
+        // from the log, not just by counting shelves on a screenshot.
+        Log.i("ra3port", "build list " + side + ": " + list.size() + " rows"
+                + (com.qzrsa.ra3port.GameData.superweaponsAllowed
+                ? "" : " (superweapons hidden)"));
         for (int i = 0; i < minFill(list.size()); i += GRID_COLS) {
             final LinearLayout row = new LinearLayout(getContext());
             row.setOrientation(HORIZONTAL);

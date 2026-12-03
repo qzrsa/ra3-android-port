@@ -58,6 +58,19 @@ public final class GameData {
 
     private static final HashMap<String, Row> ROWS = new HashMap<>();
 
+    /**
+     * Lobby rule "超级武器". Off hides the superweapon structures from the
+     * build lists, which is the other half of what the switch means: the
+     * commander strip already refuses the four gated protocols, and a building
+     * nobody can use has no business taking up a shelf slot.
+     */
+    public static boolean superweaponsAllowed = true;
+
+    /** True for the buildings the four gated protocols hang off. */
+    public static boolean isSuperweapon(String type) {
+        return type != null && type.toLowerCase(java.util.Locale.US).contains("superweapon");
+    }
+
     private GameData() {
     }
 
@@ -184,6 +197,7 @@ public final class GameData {
         for (Row r : ROWS.values()) {
             if (!r.constructible) continue;
             if (side != null && !side.equals(r.side)) continue;
+            if (!superweaponsAllowed && isSuperweapon(r.type)) continue;
             out.add(r);
         }
         Collections.sort(out, (a, b) -> {

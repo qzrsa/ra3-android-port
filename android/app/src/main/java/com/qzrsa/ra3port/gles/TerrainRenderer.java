@@ -1603,6 +1603,46 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** True once the side came from setup (launch option or a sidebar long
      * press), which outranks anything the map implies. */
     private boolean sidePinned;
+    /**
+     * Team group per faction, index 0 allied / 1 soviet / 2 japan. The default
+     * puts every faction on its own team, which is a free-for-all and what the
+     * engine did before the lobby had a 队伍 column. When two sides share a
+     * team the room says they are allies, and they stop firing at each other.
+     * Ownership in this port is per faction, so allies are allied everywhere -
+     * two players of the same faction cannot be on opposing teams.
+     */
+    private int[] factionTeam = {0, 1, 2};
+
+    /**
+     * Lobby 队伍 column: {@code teamOfFaction[faction]} is the team group.
+     * Entries outside 0..2 are ignored, so a malformed intent cannot leave a
+     * side with no team at all.
+     */
+    public void setFactionTeams(int[] teamOfFaction) {
+        if (teamOfFaction == null || teamOfFaction.length < 3) return;
+        final int[] copy = new int[3];
+        for (int i = 0; i < 3; ++i) {
+            final int t = teamOfFaction[i];
+            copy[i] = t >= 0 && t <= 3 ? t : i;
+        }
+        factionTeam = copy;
+        Log.i("ra3port", String.format(Locale.US,
+                "teams: allied=%d soviet=%d japan=%d", copy[0], copy[1], copy[2]));
+    }
+
+    /**
+     * Whether two sides shoot at each other. Neutral (-1) is nobody's enemy,
+     * a side is never its own enemy, and two sides on one team are allies.
+     * This is the single place the answer lives: combat, splash, radiation
+     * fields and the disarm/disable powers all read it, so the 队伍 column
+     * means the same thing everywhere instead of only where someone remembered
+     * to check.
+     */
+    private boolean hostile(int a, int b) {
+        if (a < 0 || b < 0) return false;
+        if (a == b) return false;
+        return factionTeam[a] != factionTeam[b];
+    }
     /** Raised by {@link #pinPlayerTeam} so the render thread drops the group. */
     private volatile boolean dropSelection;
     /** Set from the UI thread, fired on the GL thread when the map wins. */
@@ -1673,6 +1713,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final float COMBAT_STEP = 0.2f;
     /** How long a shot stays on screen; `--ei tracerms` overrides it. */
     private float tracerLife = 0.35f;
+    /** Lobby game speed; multiplies the frame delta (see {@link #setTimeScale}). */
+    private float timeScale = 1f;
+    /**
+     * Difficulty, as a damage multiplier for every shot that is not the
+     * player's. Easy 0.75, normal 1, hard 1.25, brutal 1.5. It only scales
+     * damage aimed at the player's side - the map's own armies fighting each
+     * other stay at retail numbers.
+     */
+    private float enemyDamageMul = 1f;
     /** Throttles the tracer diagnostic line to one per second. */
     private long tracerLogAt;
 
@@ -1696,6 +1745,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** --ez staggerlog true dumps each slot's position-derived phase once. */
     public void setStaggerLog(boolean on) {
         modelPass.setStaggerLog(on);
+    }
+
+    /**
+     * Match pace, chosen in the lobby. 1.0 is the pace every earlier build ran
+     * at; it multiplies the frame delta, so movement, mining, weapon cooldowns
+     * and animation sampling all speed up or slow down together. The camera is
+     * driven by pointer events rather than dt, so panning stays finger-accurate.
+     */
+    public void setTimeScale(float scale) {
+        timeScale = scale <= 0.1f ? 1f : Math.min(2f, scale);
+        Log.i("ra3port", "time scale " + timeScale);
     }
 
     /** 0 = two sided, 1 = keep CCW, 2 = keep CW. See ModelPass#setCullMode. */
@@ -2060,7 +2120,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float dmg = zoneDps[z] * dt;
             for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
                 if (unitDead[i] || unitHp[i] <= 0f) continue;
-                if (unitTeam[i] < 0 || unitTeam[i] == zoneTeam[z]) continue;
+                if (!hostile(unitTeam[i], zoneTeam[z])) continue;
                 final float dx = instanceData[i * 5 + 1] - zoneX[z];
                 final float dz = instanceData[i * 5 + 3] - zoneZ[z];
                 if (dx * dx + dz * dz > r2) continue;
@@ -2093,7 +2153,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float r2 = radius * radius;
         for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f) continue;
-            if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+            if (!hostile(unitTeam[i], byTeam)) continue;
             final float dx = instanceData[i * 5 + 1] - x;
             final float dz = instanceData[i * 5 + 3] - z;
             if (dx * dx + dz * dz > r2) continue;
@@ -2139,7 +2199,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float r2 = radius * radius;
         for (int i = 0; i < instanceCount; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f) continue;
-            if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+            if (!hostile(unitTeam[i], byTeam)) continue;
             final float dx = instanceData[i * 5 + 1] - x;
             final float dz = instanceData[i * 5 + 3] - z;
             if (dx * dx + dz * dz > r2) continue;
@@ -2237,7 +2297,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float r2 = radius * radius;
         for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
             if (unitDead[i] || unitHp[i] <= 0f) continue;
-            if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+            if (!hostile(unitTeam[i], byTeam)) continue;
             final int o = i * 5;
             final float dx = instanceData[o + 1] - x;
             final float dz = instanceData[o + 3] - z;
@@ -2291,7 +2351,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float r2 = radius * radius;
             for (int i = 0; i < instanceCount && i < unitHp.length; ++i) {
                 if (unitDead[i] || unitHp[i] <= 0f) continue;
-                if (unitTeam[i] < 0 || unitTeam[i] == byTeam) continue;
+                if (!hostile(unitTeam[i], byTeam)) continue;
                 final float dx = instanceData[i * 5 + 1] - x;
                 final float dz = instanceData[i * 5 + 3] - z;
                 if (dx * dx + dz * dz > r2) continue;
@@ -2520,6 +2580,103 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return count;
     }
 
+    /** Infantry a lobby squad can be built from, best first, per side. */
+    private static final String[][] SQUAD_INFANTRY = {
+            {"alliedantiinfantryinfantry", "alliedantivehicleinfantry"},
+            {"sovietantiinfantryinfantry", "sovietantivehicleinfantry"},
+            {"japanantiinfantryinfantry", "japanantivehicleinfantry"},
+    };
+
+    /** Every infantry mesh the tutorial pack is known to carry, as a last resort. */
+    private static final String[] ANY_INFANTRY = {
+            "alliedantiinfantryinfantry", "sovietantiinfantryinfantry",
+            "japanantiinfantryinfantry", "sovietantivehicleinfantry"};
+
+    /**
+     * Places the lobby's AI opponents as one squad per slot.
+     *
+     * <p>{@code spec} is what the setup screen builds: comma-separated
+     * {@code faction:count} pairs, e.g. {@code "soviet:3,japan:2"}. A squad
+     * lands on a ring around the player's first structure - or around the
+     * camera target on a map that ships no structure of ours - one ring per
+     * squad, so two opponents do not stack into one pile.
+     *
+     * <p>Squads are infantry. A skirmish opponent in retail brings a base and
+     * an economy; this port can spawn units but cannot yet build an AI base,
+     * so an opponent is a live hostile force rather than a full player. That
+     * limits what the count means, not whether it is honoured: the units are
+     * real, sized by difficulty, and fight.
+     *
+     * @return units queued; 0 while the map is still loading
+     */
+    public int spawnOpponents(String spec, int ownTeam) {
+        if (spec == null || spec.isEmpty()) return 0;
+        if (unitHp == null || instanceCount == 0) return 0;
+        int anchor = -1;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitTeam[i] != ownTeam) continue;
+            if (structureType(unitTypeName(i))) { anchor = i; break; }
+        }
+        if (anchor < 0) {
+            for (int i = 0; i < instanceCount; ++i) {
+                if (!unitDead[i] && unitTeam[i] == ownTeam) { anchor = i; break; }
+            }
+        }
+        final float ax = anchor >= 0 ? instanceData[anchor * 5 + 1] : camTargetX();
+        final float az = anchor >= 0 ? instanceData[anchor * 5 + 3] : camTargetZ();
+
+        int queued = 0;
+        int squad = 0;
+        final StringBuilder done = new StringBuilder();
+        for (String part : spec.split(",")) {
+            final String[] bits = part.trim().split(":");
+            if (bits.length != 2) continue;
+            final int team;
+            switch (bits[0].toLowerCase(Locale.US)) {
+                case "allied": team = 0; break;
+                case "soviet": team = 1; break;
+                case "japan": team = 2; break;
+                default: continue;
+            }
+            final int count;
+            try {
+                count = Math.max(0, Math.min(12, Integer.parseInt(bits[1].trim())));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (count == 0) continue;
+            final float ring = 0.055f + 0.022f * squad;
+            for (int k = 0; k < count; ++k) {
+                String type = firstWithMesh(
+                        new String[]{SQUAD_INFANTRY[team][k % SQUAD_INFANTRY[team].length]});
+                if (type == null) type = firstWithMesh(SQUAD_INFANTRY[team]);
+                if (type == null) type = firstWithMesh(ANY_INFANTRY);
+                if (type == null) return queued;
+                // Squads fan out from their own angle, units inside a squad
+                // tighter still, so the drop reads as a formation instead of
+                // a line of coincident spawns.
+                final double a = squad * (6.2832 / 3.0) + k * (6.2832 / Math.max(1, count * 2));
+                requestSpawnAt(type, team,
+                        ax + (float) Math.cos(a) * ring,
+                        az + (float) Math.sin(a) * ring);
+                ++queued;
+            }
+            done.append(done.length() == 0 ? "" : ", ").append(bits[0]).append(":").append(count);
+            ++squad;
+        }
+        Log.i("ra3port", "opponents: " + queued + " units in " + squad + " squads ("
+                + done + ") around " + String.format(Locale.US, "%.3f,%.3f", ax, az)
+                + (anchor >= 0 ? " (own structure)" : " (camera)")
+                + ", enemy damage x" + enemyDamageMul);
+        return queued;
+    }
+
+    /** Difficulty scaling for non-player shots (see {@link #enemyDamageMul}). */
+    public void setEnemyDamageMul(float mul) {
+        enemyDamageMul = Math.max(0.2f, Math.min(4f, mul));
+        Log.i("ra3port", "enemy damage x" + enemyDamageMul);
+    }
+
     /**
      * Runs one combat tick: every armed unit picks the nearest hostile inside
      * its own AttackRange and fires when its cooldown is up.
@@ -2593,7 +2750,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 float chaseD2 = range * range * 16f;
                 for (int j = 0; j < n; ++j) {
                     if (j == i || unitDead[j] || unitHp[j] <= 0f) continue;
-                    if (unitTeam[j] < 0 || unitTeam[j] == unitTeam[i]) continue;
+                    if (!hostile(unitTeam[i], unitTeam[j])) continue;
                     final float dx = instanceData[j * 5 + 1] - ax;
                     final float dz = instanceData[j * 5 + 3] - az;
                     final float d2 = dx * dx + dz * dz;
@@ -2619,18 +2776,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             unitCool[i] = (float) (WeaponData.cadence(w)
                     / com.qzrsa.ra3port.Veteran.rofMul(rank));
             final String tgtType = unitTypeName(best);
+            // Difficulty only bends the shots aimed at us. A map's own armies
+            // slugging it out stay at retail numbers, so choosing "brutal"
+            // makes the match harder rather than making every skirmish on the
+            // map more lethal to both sides.
+            final float baseDmg = w.damage * com.qzrsa.ra3port.Veteran.damageMul(rank)
+                    * WeaponData.multiplier(tgtType, w.damageType);
+            final float dmg = playerTeam >= 0 && unitTeam[i] != playerTeam
+                    ? baseDmg * enemyDamageMul : baseDmg;
             if (kills == 0 && shotsLogged < 12) {
                 ++shotsLogged;
                 Log.i("ra3port", String.format(Locale.US,
                         "shot %s%s -> %s dmg %.0f at %.4f", atkType,
                         rank > 1 ? "[" + com.qzrsa.ra3port.Veteran.name(rank) + "]" : "",
-                        tgtType,
-                        w.damage * com.qzrsa.ra3port.Veteran.damageMul(rank)
-                                * WeaponData.multiplier(tgtType, w.damageType),
-                        Math.sqrt(bestD2)));
+                        tgtType, dmg, Math.sqrt(bestD2)));
             }
-            final float dmg = w.damage * com.qzrsa.ra3port.Veteran.damageMul(rank)
-                    * WeaponData.multiplier(tgtType, w.damageType);
             // Fired from turret height, not from the ground plane: a flat line
             // under the hull gets eaten by the terrain's depth test.
             addTracer(ax, ay + 0.030f, az,
@@ -2641,12 +2801,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 final float r2 = (w.radius * modelScale) * (w.radius * modelScale);
                 for (int j = 0; j < n; ++j) {
                     if (j == best || unitDead[j] || unitHp[j] <= 0f) continue;
-                    if (unitTeam[j] < 0 || unitTeam[j] == unitTeam[i]) continue;
+                    if (!hostile(unitTeam[i], unitTeam[j])) continue;
                     final float dx = instanceData[j * 5 + 1] - instanceData[best * 5 + 1];
                     final float dz = instanceData[j * 5 + 3] - instanceData[best * 5 + 3];
                     if (dx * dx + dz * dz <= r2) {
-                        applyDamage(j, w.damage * com.qzrsa.ra3port.Veteran.damageMul(rank)
-                                * WeaponData.multiplier(unitTypeName(j), w.damageType),
+                        final float splash = w.damage
+                                * com.qzrsa.ra3port.Veteran.damageMul(rank)
+                                * WeaponData.multiplier(unitTypeName(j), w.damageType);
+                        applyDamage(j, playerTeam >= 0 && unitTeam[i] != playerTeam
+                                        ? splash * enemyDamageMul : splash,
                                 unitTeam[i], i);
                     }
                 }
@@ -3881,7 +4044,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         for (int j = 0; j < selectedCount; ++j) {
             final int sel = selectedList[j];
             if (sel == unit || sel >= unitTeam.length) continue;
-            if (unitTeam[sel] != unitTeam[unit]) return true;
+            // Same predicate the combat tick uses: an ally is not an attack
+            // target, so tapping one cannot send the group at a unit that will
+            // never shoot back.
+            if (hostile(unitTeam[sel], unitTeam[unit])) return true;
         }
         return false;
     }
@@ -4067,6 +4233,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             ++frameCount;
         }
         lastFrameNanos = frameStart;
+        // Lobby game speed. Applied to the simulation delta only: the frame
+        // itself is still drawn every vsync, and the camera reads pointer
+        // deltas rather than dt, so a slow match does not turn into a slow
+        // camera.
+        dt *= timeScale;
         // Sky reads off the map's own ambient: the clear colour used to be a
         // fixed dark navy, which under a daylight terrain looked like a night
         // sky pasted over a sunny map. Night maps keep their dark clear because
