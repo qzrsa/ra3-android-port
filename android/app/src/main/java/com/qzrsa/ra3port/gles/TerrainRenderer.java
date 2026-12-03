@@ -1786,14 +1786,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public int pinPlayerTeam(int team) {
         if (team < 0 || team >= com.qzrsa.ra3port.Player.SIDES.length) return 0;
         sidePinned = true;
+        final boolean loaded = unitTeam != null;
         final int own = countOnMap(team);
         if (team != playerTeam) {
             playerTeam = team;
             dropSelection = true;
         }
-        Log.i("ra3port", String.format(Locale.US,
-                "player team %d pinned (%d units of that side on the map)%s", team, own,
-                own == 0 ? " - nothing will be selectable until the map has some" : ""));
+        // Before the map loads there is nothing to count, and saying "0 units"
+        // there reads like an empty army when it only means "not yet".
+        Log.i("ra3port", loaded
+                ? String.format(Locale.US, "player team %d pinned (%d units of that side)%s",
+                team, own, own == 0
+                        ? " - nothing selectable until the map gives you some" : "")
+                : "player team " + team + " pinned (map not loaded yet)");
         return own;
     }
 

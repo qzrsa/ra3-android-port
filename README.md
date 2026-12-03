@@ -119,8 +119,18 @@ cd android
 gradle assembleDebug
 adb connect 192.168.11.111:5555
 adb -s 192.168.11.111:5555 install -r app/build/outputs/apk/debug/app-debug.apk
-adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.MainActivity
+adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.MatchSetupActivity
 ```
+
+启动即「开战设置」（零售版进房那一步）：
+
+- 地图来自应用目录里所有含 `.map` 的 `*.big`，模型包按名字配对，`Terrain.big` /
+  `gamedata.txt` 存在就一起用；没有硬编码路径。
+- **战役**模式由关卡决定阵营（`camp_a##` 盟军 / `camp_s##` 苏联 / `camp_j##` 帝国），
+  阵营卡片被锁住并说明原因；**遭遇战**才是自己选。这就是原版的规则。
+- 上次的阵营与地图会记住；返回键从战场回到大厅。
+- 旧开发者面板仍在：大厅里点「开发工具」，或
+  `am start -n com.qzrsa.ra3port/.MainActivity`。
 
 把一个小归档放进应用私有外部目录后可直接让 App 解析：
 

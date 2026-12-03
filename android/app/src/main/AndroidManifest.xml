@@ -5,12 +5,17 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
+        <!-- The app opens on match setup: the faction is a decision made here,
+             not something the renderer infers from whatever is on the map. -->
+        <activity android:name=".gles.MatchSetupActivity" android:exported="true"
+            android:screenOrientation="sensorLandscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Dev menu: still exported so the existing adb flows keep working. -->
+        <activity android:name=".MainActivity" android:exported="true" />
         <activity android:name=".gles.TextureViewerActivity" android:exported="true" />
         <activity android:name=".gles.TerrainViewerActivity" android:exported="true"
             android:screenOrientation="sensorLandscape" />

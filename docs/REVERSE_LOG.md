@@ -3875,6 +3875,97 @@ box select 220x198 -> 2 units (1 by body: ...)              ← 立刻又能框�
 
 ---
 
+## V73 — 大厅：把「开局设定」做成一个真界面
+
+V72 让阵营变成「开局设定」，但那个设定只存在于一个启动参数里。这一版把它做成零售版
+进房那一步：`MatchSetupActivity`，现在也是应用的启动页。
+
+### 屏幕上有什么
+
+- **你的阵营**：三张卡片（盟军 / 苏联 / 帝国），选中态用亮字 + 阵营色底条，和建造页签
+  是同一套语言。战役模式下三张卡整体压暗，点它会说明「由地图决定，切到遭遇战才可选」
+  —— 不是藏起来，而是让你看见这关给你的是哪支军队。
+- **地图**：滚动列表，每行是「显示名 / 阵营 · 归档 · 体积 · 模型包」。
+- **底部**：战役 / 遭遇战切换、当前选择一句话、`开 战`、以及通往旧开发者面板的入口。
+
+### 地图从哪来（没有硬编码）
+
+扫应用外部目录里所有含 `.map` 条目的 `*.big`，避开 `Terrain.big` / `English.big` 这类
+明确不是地图的包；模型包按名字配对（`cannes.big` → `cannes.pak`，`MapsTutorial.big` 的
+教程关 → `tutorial.pak`），配不上时退回最大的非动画包；`Terrain.big` 与 `gamedata.txt`
+存在就带上。扫描在后台线程跑：光是 `Terrain.big` 的索引就有一百多兆要走过去。
+
+结果比预想的多——这台设备上是 **8 张图**：
+
+```
+match map 教程 · 操作训练  <- MapsTutorial.big!…/tutorial_controls_smith.map  hint -1 pack tutorial.pak
+match map 教程 · 高级操作  <- …tutorial_advanced_smith.map
+match map 教程 · AI 指挥官 <- …tutorial_aicommander_smith.map
+match map 教程 · 基地建造  <- …tutorial_basebuilding_smith.map
+match map 教程 · 协议      <- …tutorial_protocols_smith.map
+match map 教程 · 单位操作  <- …tutorial_unitfunctions_smith.map
+match map 盟军 02 · 戛纳   <- cannes.big!…/camp_a02_cannes_smith.map  hint 0 pack cannes.pak
+match map 苏联 01 · 列宁格勒运河 <- s01.big!…/camp_s01_leningradcanals_rao.map hint 1 pack s01.pak
+```
+
+即：`MapsTutorial.big` 里除了操作训练，还有五张教程图此前从未被这版加载过；`cannes.big`
+与 `s01.big` 各是一张战役图。
+
+### 阵营怎么定
+
+- **战役**：`camp_a##` / `camp_s##` / `camp_j##` 就是关卡自己的阵营（这是包的目录命名，
+  目前只在三张图上验证过），读出来直接 `pinPlayerTeam`，选择器锁住。
+- **遭遇战**：你点谁就是谁，同样 `pinPlayerTeam`。
+- 两者都会写进 `SharedPreferences`，下次进来还是这套。
+
+### 实测
+
+大厅里选「教程 · 操作训练」+ 遭遇战 + 帝国：
+
+```
+match start: skirmish, 教程 · 操作训练 side japan (hint -1), pack tutorial.pak, terrain Terrain.big
+player team 2 pinned (map not loaded yet)
+player team 2 (pinned, hud 2, map majority 1)
+```
+
+进战场后侧栏是帝国的协议条（`协议 5/5`、`需超能波` / `需虫巢`）、商店是帝国页，
+`docs/v73_japan.png`。
+
+战役模式选「盟军 02 · 戛纳」——**这张图是这版第一次跑起来**：
+
+```
+match start: campaign, 盟军 02 · 戛纳 side allied (hint 0), pack cannes.pak, terrain Terrain.big
+native terrain 585x635 chunks=25 textures=45 elev=0..6349
+GLES terrain 585x635 heights=371475 rgba=1485900 atlas=16777216 uv=5760 objects=7729 env=13
+unit pass: 106 of 3553 instances can travel
+combat: 163 of 3553 instances armed
+map majority side 1 (169 of 195 sided instances)
+player team 0 (pinned, hud 0, map majority 1)   ← 地图上多数是苏军，但战役说你是盟军
+```
+
+海岸城市、建筑、双方部队都在，小地图有红蓝点（`docs/v73_cannes.png`）。注意最后两行：
+**地图多数派是苏军，玩家仍然是盟军**——这正是 V72 的规则在战役图上的样子，也是这张图
+能跑起来却不会把你变成苏军的原因。
+
+顺带修了开局前那条会误报的日志：地图还没装配时 `pinPlayerTeam` 打的是
+`(map not loaded yet)`，而不是「0 个单位」，避免把「还没加载」读成「一支空军队」。
+
+**验证图**：`docs/v73_lobby3.png`（大厅：中文地图名、选中行自动滚到可见处）、
+`docs/v73_japan.png`（大厅选帝国 → 战场侧栏就是帝国）、
+`docs/v73_cannes.png`（战役图戛纳首次运行，阵营按关卡固定为盟军）。
+
+### 还没做的
+
+- 真正的大厅还差「对手 / 难度 / 开局资金 / 地图缩略图」，现在只有阵营与地图。
+- 地图列表是「目录里有什么就用什么」，没有安装/校验步骤；`cannes.pak` 与 `s01.pak`
+  是否覆盖各自关卡的全部单位还没逐个核对。
+- 教程图只验证了操作训练；另外五张能否完整跑（各自需要的模型/触发器）未测。
+- 战场里没有「返回大厅」按钮，只有系统返回键。
+- 旧账：顶部信息条被 FPS 悬浮窗遮、编队编号、建筑横向容差、经验箱/精兵学院、
+  29 号属性、帝国「伏击」图标、侧栏大边框贴图。
+
+---
+
 ## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
 
 **结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，
