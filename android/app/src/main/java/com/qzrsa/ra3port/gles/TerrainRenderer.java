@@ -586,7 +586,6 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public String selectAllSameType(int unit) {
         if (unit < 0 || unit >= instanceCount) return null;
-        syncPlayerTeam();
         final String type = unitTypeName(unit);
         if (type == null) return null;
         java.util.Arrays.fill(unitSelected, false);
@@ -1601,8 +1600,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int playerTeam = -1;
     /** Majority side of the map's instances, -1 when nothing on it is sided. */
     private int mapSide = -1;
-    /** {@code Player.team()} as of the last resolve, so a stale HUD is noticed. */
-    private int lastHudTeam = -1;
+    /** True once the side came from setup (launch option or a sidebar long
+     * press), which outranks anything the map implies. */
+    private boolean sidePinned;
+    /** Raised by {@link #pinPlayerTeam} so the render thread drops the group. */
+    private volatile boolean dropSelection;
     /** Set from the UI thread, fired on the GL thread when the map wins. */
     private volatile SideAdoptListener sideAdoptListener;
     private float[] unitCool;          // seconds until the next shot
@@ -1763,15 +1765,57 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
-     * Works out whose units the player may select.
+     * Pins the side the player commands - the port's stand-in for the faction
+     * picker in a retail skirmish lobby.
      *
-     * <p>The HUD's side ({@code Player.team()}) is the answer whenever that side
-     * actually has something on the map. A single-player map ships one army and
-     * nothing else, so when the launch default (Allied) disagrees with the file
-     * the map's majority side is adopted instead - otherwise the player would
-     * be handed a selection that excludes every unit in the level. Picking
-     * another faction from the sidebar takes over the moment that side has
-     * something on the field.
+     * <p>Retail never guesses: the side is chosen when the match is set up (a
+     * skirmish lobby) or shipped with the level (a campaign mission). This port
+     * had no lobby, so ownership was inferred from the map on every gesture -
+     * which quietly overruled the one thing the player had actually said. A pin
+     * makes the answer explicit and final, whatever the map holds.
+     *
+     * <p>Called from the launch option ({@code --es player <side>}) and from a
+     * long press on a sidebar tab. Switching sides drops the current selection:
+     * it was built against the old side and would otherwise name the new side's
+     * enemies as its own.
+     *
+     * @return how many instances on the map belong to that side - zero means
+     *         the pick is legal but there is nothing to command, which the
+     *         caller should say out loud rather than leave to silence
+     */
+    public int pinPlayerTeam(int team) {
+        if (team < 0 || team >= com.qzrsa.ra3port.Player.SIDES.length) return 0;
+        sidePinned = true;
+        final int own = countOnMap(team);
+        if (team != playerTeam) {
+            playerTeam = team;
+            dropSelection = true;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "player team %d pinned (%d units of that side on the map)%s", team, own,
+                own == 0 ? " - nothing will be selectable until the map has some" : ""));
+        return own;
+    }
+
+    /** Instances on the map that belong to {@code team}. */
+    private int countOnMap(int team) {
+        if (unitTeam == null) return 0;
+        int n = 0;
+        for (int i = 0; i < instanceCount && i < unitTeam.length; ++i) {
+            if (unitTeam[i] == team) ++n;
+        }
+        return n;
+    }
+
+    /**
+     * Works out whose units the player may select, once, when the map loads.
+     *
+     * <p>A pin wins outright: it came from the launch options or from the
+     * player, and is not something to re-derive later. With no pin the port
+     * behaves like a campaign level, where the mission hands you one army: the
+     * map's majority side is adopted, because the launch default (Allied) is
+     * otherwise arbitrary and would leave the player with an empty selection in
+     * a level that ships only Soviet troops.
      *
      * <p>Adoption is written back to {@code Player} and announced through
      * {@link SideAdoptListener}: ownership and the sidebar have to name the same
@@ -1780,44 +1824,29 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     private void resolvePlayerTeam() {
         final int hud = com.qzrsa.ra3port.Player.team();
-        lastHudTeam = hud;
-        boolean hudOnMap = false;
-        if (unitTeam != null) {
-            for (int i = 0; i < instanceCount && i < unitTeam.length; ++i) {
-                if (unitTeam[i] == hud) {
-                    hudOnMap = true;
-                    break;
-                }
-            }
-        }
-        final int resolved = !hudOnMap && mapSide >= 0 ? mapSide : hud;
+        final boolean hudOnMap = countOnMap(hud) > 0;
+        final int resolved = sidePinned || hudOnMap || mapSide < 0 ? hud : mapSide;
         final boolean adopted = resolved != hud;
-        if (resolved != playerTeam) {
+        if (sidePinned || resolved != playerTeam) {
             playerTeam = resolved;
             Log.i("ra3port", String.format(Locale.US,
-                    "player team %d (hud %d, map majority %d)%s", resolved, hud, mapSide,
-                    adopted ? " - the map ships no " + com.qzrsa.ra3port.Player.LABELS[hud]
-                            + " units, so the map's side is yours" : ""));
+                    "player team %d (%s, hud %d, map majority %d)", resolved,
+                    sidePinned ? "pinned" : hudOnMap ? "on the map" : "adopted from the map",
+                    hud, mapSide));
         }
-        if (!adopted) return;
+        if (!adopted || sidePinned) return;
         // Ownership came from the map, so the HUD has to be told. Without this
         // the sidebar keeps painting the launch default's protocols, badges and
         // credit permission over an army of a different side - the player sees
         // Allied powers while commanding Soviet troops.
         final boolean moved =
                 com.qzrsa.ra3port.Player.setSide(com.qzrsa.ra3port.Player.SIDES[resolved]);
-        // The write-back is the HUD's new side, so the next gesture must not
-        // read it as a change the player made and resolve again.
-        lastHudTeam = resolved;
+        // The write-back is the HUD's new side; there is no per-gesture
+        // re-resolution any more, so nothing can read it as a player change.
         final SideAdoptListener l = sideAdoptListener;
         if (moved && l != null) l.onSideAdopted(resolved, com.qzrsa.ra3port.Player.label());
         Log.i("ra3port", "side adopted from map: " + com.qzrsa.ra3port.Player.side()
                 + " (team " + resolved + ")" + (moved ? ", sidebar rebuilt" : ", already shown"));
-    }
-
-    /** Re-resolves ownership only when the HUD side moved, so a gesture stays cheap. */
-    private void syncPlayerTeam() {
-        if (com.qzrsa.ra3port.Player.team() != lastHudTeam) resolvePlayerTeam();
     }
 
     /**
@@ -3354,7 +3383,6 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public int pickUnitAt(float screenX, float screenY) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return -1;
-        syncPlayerTeam();
         int best = -1;
         float bestDist = Float.MAX_VALUE;
         float bestW = Float.MAX_VALUE;
@@ -3471,7 +3499,6 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public String selectWorldRect(float x0, float z0, float x1, float z1) {
         if (unitSelected == null || selectedList == null) return null;
-        syncPlayerTeam();
         final float left = Math.min(x0, x1);
         final float right = Math.max(x0, x1);
         final float near = Math.min(z0, z1);
@@ -3717,7 +3744,6 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public String endBoxSelection(float x0, float y0, float x1, float y1) {
         final float[] mvp = lastMvp;
         if (mvp == null || unitMove == null) return getUnitSelectionInfo();
-        syncPlayerTeam();
         if (Math.abs(x1 - x0) < 14f && Math.abs(y1 - y0) < 14f) {
             setSingleSelection(pickUnitAt((x0 + x1) * 0.5f, (y0 + y1) * 0.5f));
             return getUnitSelectionInfo();
@@ -4019,6 +4045,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     @Override
     public void onDrawFrame(GL10 gl) {
         final long frameStart = System.nanoTime();
+        // A side switch comes from the UI thread and must not touch the
+        // selection arrays the render thread is reading; it only raises the
+        // flag, and the drop happens here.
+        if (dropSelection) {
+            dropSelection = false;
+            if (selectedCount > 0) {
+                Log.i("ra3port", "selection dropped (" + selectedCount + " units): side changed");
+            }
+            clearUnitSelection();
+        }
         float dt = 0f;
         if (lastFrameNanos != 0) {
             frameNanos += frameStart - lastFrameNanos;

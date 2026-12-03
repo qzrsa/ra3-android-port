@@ -483,10 +483,14 @@ public class TerrainViewerActivity extends Activity {
         // Must land before the sidebar is built - the tabs, the open page and
         // the commander strip all read Player during construction.
         final String startSide = getIntent().getStringExtra("player");
-        if (startSide != null && !startSide.isEmpty()) {
+        if (startSide != null && !startSide.isEmpty() && !"auto".equals(startSide)) {
             com.qzrsa.ra3port.Player.setSide(startSide);
-            // Selection ownership reads Player.team() itself, so nothing else
-            // has to be wired here - the renderer resolves it on the next tap.
+            // This is the port's match setup - retail picks the faction in the
+            // lobby, and a campaign mission ships it with the level. What was
+            // chosen there outranks anything the map implies, so it is pinned
+            // rather than re-derived on every tap. `--es player auto` opts out
+            // and lets the level decide.
+            renderer.pinPlayerTeam(sideIndex());
             android.util.Log.i("ra3port", "player side "
                     + com.qzrsa.ra3port.Player.side() + " team " + sideIndex());
         }
@@ -753,7 +757,14 @@ public class TerrainViewerActivity extends Activity {
         abilityBar.setGate(renderer::ownsStructure);
         buildBar.setPlayerListener((id, label) -> {
             abilityBar.setSide(id);
-            pickedInfo = "玩家阵营：" + label;
+            // Same thing as the lobby picker, just mid-match: the long press is
+            // this port's sandbox way of changing sides. Pin it, otherwise the
+            // map's own army would talk the renderer back into its side and the
+            // selection would silently follow a faction the HUD no longer shows.
+            final int owned = renderer.pinPlayerTeam(com.qzrsa.ra3port.Player.team());
+            pickedInfo = owned == 0
+                    ? "阵营：" + label + "（这张地图没有该阵营的单位）"
+                    : "玩家阵营：" + label;
             applyInfo();
         });
         // Debug: `--es gatetype alliedbarracks` retargets the last power's

@@ -3764,6 +3764,9 @@ hud adopted 苏联 (team 1)
 
 ### 代价
 
+> V72 推翻了这条：阵营本来就是「开局设定」，不该在手势里重算。下面的现象保留为历史记录，
+> 现行行为见下一节。
+
 长按切到**地图上没有的阵营**，下一次触摸就会被拉回来。这是「归属与侧栏同名」的必然
 结果，也是 V70 已经定下的规则：单人图只发一支军队，HUD 报另一支只会让玩家按着
 不存在的兵种打。日志会写明原因（`the map ships no … units`），侧栏也会退回。
@@ -3778,6 +3781,97 @@ hud adopted 苏联 (team 1)
 - 编队编号（Ctrl+1..9）仍然没有，选择只有「当前组」。
 - 建筑横向容差未实测、经验箱/精兵学院未接、29 号属性未解、帝国「伏击」图标、
   侧栏大边框贴图。
+
+---
+
+## V72 — 阵营是开局设定，不是每次点击都要重算的东西
+
+审阅时的一句反问把 V70/V71 的整个前提推翻了：
+
+> 红警的阵营默认不是已经在创建房间的时候选好了吗？
+
+对。零售版**从不猜阵营**：遭遇战/联机在进房时选（大厅里那个下拉），战役关卡则由关卡
+本身给定（任务里你打的就是那支军队，不能换）。「我是哪一边」是**开局输入**，不是需要
+从地图内容反推的结论。
+
+而 V70/V71 恰恰把它做成了推断：`syncPlayerTeam()` 挂在点选、框选、小地图拉框、双击
+同类四个手势入口上，每次都比对 `Player.team()` 再算一遍。后果有两个：
+
+- 玩家在侧栏长按选了阵营，**下一次触摸就被地图推翻**（V71 里我把它写成了「代价」，
+  其实那是 bug）；
+- 每个手势多一次全表扫描（`countOnMap`），纯属白做。
+
+### 改法：设定优先，且只解一次
+
+```
+pinPlayerTeam(team)      ← 设定：--es player，或侧栏长按
+sidePinned = true        ← 从此地图说什么都不算数
+resolvePlayerTeam()      ← 开局（votePlayerTeam 之后）跑一次
+    resolved = sidePinned ? hud : (hud 在图上 ? hud : 地图多数派)
+```
+
+没有设定时才是「战役语义」：关卡发哪支军队，你就指挥哪支——因为本移植版没有大厅，
+默认盟军纯属武断，让它在全苏军的图上成立只会得到一个空的选择列表。采纳仍然写回
+`Player` 并通知 HUD（V71 的成果保留）。
+
+`syncPlayerTeam()` 连同 `lastHudTeam` 整个删掉。换阵营只剩一个入口：显式调用
+`pinPlayerTeam()`。
+
+### 顺带修的一个线程问题
+
+`pinPlayerTeam` 从 UI 线程来（长按、启动参数），而选择数组 `unitSelected` /
+`selectedCount` 是渲染线程在读的。原来直接在 UI 线程 `clearUnitSelection()` 会撕帧。
+改成置一个 `volatile dropSelection`，由 `onDrawFrame` 开头消费：
+
+```
+selection dropped (2 units): side changed
+```
+
+换阵营不清理选区的话更糟：旧的苏军单位会顶着「已选中」继续听命令，而它们对新阵营
+而言已经算敌人了。
+
+### 实测
+
+无设定（默认盟军）在这张全苏军教程图上——沿用关卡军队：
+
+```
+map majority side 1 (5 of 5 sided instances)
+player team 1 (adopted from the map, hud 0, map majority 1)
+side adopted from map: soviet (team 1), sidebar rebuilt
+```
+
+明确选盟军（`--es player allied`）：**保持盟军**，并直说没有兵可用：
+
+```
+player team 0 pinned (0 units of that side on the map) - nothing will be selectable until the map has some
+player team 0 (pinned, hud 0, map majority 1)
+```
+
+侧栏是盟军树（`协议 5/5`），点单位不再报「敌方」而是直接没得选——这就是「你选了一支
+这关没有的军队」应有的样子。
+
+长按换阵营**不再被推翻**（V71 的「代价」消失）：
+
+```
+player team 0 pinned (0 units of that side on the map) - ...
+selection dropped (2 units): side changed
+player team 1 pinned (5 units of that side on the map)      ← 长按回苏联
+box select 220x198 -> 2 units (1 by body: ...)              ← 立刻又能框选
+```
+
+`--es player auto` 是显式的「不指定」，交给关卡决定（等价于不带参数）。
+
+**验证图**：`docs/v72_pinned_allied.png`（明确选盟军后侧栏就是盟军，`协议 5/5`）、
+`docs/v72_longpress.png`（局中长按改阵营，之后触摸不再弹回）、
+`docs/v72_sel_before.png` / `docs/v72_sel_after.png` / `_zoom`（换阵营前 2 个选中 →
+换后清空）。
+
+### 还没做的
+
+- 还没有真正的大厅（选阵营、对手、地图）。`--es player` 是它的占位；真做的时候
+  `pinPlayerTeam` 就是大厅「开始」按钮要调的那个函数。
+- 顶部信息条与模拟器 FPS 悬浮窗重叠；编队编号（Ctrl+1..9）；建筑横向容差；
+  经验箱/精兵学院；29 号属性；帝国「伏击」图标；侧栏大边框贴图。
 
 ---
 
