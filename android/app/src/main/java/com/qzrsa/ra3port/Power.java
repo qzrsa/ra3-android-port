@@ -25,19 +25,11 @@ public final class Power {
     public static int of(String type) {
         if (type == null) return 0;
         final String t = type.toLowerCase(Locale.US);
-        final GameData.Row row = GameData.row(t);
-        // Units, projectiles and scenery never appear on the grid; the kind
-        // column already says which types are buildings.
-        if (row == null || !"structure".equals(row.kind)) return 0;
-        // Sub-objects the engine spawns with a structure - the collapsed
-        // husk, debris, a plant's turbine, an Empire core shell - must not be
-        // summed or every plant would count twice.
-        if (t.contains("collapse") || t.contains("debris") || t.contains("effect")
-                || t.contains("projectile") || t.contains("turbine")
-                || t.contains("drone") || t.contains("platform")
-                || t.contains("segment") || t.endsWith("egg")) {
-            return 0;
-        }
+        // Units, projectiles and scenery never appear on the grid, and the
+        // sub-objects a structure spawns with it must not be summed or every
+        // plant would count twice. That rule lives in GameData because the
+        // victory arbiter asks the same question.
+        if (!GameData.isStructure(t)) return 0;
         // Order matters: "superweaponadvanced" also contains "superweapon", and
         // "basedefenseadvanced" also contains "basedefense".
         if (t.contains("powerplantadvanced") || t.contains("superreactor")) return 500;

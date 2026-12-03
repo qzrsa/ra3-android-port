@@ -62,12 +62,13 @@ import java.util.concurrent.Executors;
  * display a separate editor panel would not fit anyway, and a hidden panel is
  * how a room ends up showing one thing and starting another.
  *
- * <p>Two retail controls are deliberately absent rather than faked:
- * <b>颜色</b> needs a per-instance tint channel the model pass does not have
- * (faction colours are baked into each sheet), and <b>胜利条件</b> needs a
- * win/lose arbiter the battle does not have yet. Both are listed in the
- * "还没做的" section of the reverse log instead of being a switch that does
- * nothing.
+ * <p><b>颜色</b> and <b>胜利条件</b> are here too, and neither is a switch
+ * that only paints a label. Colour is a per-draw multiplier against the
+ * faction palette colour (the sheets are baked, so the hue moves and the
+ * shading stays); the victory condition is read by an arbiter in the battle
+ * that counts what each side still holds every half second. The one thing this
+ * room still cannot offer is a per-seat colour, because a faction is one force
+ * in this engine - the swatches therefore belong to the player's own side.
  */
 public class MatchSetupActivity extends Activity {
 
@@ -119,6 +120,9 @@ public class MatchSetupActivity extends Activity {
     static final float[] SPEED_MUL = {0.75f, 1f, 1.25f, 1.5f};
     static final String[] SPEED_LABEL = {"慢", "正常", "快", "极快"};
     static final String[] TEAM_LABEL = {"无队", "队伍1", "队伍2", "队伍3"};
+    /** Chip labels, then the full name the briefing spells out. */
+    static final String[] VICTORY_LABEL = {"基地", "全歼", "斩首"};
+    static final String[] VICTORY_FULL = {"摧毁基地", "全歼敌军", "斩首行动"};
 
     /** One seat at the table. Seat 1 is always the player. */
     static final class Slot {
@@ -185,6 +189,10 @@ public class MatchSetupActivity extends Activity {
     private int creditsIdx = 1;    // 10000
     private int speedIdx = 1;      // normal
     private boolean superweapons = true;
+    /** 0 摧毁基地, 1 全歼, 2 斩首. */
+    private int victoryIdx;
+    /** 颜色 index into {@link Player#HOUSE_RGB}; -1 = the faction's own. */
+    private int houseIdx = -1;
 
     // ------------------------------------------------------------------ life
 
@@ -665,6 +673,68 @@ public class MatchSetupActivity extends Activity {
                     superweapons = i == 0;
                     refresh();
                 }));
+        rulesBox.addView(chipRow("胜利", VICTORY_LABEL, victoryIdx, i -> {
+            victoryIdx = i;
+            refresh();
+        }));
+        rulesBox.addView(houseRow());
+    }
+
+    /** 颜色, as six swatches - a word cannot show a colour. */
+    private LinearLayout houseRow() {
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView l = new TextView(this);
+        l.setText("颜色");
+        l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8f);
+        l.setTextColor(HudSkin.BRASS_DIM);
+        row.addView(l, new LinearLayout.LayoutParams(px(40),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        final int chosen = houseChoice();
+        for (int i = 0; i < com.qzrsa.ra3port.Player.HOUSE_RGB.length; ++i) {
+            final int pick = i;
+            final boolean on = i == chosen;
+            final float[] rgb = com.qzrsa.ra3port.Player.HOUSE_RGB[i];
+            final TextView chip = new TextView(this);
+            chip.setText(com.qzrsa.ra3port.Player.HOUSE_LABELS[i]);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+            chip.setTypeface(null, on ? android.graphics.Typeface.BOLD
+                    : android.graphics.Typeface.NORMAL);
+            chip.setGravity(Gravity.CENTER);
+            // Dark ink: every palette entry is bright enough to carry it, and
+            // white on yellow is unreadable.
+            chip.setTextColor(0xF015170F);
+            final android.graphics.drawable.GradientDrawable bg =
+                    new android.graphics.drawable.GradientDrawable();
+            bg.setColor(android.graphics.Color.rgb(
+                    Math.round(rgb[0] * 255f), Math.round(rgb[1] * 255f),
+                    Math.round(rgb[2] * 255f)));
+            bg.setCornerRadius(px(2));
+            bg.setStroke(px(on ? 2 : 1), on ? 0xFFFFE9AE : 0x66000000);
+            chip.setBackground(bg);
+            chip.setOnClickListener(v -> {
+                houseIdx = pick;
+                refresh();
+            });
+            final LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(0, px(21), 1f);
+            lp.rightMargin = px(3);
+            row.addView(chip, lp);
+        }
+        return row;
+    }
+
+    /** The colour in force: the room's pick, or the faction's own palette. */
+    private int houseChoice() {
+        if (houseIdx >= 0 && houseIdx < com.qzrsa.ra3port.Player.HOUSE_RGB.length) {
+            return houseIdx;
+        }
+        switch (slots[0].faction) {
+            case 1: return 1;   // soviet red
+            case 2: return 3;   // japan gold
+            default: return 0;  // allied blue
+        }
     }
 
     // ------------------------------------------------------------------ scan
@@ -1061,7 +1131,7 @@ public class MatchSetupActivity extends Activity {
                 for (int i = 1; i < MAX_SLOTS; ++i) {
                     final Slot a = slots[i];
                     if (!a.ai()) continue;
-                    s.append(first ? "" : "、").append("电脑").append(i).append(' ')
+                    s.append(first ? "" : "、").append(i).append("号")
                             .append(a.faction == FACTION_RANDOM
                                     ? "随机" : shortFaction(a.faction))
                             .append('×').append(DIFFICULTY_SQUAD[a.difficulty]);
@@ -1072,7 +1142,10 @@ public class MatchSetupActivity extends Activity {
                     .append("规则　").append(CREDITS_LABEL[creditsIdx])
                     .append(" · ").append(SPEED_LABEL[speedIdx])
                     .append(" · 超武").append(superweapons ? "开" : "关")
-                    .append(" · 队伍 ").append(teamSummary());
+                    .append(" · 队伍 ").append(teamSummary())
+                    .append('\n')
+                    .append("裁定　").append(VICTORY_FULL[victoryIdx])
+                    .append(" · 颜色 ").append(com.qzrsa.ra3port.Player.HOUSE_LABELS[houseChoice()]);
         }
         infoBox.setText(s);
     }
@@ -1108,10 +1181,10 @@ public class MatchSetupActivity extends Activity {
                     selected.label, DIFFICULTY_LABEL[slots[0].difficulty]);
         }
         final Slot me = slots[0];
-        return String.format(Locale.US, "遭遇战 · %s · %d 台电脑 · %s · %s · 超武%s",
+        return String.format(Locale.US, "遭遇战 · %s · %d 台电脑 · %s · %s · 超武%s · %s",
                 me.faction == FACTION_RANDOM ? "随机" : FACTION_LABEL[me.faction],
                 aiCount(), CREDITS_LABEL[creditsIdx], SPEED_LABEL[speedIdx],
-                superweapons ? "开" : "关");
+                superweapons ? "开" : "关", VICTORY_FULL[victoryIdx]);
     }
 
     private void startMatch() {
@@ -1226,6 +1299,10 @@ public class MatchSetupActivity extends Activity {
         i.putExtra("speed", speedMul);
         i.putExtra("superweapons", sw);
         i.putExtra("teams", teams.toString());
+        // A campaign level's objective lives in its script, which this port
+        // does not run, so the one arbiter it can honour is the standard one.
+        i.putExtra("victory", campaign ? 0 : victoryIdx);
+        i.putExtra("house", houseChoice());
         if (!campaign) {
             if (opponents.length() > 0) i.putExtra("opponents", opponents.toString());
             // One global damage multiplier has to stand for per-seat
@@ -1244,10 +1321,12 @@ public class MatchSetupActivity extends Activity {
                 selected.sideHint, selected.pack == null ? "-" : selected.pack.getName(),
                 selected.terrain == null ? "-" : selected.terrain.getName())
                 + String.format(Locale.US, "; seats %d, ai %d, credits %d, speed x%.2f,"
-                        + " superweapons %s, teams %s, ai damage x%.2f",
+                        + " superweapons %s, teams %s, ai damage x%.2f, victory %s, colour %s",
                 campaign ? 1 : 1 + aiCount(), campaign ? 0 : aiCount(), startCredits,
                 speedMul, sw ? "on" : "off", teams,
-                DIFFICULTY_DAMAGE[campaign ? slots[0].difficulty : hardest]));
+                DIFFICULTY_DAMAGE[campaign ? slots[0].difficulty : hardest],
+                VICTORY_FULL[campaign ? 0 : victoryIdx],
+                com.qzrsa.ra3port.Player.HOUSE_LABELS[houseChoice()]));
         startActivity(i);
     }
 
@@ -1265,6 +1344,8 @@ public class MatchSetupActivity extends Activity {
             o.put("credits", creditsIdx);
             o.put("speed", speedIdx);
             o.put("sw", superweapons);
+            o.put("victory", victoryIdx);
+            o.put("house", houseIdx);
             if (selected != null) o.put("map", selected.key());
             final org.json.JSONArray arr = new org.json.JSONArray();
             for (int i = 0; i < MAX_SLOTS; ++i) {
@@ -1294,6 +1375,9 @@ public class MatchSetupActivity extends Activity {
                 creditsIdx = clamp(o.optInt("credits", creditsIdx), CREDITS.length);
                 speedIdx = clamp(o.optInt("speed", speedIdx), SPEED_MUL.length);
                 superweapons = o.optBoolean("sw", superweapons);
+                victoryIdx = clamp(o.optInt("victory", victoryIdx), VICTORY_LABEL.length);
+                houseIdx = o.optInt("house", houseIdx);
+                if (houseIdx >= com.qzrsa.ra3port.Player.HOUSE_RGB.length) houseIdx = -1;
                 rememberedKey = o.optString("map", null);
                 if (rememberedKey != null && rememberedKey.isEmpty()) rememberedKey = null;
                 final org.json.JSONArray arr = o.optJSONArray("slots");

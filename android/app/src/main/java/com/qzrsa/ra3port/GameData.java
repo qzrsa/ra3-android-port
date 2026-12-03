@@ -172,6 +172,40 @@ public final class GameData {
     }
 
     /**
+     * True when {@code type} is a building, not a unit, aircraft or scenery.
+     *
+     * <p>The {@code kind} column the manifest carries is the authority. The
+     * pieces a structure spawns with it - its collapsed husk, its debris, a
+     * reactor's turbine, a core shell - are filed as structures as well, and
+     * counting them would make one destroyed building look alive again (every
+     * husk is a separate instance with its own name). They are filtered out
+     * here so that "how many buildings does this side still have" has exactly
+     * one answer, shared by the power grid and by the victory arbiter.
+     */
+    public static boolean isStructure(String type) {
+        if (type == null) return false;
+        final Row r = row(type);
+        if (r == null || !"structure".equals(r.kind)) return false;
+        final String t = type.toLowerCase(java.util.Locale.US);
+        return !(t.contains("collapse") || t.contains("debris") || t.contains("effect")
+                || t.contains("projectile") || t.contains("turbine")
+                || t.contains("drone") || t.contains("platform")
+                || t.contains("segment") || t.endsWith("egg"));
+    }
+
+    /**
+     * True for the three construction yards, which is what the 斩首 victory
+     * condition targets. The Soviets build theirs as {@code sovietcrane}
+     * (1500 HP, the deployable one) as well as {@code sovietconstructionyard},
+     * so both names count.
+     */
+    public static boolean isConstructionYard(String type) {
+        if (type == null) return false;
+        final String t = type.toLowerCase(java.util.Locale.US);
+        return t.contains("constructionyard") || t.equals("sovietcrane");
+    }
+
+    /**
      * True when a {@code Command_Construct<Type>} exists, i.e. the player can
      * build this type. Kept here so the build UI and the stats table cannot
      * disagree about what exists.

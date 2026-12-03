@@ -56,6 +56,7 @@ public final class ModelPass {
             + "uniform vec3 uTint;\n"
             + "uniform vec3 uVoid;\n"
             + "uniform float uMono;\n"
+            + "uniform vec3 uPass;\n"
             + "void main() {\n"
             + "    vec3 base = vec3(0.62, 0.65, 0.70);\n"
             + "    if (uTextured > 0.5) {\n"
@@ -72,6 +73,17 @@ public final class ModelPass {
             + "        // for RA3's infantry shader, not a finished colour.\n"
             + "        if (uMono > 0.5) base = mix(uVoid * uTint, base, 0.55);\n"
             + "        if (tex.a < 0.5) base = uVoid * uTint;\n"
+            + "    }\n"
+            + "    // Room 颜色: a per-channel ratio that turns the sheet's own\n"
+            + "    // faction colour into the chosen one. Multiplying is what keeps\n"
+            + "    // the texture readable - a flat fill would erase the panel lines\n"
+            + "    // and weathering - so the loss of light is paid back afterwards\n"
+            + "    // with a luminance gain. Black means the side keeps its colour.\n"
+            + "    if (uPass.r + uPass.g + uPass.b > 0.001) {\n"
+            + "        float before = dot(base, vec3(0.299, 0.587, 0.114));\n"
+            + "        base *= uPass;\n"
+            + "        float after = dot(base, vec3(0.299, 0.587, 0.114));\n"
+            + "        base *= clamp(before / max(after, 0.004), 0.5, 2.4);\n"
             + "    }\n"
             + "    gl_FragColor = vec4(base * vLight, 1.0);\n"
             + "}\n";
@@ -92,6 +104,16 @@ public final class ModelPass {
     private int uTint = -1;
     private int uVoid = -1;
     private int uMono = -1;
+    private int uPass = -1;
+    /**
+     * Per-side colour ratio, three floats per side, indexed by the renderer's
+     * allegiance (0 allied, 1 soviet, 2 japan): house colour divided by the
+     * colour the side's sheets were baked in, normalised so no channel clips.
+     * A side whose entry is black keeps its baked colour.
+     */
+    private float[] teamTint;
+    /** Side per instance, so a draw can look up its own offset. */
+    private byte[] instanceTeam;
     /** Per-model stand-in colour for unpainted UV space. */
     private float[] modelVoid;
     /** 1 when the sheet is monochrome, i.e. a light map rather than a colour. */
@@ -129,6 +151,19 @@ public final class ModelPass {
 
     public void setCullMode(int mode) {
         cullMode = mode;
+    }
+
+    /**
+     * Per-side colour offsets for the room's 颜色 control, and the side each
+     * instance belongs to.
+     *
+     * <p>Null (or a null team array) means "no recolour": the shader treats
+     * black as disabled, so a battle launched without a colour costs nothing
+     * but one uniform store per instance.
+     */
+    public void setTeamTint(float[] rgb, byte[] teamOfInstance) {
+        teamTint = rgb;
+        instanceTeam = teamOfInstance;
     }
 
     public void setAlphaTest(boolean on) {
@@ -840,6 +875,7 @@ public final class ModelPass {
         uTint = GLES20.glGetUniformLocation(program, "uTint");
         uVoid = GLES20.glGetUniformLocation(program, "uVoid");
         uMono = GLES20.glGetUniformLocation(program, "uMono");
+        uPass = GLES20.glGetUniformLocation(program, "uPass");
     }
 
     /**
@@ -921,6 +957,7 @@ public final class ModelPass {
             Matrix.scaleM(modelMatrix, 0, scale, scale, scale);
             Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
+            applyPassTint(i);
 
             if (textureIds[model] != 0) {
                 GLES20.glUniform1f(uTextured, 1f);
@@ -960,6 +997,20 @@ public final class ModelPass {
         GLES20.glDisableVertexAttribArray(aUv);
         if (cullMode > 0) GLES20.glDisable(GLES20.GL_CULL_FACE);
         if (logSlots) staggerLogged = true;
+    }
+
+    /** Stores this instance's house colour; black when the side has none. */
+    private void applyPassTint(int instance) {
+        float r = 0f, g = 0f, b = 0f;
+        if (teamTint != null && instanceTeam != null && instance < instanceTeam.length) {
+            final int team = instanceTeam[instance];
+            if (team >= 0 && team * 3 + 2 < teamTint.length) {
+                r = teamTint[team * 3];
+                g = teamTint[team * 3 + 1];
+                b = teamTint[team * 3 + 2];
+            }
+        }
+        GLES20.glUniform3f(uPass, r, g, b);
     }
 
     private void releaseTextures() {

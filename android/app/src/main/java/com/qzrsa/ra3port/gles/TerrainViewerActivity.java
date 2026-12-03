@@ -1,11 +1,14 @@
 package com.qzrsa.ra3port.gles;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -87,6 +90,12 @@ public class TerrainViewerActivity extends Activity {
     private int bankedLevel = -1;
     private final android.os.Handler hud = new android.os.Handler(
             android.os.Looper.getMainLooper());
+    /** Result card and the two lines on it; null until the HUD is built. */
+    private View resultPanel;
+    private TextView resultTitle;
+    private TextView resultBody;
+    /** Set once, so a decided match does not re-show the card every poll. */
+    private boolean resultShown;
 
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
@@ -131,9 +140,116 @@ public class TerrainViewerActivity extends Activity {
                         + " points " + Rank.points());
             }
             refreshRank();
+            showResultIfDecided();
             hud.postDelayed(this, 500);
         }
     };
+
+    /**
+     * The end-of-match card: what happened, how long it took, and the two
+     * ways on. A scrim rather than a banner, because a banner over a live
+     * battlefield reads as a status line and the player keeps tapping at a
+     * match that is already decided.
+     */
+    private void buildResultPanel(FrameLayout root) {
+        final LinearLayout scrim = new LinearLayout(this);
+        scrim.setOrientation(LinearLayout.VERTICAL);
+        scrim.setGravity(Gravity.CENTER);
+        scrim.setBackgroundColor(0xC0090B08);
+        // Swallows taps: the battle underneath is over, and a stray tap would
+        // otherwise still order a dead army around.
+        scrim.setClickable(true);
+        scrim.setVisibility(View.GONE);
+
+        final HudPanel card = new HudPanel(this, HudSkin.RIVETS);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(26), dp(16), dp(26), dp(14));
+
+        resultTitle = new TextView(this);
+        resultTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f);
+        resultTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        resultTitle.setGravity(Gravity.CENTER);
+        resultTitle.setLetterSpacing(0.14f);
+        card.addView(resultTitle);
+
+        resultBody = new TextView(this);
+        resultBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        resultBody.setTextColor(HudSkin.BRASS_DIM);
+        resultBody.setGravity(Gravity.CENTER);
+        resultBody.setLineSpacing(dp(2), 1f);
+        resultBody.setPadding(0, dp(8), 0, dp(14));
+        card.addView(resultBody);
+
+        final LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        final TextView lobby = plateButton("返回大厅", HudSkin.BRASS_LIT, v -> backToLobby());
+        final TextView stay = plateButton("留在战场", HudSkin.BRASS_DIM,
+                v -> scrim.setVisibility(View.GONE));
+        final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.rightMargin = dp(8);
+        row.addView(lobby, blp);
+        row.addView(stay);
+        card.addView(row);
+
+        // An explicit width: a dialog that spans the screen reads as a banner,
+        // and the panel's own frame is drawn at whatever size it is given.
+        scrim.addView(card, new LinearLayout.LayoutParams(
+                Math.min(dp(360), getResources().getDisplayMetrics().widthPixels * 3 / 4),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        resultPanel = scrim;
+    }
+
+    /** A brass plate with a label - the smallest piece of HUD chrome here. */
+    private TextView plateButton(String label, int color, View.OnClickListener click) {
+        final TextView b = new TextView(this);
+        b.setText(label);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        b.setTextColor(color);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(16), dp(7), dp(16), dp(7));
+        final android.graphics.drawable.GradientDrawable bg =
+                new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xFF1B1E17);
+        bg.setStroke(dp(1), 0xFF8A7A4A);
+        bg.setCornerRadius(dp(3));
+        b.setBackground(bg);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    /** Pops the card the first time the arbiter reports a result. */
+    private void showResultIfDecided() {
+        if (resultShown || resultPanel == null || renderer == null) return;
+        final int r = renderer.matchResult();
+        if (r == 0) return;
+        resultShown = true;
+        final boolean win = r == 1;
+        final float secs = renderer.matchSeconds();
+        resultTitle.setText(win ? "胜  利" : "失  败");
+        resultTitle.setTextColor(win ? 0xFFFFD873 : 0xFFD2705F);
+        resultBody.setText(String.format(Locale.US, "%s\n用时 %d:%02d · 歼敌 %d",
+                renderer.matchReason(), (int) (secs / 60f), (int) (secs % 60f),
+                renderer.killsOf(sideIndex())));
+        resultPanel.setVisibility(View.VISIBLE);
+        Log.i(TAG, "result card: " + (win ? "victory" : "defeat")
+                + " - " + renderer.matchReason());
+    }
+
+    /**
+     * Leaves the battle for the room screen. The lobby is normally the caller
+     * and sits right below in the back stack; when the battle was launched
+     * directly (the debug extras, a script) there is nothing to return to, so
+     * the room is started instead of dropping the player on the launcher.
+     */
+    private void backToLobby() {
+        if (isTaskRoot()) startActivity(new Intent(this, MatchSetupActivity.class));
+        finish();
+    }
 
     private void refreshRank() {
         if (levelText == null || rankTicks == null) return;
@@ -498,6 +614,16 @@ public class TerrainViewerActivity extends Activity {
         Log.i(TAG, "match rules: speed x" + (speed > 0f ? speed : 1f)
                 + ", superweapons " + (superweapons ? "on" : "off")
                 + (aiDamage > 0f ? String.format(Locale.US, ", ai damage x%.2f", aiDamage) : ""));
+        // Victory condition and house colour, the other two room controls.
+        // Both have a neutral default (摧毁基地, the faction's own colour), so a
+        // launch without a room - the debug extras, a campaign shortcut - still
+        // starts a match that can be won or lost.
+        renderer.setVictoryCondition(getIntent().getIntExtra("victory", 0));
+        final int house = getIntent().getIntExtra("house", -1);
+        if (house >= 0 && house < com.qzrsa.ra3port.Player.HOUSE_RGB.length) {
+            final float[] rgb = com.qzrsa.ra3port.Player.HOUSE_RGB[house];
+            renderer.setHouseColor(rgb[0], rgb[1], rgb[2]);
+        }
         // Debug: `--ei rank 4` jumps the commander to that rank, which is what
         // clears the lower protocols on the strip. Must land before the strip
         // is built, since every tile is painted from Rank at construction.
@@ -522,6 +648,16 @@ public class TerrainViewerActivity extends Activity {
             renderer.pinPlayerTeam(sideIndex());
             android.util.Log.i("ra3port", "player side "
                     + com.qzrsa.ra3port.Player.side() + " team " + sideIndex());
+        }
+        // Debug: `--ei wipe <team+1>` removes a whole side a couple of seconds
+        // in, which is how the victory arbiter gets tested without a full
+        // battle. 1 allied, 2 soviet, 3 japan.
+        final int wipe = getIntent().getIntExtra("wipe", 0);
+        if (wipe > 0) {
+            hud.postDelayed(() -> {
+                renderer.requestWipe(wipe - 1);
+                Log.i(TAG, "debug wipe queued for side " + (wipe - 1));
+            }, 2500);
         }
         // Debug: `--ei foes 3` drops three hostiles beside the first own
         // structure. Used to check the freeze and shield powers, which need
@@ -826,6 +962,19 @@ public class TerrainViewerActivity extends Activity {
         abLp.leftMargin = dp(6);
         abLp.bottomMargin = dp(46);
         root.addView(abilityBar, abLp);
+
+        // ---- the two ways out of a battle. 大厅 is always reachable - retail
+        // has a menu for it and this port only had the system back key - and
+        // the result card appears once the arbiter says the match is decided.
+        final TextView lobbyChip = plateButton("大厅", HudSkin.BRASS_DIM, v -> backToLobby());
+        final FrameLayout.LayoutParams chipLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipLp.gravity = Gravity.END | Gravity.TOP;
+        chipLp.rightMargin = dp(8);
+        chipLp.topMargin = dp(6);
+        root.addView(lobbyChip, chipLp);
+
+        buildResultPanel(root);
 
         setContentView(root);
         refreshRank();

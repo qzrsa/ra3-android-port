@@ -1725,6 +1725,63 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Throttles the tracer diagnostic line to one per second. */
     private long tracerLogAt;
 
+    // ---------------------------------------------------------- match outcome
+
+    /**
+     * The room's 胜利条件: 0 = 摧毁基地 (every enemy building), 1 = 全歼
+     * (every enemy unit and building), 2 = 斩首 (the enemy construction yard).
+     *
+     * <p>Retail's own label is in {@code gamestrings.csf}; the option names it
+     * offers are not, so the three here are the ones this engine can actually
+     * arbitrate and nothing more.
+     */
+    private int victoryCondition;
+    /**
+     * "This side once had something", per faction.
+     *
+     * <p>Without these a side that starts with no buildings - a tutorial, or a
+     * skirmish where the player owns only units - would be declared defeated
+     * on the first tick. With them, a condition can only fire for a side that
+     * has been on the map, so the trigger means "lost what it had" rather than
+     * "never had any".
+     */
+    private final boolean[] hadStructure = new boolean[3];
+    private final boolean[] hadUnit = new boolean[3];
+    private final boolean[] hadYard = new boolean[3];
+    /** 0 = still running, 1 = the player won, 2 = the player lost. */
+    private int matchResult;
+    /** Seconds since the map finished loading, the clock the panel reports. */
+    private float matchSeconds;
+    /** One line telling the player why the match ended. */
+    private String matchReason = "";
+    /** Throttles the arbiter to twice a second. */
+    private float victoryClock;
+    /** Buildings are told apart from units once, at load, not per tick. */
+    private boolean[] unitStructure;
+    private boolean[] unitYard;
+
+    /**
+     * Room 颜色 as a per-side multiplier over the baked colour. Three floats
+     * per side, black = leave that side alone (the model pass reads black as
+     * "disabled").
+     */
+    private final float[] teamTint = new float[9];
+    /** What each faction's sheets were painted in; the divisor for 颜色. */
+    private static final float[][] SIDE_COLOR = {
+            {0.34f, 0.53f, 0.86f},   // allied blue
+            {0.79f, 0.24f, 0.20f},   // soviet red
+            {0.86f, 0.72f, 0.36f},   // japan gold
+    };
+
+    /** No arbitration before this many seconds: spawn and parse must settle. */
+    private static final float VICTORY_GRACE = 6f;
+    private static final String[] VICTORY_NAMES = {"摧毁基地", "全歼", "斩首"};
+
+    /** Room 颜色 as picked, and whether the room picked one at all. */
+    private final float[] houseRgb = {1f, 1f, 1f};
+    private boolean houseSet;
+
+
     /** Diagnostic switch: draw the pack's own vertices and stop the unit demo. */
     public void setAnimationEnabled(boolean on) {
         modelPass.setAnimationEnabled(on);
@@ -1899,6 +1956,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     sidePinned ? "pinned" : hudOnMap ? "on the map" : "adopted from the map",
                     hud, mapSide));
         }
+        applyHouseTint();
         if (!adopted || sidePinned) return;
         // Ownership came from the map, so the HUD has to be told. Without this
         // the sidebar keeps painting the launch default's protocols, badges and
@@ -1952,6 +2010,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         unitStun = new float[n];
         unitShield = new float[n];
         unitDead = new boolean[n];
+        unitStructure = new boolean[n];
+        unitYard = new boolean[n];
         unitXp = new float[n];
         unitRank = new byte[n];
         java.util.Arrays.fill(unitRank, (byte) 1);
@@ -1973,6 +2033,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (WeaponData.weapon(unitTypeName(i)) != null) ++armed;
         }
         Log.i("ra3port", "combat: " + armed + " of " + n + " instances armed");
+        seedPresence(n);
         // The first few instances are the only way to aim a scripted tap at a
         // preplaced unit: type, team, world position, index as the picker sees
         // it. Capped, because a full map carries hundreds of buildings.
@@ -1980,6 +2041,36 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             Log.i("ra3port", String.format(Locale.US, "unit %d %s team %d at %.3f,%.3f",
                     i, unitTypeName(i), unitTeam[i], instanceData[i * 5 + 1], instanceData[i * 5 + 3]));
         }
+    }
+
+    /**
+     * Records which sides the map actually fields, before any fighting starts.
+     *
+     * <p>Without this the latch would only fill once the arbitration tick had
+     * run, so a side wiped out during the grace period would look like a side
+     * that never existed - and an absent side must not count as an enemy, or
+     * a two-faction map could never be won because the third faction had
+     * nothing to destroy.
+     */
+    private void seedPresence(int n) {
+        for (int i = 0; i < n; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            final int t = unitTeam[i];
+            if (t < 0 || t > 2) continue;
+            if (unitStructure != null && unitStructure[i]) hadStructure[t] = true;
+            else hadUnit[t] = true;
+            if (unitYard != null && unitYard[i]) hadYard[t] = true;
+        }
+        Log.i("ra3port", "present on the map: allied " + presence(0)
+                + ", soviet " + presence(1) + ", japan " + presence(2));
+    }
+
+    /** "S+U", "S", "U" or "-" - what one side has on the map, for the log. */
+    private String presence(int t) {
+        if (hadStructure[t] && hadUnit[t]) return "S+U";
+        if (hadStructure[t]) return "S";
+        if (hadUnit[t]) return "U";
+        return "-";
     }
 
     private void resetCombatSlot(int i) {
@@ -1991,6 +2082,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (unitXp != null) unitXp[i] = 0f;
         if (unitRank != null) unitRank[i] = 1;
         unitTeam[i] = (byte) teamOf(name);
+        // Once per instance, not once per arbitration tick: telling a building
+        // from a unit means a string lookup, and a full map carries thousands.
+        if (unitStructure != null) unitStructure[i] = GameData.isStructure(name);
+        if (unitYard != null) unitYard[i] = GameData.isConstructionYard(name);
         if (unitTarget != null && i < unitTarget.length) unitTarget[i] = -1;
         unitCool[i] = (float) (Math.random() * WeaponData.cadence(WeaponData.weapon(name)));
     }
@@ -2003,6 +2098,106 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Turns automatic engagement on or off ({@code --ez combat false}). */
     public void setCombat(boolean on) {
         combatOn = on;
+    }
+
+    // ------------------------------------------------------------ the room
+
+    /** Room 胜利条件: 0 摧毁基地, 1 全歼, 2 斩首. */
+    public void setVictoryCondition(int condition) {
+        victoryCondition = condition < 0 ? 0 : Math.min(2, condition);
+        Log.i("ra3port", "victory condition: " + VICTORY_NAMES[victoryCondition]
+                + " (index " + victoryCondition + ")");
+    }
+
+    /**
+     * Room 颜色 for the player's own side.
+     *
+     * <p>Faction colours are baked into the model sheets, so the only honest
+     * way to honour a house colour is to modulate what is already there: the
+     * ratio between the chosen colour and the faction's palette colour is
+     * multiplied into the fragment, which moves the hue while keeping the
+     * texture's own shading. Buildings, vehicles and infantry all shift; an
+     * opponent's side is untouched.
+     */
+    public void setHouseColor(float r, float g, float b) {
+        houseRgb[0] = clamp01(r);
+        houseRgb[1] = clamp01(g);
+        houseRgb[2] = clamp01(b);
+        houseSet = true;
+        applyHouseTint();
+        Log.i("ra3port", String.format(Locale.US,
+                "house colour %.2f,%.2f,%.2f for side %d", houseRgb[0], houseRgb[1], houseRgb[2],
+                playerTeam));
+    }
+
+    /**
+     * Debug hook for the arbiter: {@code --ei wipe <team+1>} asks the next
+     * frame to kill every live instance of one side, which is the only way to
+     * reach a decided match without playing one out. Held as a flag rather
+     * than done on the caller's thread because a wipe touches the same arrays
+     * the simulation does.
+     */
+    private volatile int wipeTeam;
+
+    /** 0 while the match runs, 1 when the player won, 2 when the player lost. */
+    public int matchResult() {
+        return matchResult;
+    }
+
+    /** One line saying why the match ended, empty while it runs. */
+    public String matchReason() {
+        return matchReason;
+    }
+
+    public float matchSeconds() {
+        return matchSeconds;
+    }
+
+    /** Debug: wipe a side on the next frame (see {@link #wipeTeam}). */
+    public void requestWipe(int team) {
+        wipeTeam = team + 1;
+    }
+
+    private void wipeSide(int team) {
+        if (unitHp == null || unitDead == null) return;
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] != team) continue;
+            unitHp[i] = 0f;
+            unitDead[i] = true;
+            if (unitSelected != null) unitSelected[i] = false;
+            ++n;
+        }
+        selectedCount = 0;
+        Log.i("ra3port", "debug wipe: " + n + " instances of side " + team + " removed");
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
+    private void applyHouseTint() {
+        java.util.Arrays.fill(teamTint, 0f);
+        if (!houseSet || playerTeam < 0 || playerTeam > 2) return;
+        // Channel ratios, then scaled so the strongest channel is 1.0: a
+        // multiplier above 1 would clip every lit face to a flat colour, and
+        // the shader pays the lost light back with a luminance gain.
+        final float[] ratio = new float[3];
+        float brightest = 0f;
+        for (int c = 0; c < 3; ++c) {
+            ratio[c] = houseRgb[c] / SIDE_COLOR[playerTeam][c];
+            brightest = Math.max(brightest, ratio[c]);
+        }
+        if (brightest <= 0.01f) return;
+        for (int c = 0; c < 3; ++c) {
+            teamTint[playerTeam * 3 + c] = ratio[c] / brightest;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "house tint: side %d drawn in %.2f,%.2f,%.2f (ratios %.2f,%.2f,%.2f)",
+                playerTeam, houseRgb[0], houseRgb[1], houseRgb[2],
+                teamTint[playerTeam * 3], teamTint[playerTeam * 3 + 1],
+                teamTint[playerTeam * 3 + 2]));
     }
 
     /**
@@ -2687,7 +2882,93 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * damage - RA3 falls the damage off with distance, which needs the curve
      * from the warhead and is not decoded yet.
      */
+    /**
+     * One arbitration tick: how much each side still holds, and whether that
+     * ends the match.
+     *
+     * <p>The room's 胜利条件 decides what "still holding" means. Teams are
+     * honoured - two factions on one team are one force, so a team is out only
+     * when every faction on it is - which is what makes 队伍 mean something
+     * after the shooting starts rather than only in the lobby summary.
+     *
+     * <p>A condition can only fire for a side that has been on the map (see
+     * {@link #hadStructure}), so a level that gives a side no buildings at all
+     * does not end the match on its first tick. Where the condition's target
+     * class never existed for that side, it falls back to the side's units:
+     * otherwise 摧毁基地 could never end a skirmish against a computer whose
+     * whole army is one squad, and 斩首 could never end a campaign level.
+     */
+    private void checkVictory(float dt) {
+        if (unitHp == null || unitTeam == null || instanceCount == 0) return;
+        matchSeconds += dt;
+        if (matchResult != 0) return;
+        victoryClock += dt;
+        if (matchSeconds < VICTORY_GRACE || victoryClock < 0.5f) return;
+        victoryClock = 0f;
+
+        final int[] structs = new int[3];
+        final int[] units = new int[3];
+        final int[] yards = new int[3];
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            final int t = unitTeam[i];
+            if (t < 0 || t > 2) continue;
+            if (unitStructure != null && unitStructure[i]) {
+                ++structs[t];
+                if (unitYard != null && unitYard[i]) ++yards[t];
+            } else {
+                ++units[t];
+            }
+        }
+        for (int t = 0; t < 3; ++t) {
+            if (structs[t] > 0) hadStructure[t] = true;
+            if (units[t] > 0) hadUnit[t] = true;
+            if (yards[t] > 0) hadYard[t] = true;
+        }
+        if (playerTeam < 0 || playerTeam > 2) return;
+
+        // A faction that is in the room but not on the map (the third faction
+        // of a two-faction level) is not an enemy: counting it would leave a
+        // match that can never be won.
+        if (!hadStructure[playerTeam] && !hadUnit[playerTeam]) return;
+        boolean mineLeft = false;
+        boolean foeLeft = false;
+        for (int t = 0; t < 3; ++t) {
+            if (!hadStructure[t] && !hadUnit[t]) continue;
+            if (beaten(t, structs, units, yards)) continue;
+            if (factionTeam[t] == factionTeam[playerTeam]) mineLeft = true;
+            else foeLeft = true;
+        }
+        if (mineLeft && foeLeft) return;
+
+        final String tally = String.format(Locale.US,
+                "buildings/units allied %d/%d, soviet %d/%d, japan %d/%d",
+                structs[0], units[0], structs[1], units[1], structs[2], units[2]);
+        matchResult = mineLeft ? 1 : 2;
+        matchReason = mineLeft ? "所有敌方部队已被消灭" : "你的部队已被消灭";
+        Log.i("ra3port", String.format(Locale.US,
+                "match over: %s after %.0f s (%s, %s); %s",
+                mineLeft ? "victory" : "defeat", matchSeconds,
+                VICTORY_NAMES[victoryCondition],
+                mineLeft ? "no hostile side left" : "player's team wiped out", tally));
+    }
+
+    /** Whether this side has lost, under the room's condition. */
+    private boolean beaten(int t, int[] structs, int[] units, int[] yards) {
+        switch (victoryCondition) {
+            case 1:
+                return (hadStructure[t] || hadUnit[t]) && structs[t] == 0 && units[t] == 0;
+            case 2:
+                if (hadYard[t]) return yards[t] == 0;
+                return (hadStructure[t] || hadUnit[t]) && structs[t] == 0 && units[t] == 0;
+            default:
+                if (hadStructure[t]) return structs[t] == 0;
+                return hadUnit[t] && units[t] == 0;
+        }
+    }
+
     private void stepCombat(float dt) {
+        if (matchResult != 0) return;
         if (!combatOn || unitHp == null || modelScale <= 0f) return;
         combatClock += dt;
         if (combatClock < COMBAT_STEP) return;
@@ -3194,6 +3475,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 unitHpBase == null ? new float[0] : unitHpBase, old + 1);
         unitXp = java.util.Arrays.copyOf(unitXp == null ? new float[0] : unitXp, old + 1);
         unitRank = java.util.Arrays.copyOf(unitRank == null ? new byte[0] : unitRank, old + 1);
+        unitStructure = java.util.Arrays.copyOf(
+                unitStructure == null ? new boolean[0] : unitStructure, old + 1);
+        unitYard = java.util.Arrays.copyOf(
+                unitYard == null ? new boolean[0] : unitYard, old + 1);
         resetCombatSlot(old);
         if (team >= 0) unitTeam[old] = (byte) team;
         // Economy state grows with the instance array. A built refinery joins
@@ -4316,8 +4601,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
             updateUnits(dt);
+            if (wipeTeam > 0) {
+                wipeSide(wipeTeam - 1);
+                wipeTeam = 0;
+            }
             stepCombat(dt);
+            checkVictory(dt);
             ageTracers(dt);
+            modelPass.setTeamTint(teamTint, unitTeam);
             modelPass.draw(mvp, instanceData, instanceCount, modelScale,
                     lightDir, modelAmbient, modelDiffuse);
             // The model pass owns its own program and attribute state.

@@ -25,6 +25,25 @@ public final class Player {
     public static final String[] SIDES = {"allied", "soviet", "japan"};
     public static final String[] LABELS = {"盟军", "苏联", "帝国"};
 
+    /**
+     * The house colours the room offers (颜色).
+     *
+     * <p>Retail lets a host pick a colour per seat; this engine merges a
+     * faction into one force, so the choice belongs to the player's own side.
+     * Kept here because both the lobby (which paints the swatches) and the
+     * battle (which tints the models) need the same table, and two copies of a
+     * palette is how a lobby ends up offering a colour the shader never gets.
+     */
+    public static final String[] HOUSE_LABELS = {"蓝", "红", "绿", "黄", "紫", "青"};
+    public static final float[][] HOUSE_RGB = {
+            {0.36f, 0.55f, 0.88f},
+            {0.86f, 0.26f, 0.22f},
+            {0.42f, 0.78f, 0.44f},
+            {0.92f, 0.76f, 0.26f},
+            {0.66f, 0.44f, 0.90f},
+            {0.34f, 0.80f, 0.84f},
+    };
+
     private static String side = SIDES[0];
 
     private Player() {

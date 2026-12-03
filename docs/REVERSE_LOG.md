@@ -4090,6 +4090,101 @@ player team 0 (pinned, hud 0, map majority 1)     ← 地图多数派是苏军�
 
 ---
 
+## V75 — 颜色与胜利条件：把房间最后两项补齐
+
+V74 把房间补到只剩两项，并把它们写成「做不到」：颜色需要逐实例染色通道，
+胜利条件需要胜负仲裁。这一版把这两项引擎能力做出来，房间因此没有装饰开关了。
+
+### 颜色：色相替换，不是调色板上的色块
+
+模型贴图的阵营色是烘进贴图的，实例数据只有 model/x/y/z/yaw 五个分量。要真的换色
+只有两条路：解包重烘每张贴图（不可行），或在片元着色器里改。选了后者，但第一版
+做错了：
+
+- **第一版（错）**：把「所选色 ÷ 阵营色」当作乘数直接乘上去。蓝底贴图 × (2.5, 0.49,
+  0.26) 的结果是红通道普遍溢出到 1.0，单位变成一块平红——`docs/v75_red.png` 里
+  车辆只剩轮廓，装甲板的明暗全没了。原因是乘法只能减光不能加光，一旦某通道乘数
+  > 1 就被削平。
+- **第二版（对）**：把比值归一化到最强通道 = 1.0（不裁切），再用亮度增益把损失的
+  光补回来：`base *= ratio; base *= clamp(before/after, 0.5, 2.4)`。贴图的相对明暗
+  原样保留，色相整体移动——`docs/v75_red3.png` 里能同时看到红色与装甲板细节。
+
+着色器开关是「uPass 全 0 = 不换色」，所以没选颜色的战斗完全不受影响。
+
+关于「逐座位颜色」：零售版每个座位可选一色，本引擎一个阵营就是一支军队
+（`unitTeam` 只有 0/1/2，同阵营无法敌对），所以颜色属于玩家自己一方，而不是某个
+座位。这一点写在 README 与大厅注释里，不假装支持。
+
+### 胜利条件：三种，能判定的才放
+
+`gamestrings.csf` 只有 `APT:VICTORYCONDITION 胜利条件` 这个标签，没有选项名，所以
+三项是按这个引擎能真正判定的能力定的：**摧毁基地**（敌方建筑清零）、**全歼**（敌方
+部队与建筑都清零）、**斩首**（敌方建造厂清零，`*constructionyard` 或 `sovietcrane`）。
+
+判定每 0.5 秒跑一次（开局 6 秒宽限，等模型装配与刷兵安定），统计口径是
+`GameData.isStructure()`——它同时排除了建筑自带的尸骸/碎片/涡轮/core 壳，
+否则一栋楼被炸平后「废墟」会让它看起来还活着，反过来也一样。这个判定与
+`Power.of()` 共用一套规则（后者改为调用前者），电网和胜负不会给出两种答案。
+
+四个必须想清楚的地方：
+
+1. **不存在的阵营不是敌人**。戛纳这张图只有盟军与苏军，帝国 0 个实例。第一版把
+   帝国也算作「还活着的敌人」，于是把苏军全清之后依然不判胜——实测
+   `match over` 一行根本没出现。现在每个阵营在装图时先记一次「在场」
+   （`seedPresence`，日志 `present on the map: allied S+U, soviet S+U, japan -`），
+   从没在场的阵营直接不参与判定。
+2. **判定目标不存在时退回部队**。遭遇战里电脑只有一支开局小队、没有建筑，
+   「摧毁基地」按字面永远判不出来；战役里玩家可能一栋楼都没有。所以某一方历史上
+   从没有过该类目标时，改判它的部队。这也是「摧毁基地」能结束一场对小队战斗的原因。
+3. **队伍要算数**。同队的两个阵营是一支力量，只有全队被打光才算输——`factionTeam`
+   就是大厅「队伍」下发的那张表。
+4. **判完就停火**。`stepCombat` 在 `matchResult != 0` 时直接返回，避免结算卡已经
+   弹出来而底下还在互相开火。
+
+结算卡：胜利/失败、原因、用时、歼敌，两个出口（返回大厅 / 留在战场）；战场右上角
+另加常驻「大厅」按钮。直接开战场（调试入口）时 `isTaskRoot()` 为真，会先拉起大厅
+再 finish，不会掉回桌面。
+
+### 实测
+
+```
+match start: skirmish, 盟军 02 · 戛纳 side allied (hint 0), pack cannes.pak; seats 3, ai 2,
+  credits 40000, speed x1.50, superweapons off, teams 1,1,1, ai damage x1.00,
+  victory 全歼敌军, colour 红
+victory condition: 全歼 (index 1)
+house tint: side 0 drawn in 0.86,0.26,0.22 (ratios 1.00,0.19,0.10)
+present on the map: allied S+U, soviet S+U, japan -
+```
+
+胜负两条路径（`--ei wipe <team+1>` 是这一版加的调试钩子：整侧清场，否则要打满一局
+才能看到结算）：
+
+```
+--ei victory 0 --ei wipe 2  →  debug wipe: 169 instances of side 1 removed
+   match over: victory after 6 s (摧毁基地, no hostile side left);
+   buildings/units allied 14/12, soviet 0/0, japan 0/0
+   result card: victory - 所有敌方部队已被消灭
+
+--ei victory 1 --ei wipe 1  →  debug wipe: 26 instances of side 0 removed
+   match over: defeat after 6 s (全歼, player's team wiped out);
+   buildings/units allied 0/0, soviet 46/123, japan 0/0
+   result card: defeat - 你的部队已被消灭
+```
+
+**验证图**：`docs/v75_lobby.png` / `v75_lobby_red.png`（房间五行规则 + 六色，
+裁定行随选择变化）、`v75_blue.png` 与 `v75_red.png` / `v75_red3.png`（同一机位、
+同一帧的换色对比，后者是修正后的版本）、`v75_victory.png`、`v75_defeat.png`、
+`v75_back_lobby.png`（从结算卡回大厅，房间状态原样恢复）。
+
+### 还没做的
+
+- 逐座位颜色（引擎限制，见上）。
+- 战役的关卡目标：`camp_*` 自带脚本目标，本移植不跑脚本，所以战役用「摧毁基地」。
+- 地图缩略图、会造基地扩张的电脑 AI、编队编号。
+- 结算只有胜负与歼敌；零售版还有建造/击杀/损失明细与评分。
+
+---
+
 ## 2026-12-03 哈希函数穷尽调查（Task #11，阴性收尾）
 
 **结论：STRINGHASH/INSTANCEID/TYPEID/POID 哈希函数确认不可从公开算法族推导，
