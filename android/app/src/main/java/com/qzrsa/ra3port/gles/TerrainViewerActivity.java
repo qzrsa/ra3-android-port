@@ -234,9 +234,13 @@ public class TerrainViewerActivity extends Activity {
         final float secs = renderer.matchSeconds();
         resultTitle.setText(win ? "胜  利" : "失  败");
         resultTitle.setTextColor(win ? 0xFFFFD873 : 0xFFD2705F);
+        final String tally = renderer.tallyLine();
         resultBody.setText(String.format(Locale.US, "%s\n用时 %d:%02d · 歼敌 %d",
                 renderer.matchReason(), (int) (secs / 60f), (int) (secs % 60f),
-                renderer.killsOf(sideIndex())));
+                renderer.killsOf(sideIndex()))
+                + (tally.isEmpty() ? "" : "\n" + tally));
+        android.util.Log.i("ra3port", "result tally: "
+                + tally.replace('\n', '|'));
         resultPanel.setVisibility(View.VISIBLE);
         Log.i(TAG, "result card: " + (win ? "victory" : "defeat")
                 + " - " + renderer.matchReason());

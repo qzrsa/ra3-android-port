@@ -1862,6 +1862,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final boolean[] hadStructure = new boolean[3];
     private final boolean[] hadUnit = new boolean[3];
     private final boolean[] hadYard = new boolean[3];
+    /** Census taken when the map was seeded - the "of N" on the result card. */
+    private final int[] startStructs = new int[3];
+    private final int[] startUnits = new int[3];
     /** 0 = still running, 1 = the player won, 2 = the player lost. */
     private int matchResult;
     /** Seconds since the map finished loading, the clock the panel reports. */
@@ -2171,12 +2174,62 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (unitDead[i] || unitHp[i] <= 0f) continue;
             final int t = unitTeam[i];
             if (t < 0 || t > 2) continue;
-            if (unitStructure != null && unitStructure[i]) hadStructure[t] = true;
-            else hadUnit[t] = true;
+            if (unitStructure != null && unitStructure[i]) {
+                hadStructure[t] = true;
+                ++startStructs[t];
+            } else {
+                hadUnit[t] = true;
+                ++startUnits[t];
+            }
             if (unitYard != null && unitYard[i]) hadYard[t] = true;
         }
         Log.i("ra3port", "present on the map: allied " + presence(0)
                 + ", soviet " + presence(1) + ", japan " + presence(2));
+    }
+
+    /**
+     * End-of-match numbers for the result card: what each side started with and
+     * what is left of it, buildings and units apart.
+     *
+     * <p>"Started with" is the count taken when the map was seeded, not a
+     * running total - nothing in this port builds on its own yet, and counting
+     * from zero would print a loss for every unit the map was born with. A side
+     * that gained buildings during the match is clamped at zero losses rather
+     * than printing a negative.
+     */
+    public String tallyLine() {
+        if (unitDead == null || unitTeam == null || playerTeam < 0 || playerTeam > 2) {
+            return "";
+        }
+        final int[] s = new int[3];
+        final int[] u = new int[3];
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f) continue;
+            final int t = unitTeam[i];
+            if (t < 0 || t > 2) continue;
+            if (unitStructure != null && unitStructure[i]) ++s[t];
+            else ++u[t];
+        }
+        int mineS = 0, mineU = 0, mineS0 = 0, mineU0 = 0;
+        int foeS = 0, foeU = 0, foeS0 = 0, foeU0 = 0;
+        for (int t = 0; t < 3; ++t) {
+            if (factionTeam[t] == factionTeam[playerTeam]) {
+                mineS += s[t]; mineU += u[t];
+                mineS0 += startStructs[t]; mineU0 += startUnits[t];
+            } else {
+                foeS += s[t]; foeU += u[t];
+                foeS0 += startStructs[t]; foeU0 += startUnits[t];
+            }
+        }
+        final int lostS = Math.max(0, mineS0 - mineS);
+        final int lostU = Math.max(0, mineU0 - mineU);
+        final int killedS = Math.max(0, foeS0 - foeS);
+        final int killedU = Math.max(0, foeU0 - foeU);
+        return String.format(Locale.US,
+                "我方 建筑 %d/%d · 部队 %d/%d · 损失 建筑 %d 部队 %d\n"
+                        + "敌方 建筑 %d/%d · 部队 %d/%d · 歼灭 建筑 %d 部队 %d",
+                mineS, mineS0, mineU, mineU0, lostS, lostU,
+                foeS, foeS0, foeU, foeU0, killedS, killedU);
     }
 
     /** "S+U", "S", "U" or "-" - what one side has on the map, for the log. */
