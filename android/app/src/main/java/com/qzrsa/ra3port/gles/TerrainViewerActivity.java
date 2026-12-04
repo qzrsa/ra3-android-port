@@ -808,8 +808,31 @@ public class TerrainViewerActivity extends Activity {
                 }
             }, at);
         }
-        // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.
-        // Infantry meshes are double walled and the inner wall's UVs land on the
+        // Debug: `--es waterbuild "sovietbarracks"` stands that structure on the
+        // widest open water so the pad under it can be inspected. Also points
+        // the camera at the spot it picked.
+        final String waterBuild = getIntent().getStringExtra("waterbuild");
+        if (waterBuild != null && !waterBuild.isEmpty()) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    final String where = renderer.debugBuildOnWater(waterBuild);
+                    if (where == null) {
+                        hud.postDelayed(this, 1500);
+                        return;
+                    }
+                    final String[] p = where.split(",");
+                    try {
+                        renderer.centerOnWorld(Float.parseFloat(p[0]),
+                                Float.parseFloat(p[1]));
+                    } catch (NumberFormatException ignored) {
+                        // the build still happened; only the framing is lost
+                    }
+                    android.util.Log.i(TAG, "water build at " + where);
+                }
+            }, 6000);
+        }
+        // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.        // Infantry meshes are double walled and the inner wall's UVs land on the
         // empty half of the sheet, which is what turns a soldier into a striped
         // shirt; buildings have a single wall and never showed it.
         renderer.setCullMode(getIntent().getIntExtra("cull", 0));
@@ -1113,6 +1136,23 @@ public class TerrainViewerActivity extends Activity {
                 android.util.Log.i(TAG, "group hint shown");
             }, 2500);
         }
+        // Box selection is the gesture a phone player cannot guess: it needs a
+        // hold *before* the drag, which is the opposite of every other pan. The
+        // hint used to be missing entirely - the only way to find it was to
+        // hold still by accident - so say it once, with the pan and pinch it
+        // sits between.
+        if (!ui.getBoolean("gesturehint2", false)) {
+            ui.edit().putBoolean("gesturehint2", true).apply();
+            hud.postDelayed(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                final android.widget.Toast t = android.widget.Toast.makeText(this,
+                        "拖动＝移动视角 · 双指＝缩放/旋转 · 按住不动再拖＝框选部队",
+                        android.widget.Toast.LENGTH_LONG);
+                t.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, dp(52));
+                t.show();
+                android.util.Log.i(TAG, "gesture hint shown");
+            }, 1400);
+        }
         refreshRank();
         hud.post(progressTick);
         // RA3 is a fullscreen game: hide the status and navigation bars and
@@ -1164,11 +1204,16 @@ public class TerrainViewerActivity extends Activity {
                     boxSelectStart = () -> {
                         if (!multiTouch && !boxSelecting) {
                             boxSelecting = true;
+                            // A phone has no cursor: without a jolt there is no
+                            // way to tell the hold has armed the box, and the
+                            // player keeps waiting for something to happen.
+                            view.performHapticFeedback(
+                                    android.view.HapticFeedbackConstants.LONG_PRESS);
                             renderer.beginBoxSelection(boxX0, boxY0);
                             boxOverlay.set(boxX0, boxY0, boxX0, boxY0);
                         }
                     };
-                    view.postDelayed(boxSelectStart, 280);
+                    view.postDelayed(boxSelectStart, 320);
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                     cancelBoxSelectStart();

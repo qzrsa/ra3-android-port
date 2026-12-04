@@ -578,10 +578,15 @@ public final class ModelPass {
                         GLES20.GL_LINEAR_MIPMAP_LINEAR);
                 GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
                         GLES20.GL_LINEAR);
+                // Clamp, not repeat. These sheets are atlases: a UV a hair
+                // past 1.0 - which a few meshes carry as float noise - wrapped
+                // to the opposite edge and painted a strip of somebody else's
+                // texture across the model. W3D has no tiled-texture semantics,
+                // so there is nothing REPEAT was buying here.
                 GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
-                        GLES20.GL_REPEAT);
+                        GLES20.GL_CLAMP_TO_EDGE);
                 GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
-                        GLES20.GL_REPEAT);
+                        GLES20.GL_CLAMP_TO_EDGE);
                 textureIds[i] = ids[0];
                 textureSizes[i] = texSize[i][0];
             }

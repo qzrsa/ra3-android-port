@@ -203,6 +203,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final int MARK_SEGMENTS = 48;
     private FloatBuffer markBuffer;
 
+    /**
+     * Vertical field of view, radians.
+     *
+     * <p>0.9 rad (51.6°) was the value this port started with and it is too
+     * wide: at the orbit distance a player actually uses, a barracks filled a
+     * sixth of the screen and the horizon swept away into a fisheye. Retail
+     * Red Alert 3 sits near 45°, which is what 0.78 gives, and the narrower
+     * cone is most of the reason a building now reads as a building.
+     */
+    private static final float FOV_Y = 0.78f;
+
+    /**
+     * Health bar size in device pixels. Retail draws a fixed-size bar: a
+     * conscript three metres from the camera and one at the far edge of the
+     * screen wear the same 44-pixel strip. Sizing the bar in world units made
+     * it balloon on a close-up (38 px tall on the V84 capture) and shrink to
+     * a hair on a wide shot - the "too thick" report is exactly that, because
+     * the bar grew with the unit and the unit was being framed close.
+     */
+    private static final float HP_BAR_W_PX = 46f;
+    private static final float HP_BAR_H_PX = 8f;
+
     private volatile String[] previewTypes;
 
     /**
@@ -225,8 +247,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     // Orbit camera state driven by touch input. The camera looks at an explicit
     // target point, which keeps focus/gallery framing exact.
     private volatile float yaw = -0.6f;
-    private volatile float pitch = 1.02f;
-    private volatile float distance = 1.05f;
+    private volatile float pitch = 0.88f;
+    private volatile float distance = 0.62f;
     private volatile float targetX;
     private volatile float targetY;
     private volatile float targetZ;
@@ -328,6 +350,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return instanceCount;
     }
 
+    // --- water decks ------------------------------------------------------
+    /**
+     * Structures standing on water, one entry per deck: {@code x, z, surfaceY,
+     * radius}. Retail lets a land structure be placed on a water cell and
+     * builds a concrete pad under it; without the pad the model simply sat on
+     * the river bed and the translucent water plane painted it blue, which is
+     * what "why can this building be underwater" was looking at.
+     */
+    private final java.util.ArrayList<float[]> decks = new java.util.ArrayList<>();
+    private FloatBuffer deckBuffer;
+    private int deckVertexCount;
+    private volatile boolean decksDirty = true;
+    /** How far a deck skirt and its piles reach below the water line. */
+    private static final float DECK_SKIRT = 0.010f;
+    private static final int DECK_SIDES = 26;
+
     /** Queues a close-up on the first placement of {@code type} once the scene exists. */
     public void requestFocus(String type) {
         requestFocus(type, 0);
@@ -410,10 +448,23 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     /**
      * Lowest heightmap elevation an object was placed at, or -1 when nothing was
-     * placed. Serves as the upper bound for the water plane: a map that puts a
-     * barracks on a terrace is telling us that terrace is dry land.
+     * placed. Kept for logging; the water plane is bounded by the placement
+     * distribution instead (see {@link #placementElevations}).
      */
     private volatile int lowestPlacement = -1;
+
+    /**
+     * Every placement's heightmap elevation, so the water plane can be checked
+     * against the map rather than against one unlucky rock.
+     *
+     * <p>A single object in the canal bed used to drag the whole water surface
+     * down to the bed: Leningrad's canal sits at 6400 but one prop on the river
+     * floor pushed the clamp to 1010, which drained the canal and left the
+     * buildings along it standing in a dry trench - the "why is this building
+     * underwater" report is the other side of that same bug.
+     */
+    private int[] placementElevations = new int[0];
+    private int placementElevationCount;
 
     /**
      * Whether unresolved objects get a coloured stand-in box. Off by default:
@@ -495,7 +546,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     /** Pinch zoom: factor > 1 moves closer. */
     public void zoom(float factor) {
-        distance = Math.max(0.6f, Math.min(9.0f, distance / factor));
+        // The near end used to stop at 0.6 so a player could not pinch into the
+        // ground and get stuck; with the narrower cone and a 0.72 start, 0.30
+        // is a proper building close-up (a barracks fills the screen) and the
+        // double-tap reset is one gesture away.
+        distance = Math.max(0.30f, Math.min(4.5f, distance / factor));
     }
 
     /**
@@ -550,8 +605,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     public void resetCamera() {
         yaw = -0.6f;
-        pitch = 1.02f;
-        distance = 1.05f;
+        pitch = 0.88f;
+        distance = 0.62f;
         targetX = 0f;
         targetY = 0f;
         targetZ = 0f;
@@ -938,9 +993,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (err != GLES20.GL_NO_ERROR) status = "atlas upload error " + err;
         }
 
-        buildObjects(h, w, ht, min, span);
+        // The water plane has to be decided before the objects are stood on the
+        // map: a structure placed on a water cell needs to know the surface to
+        // stand on. Measuring the placements first breaks that circle.
+        measurePlacements(h, w, ht);
         buildWater(min, span, w, ht);
-
+        buildObjects(h, w, ht, min, span);
         status = String.format(Locale.US,
                 "mesh %dx%d quads %d atlas %dx%d tex %d boxes %d/%d models %d water %s fog %s",
                 w, ht, quadCount, atlasWidth, atlasHeight, textureId, objectCount,
@@ -968,9 +1026,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private void buildObjects(short[] h, int w, int ht, int min, float span) {
         final String[] list = objects;
         // A rebuild (model pack arriving late) re-runs this; start the economy
-        // landmarks over so they don't double up.
+        // landmarks over so they don't double up, and the water pads with them.
         oreNodes.clear();
         refineries.clear();
+        decks.clear();
+        decksDirty = true;
         if (list == null || list.length == 0) {
             objectNames = new String[0];
             objectWorld = new float[0];
@@ -1043,6 +1103,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 }
             }
             final float base = mapY(h[gy * w + gx] & 0xffff) - 0.002f;
+            // A structure the map itself placed on water stands on its pad, the
+            // same as one the player builds there. Scenery (reeds, rocks, the
+            // odd wreck) is left alone - it is supposed to be in the water.
+            final boolean onWater = underWater(px, pz) && GameData.isStructure(type);
+            final float standY = onWater ? waterSurfaceY() + 0.0016f : base;
 
             final int model = modelIndexFor(type);
             if (model >= 0) {
@@ -1057,9 +1122,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 if (io + 4 < instData.length) {
                     instData[io] = model;
                     instData[io + 1] = px;
-                    instData[io + 2] = base;
+                    instData[io + 2] = standY;
                     instData[io + 3] = pz;
                     instData[io + 4] = modelYaw;
+                    if (onWater) addDeck(px, pz, standY, 0f, instCount);
                     if (pendingOreNode >= 0
                             && pendingOreNode < oreInst.length) {
                         oreInst[pendingOreNode] = instCount;
@@ -1419,6 +1485,36 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         out[2] = Math.min(1f, b * shade);
     }
 
+    /**
+     * Collects the heightmap elevation of every placement, so the water plane
+     * can be checked against the whole map instead of its lowest object.
+     */
+    private void measurePlacements(short[] h, int w, int ht) {
+        final String[] list = objects;
+        placementElevationCount = 0;
+        if (list == null || list.length == 0 || h == null) {
+            placementElevations = new int[0];
+            return;
+        }
+        if (placementElevations.length < list.length) {
+            placementElevations = new int[list.length];
+        }
+        for (String record : list) {
+            final String[] parts = record.split("\\|");
+            if (parts.length < 4) continue;
+            final float ox, oy;
+            try {
+                ox = Float.parseFloat(parts[1]);
+                oy = Float.parseFloat(parts[2]);
+            } catch (NumberFormatException ignored) {
+                continue;
+            }
+            final int gx = Math.max(0, Math.min(w - 1, (int) (ox / WORLD_SCALE)));
+            final int gy = Math.max(0, Math.min(ht - 1, (int) (oy / WORLD_SCALE)));
+            placementElevations[placementElevationCount++] = h[gy * w + gx] & 0xffff;
+        }
+    }
+
     /** Translucent water plane, only when the map really has water above the sea floor. */
     private void buildWater(int min, float span, int w, int ht) {
         waterQuad = null;
@@ -1428,14 +1524,30 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // before they can be compared - the old code compared them raw and the
         // plane was always rejected.
         int level = Math.round(waterHeight * HEIGHT_UNIT);
-        // The declared water height is a map-wide constant, but Leningrad's
-        // canal level (200 * 32 = 6400) sits above the terrace at 3328 that the
-        // map itself builds its barracks and infantry on - flooding the whole
-        // lower city. Where the map has placed objects, their ground wins.
-        if (lowestPlacement > 0 && level > lowestPlacement - 8) {
-            Log.i("ra3port", "water level " + level + " clamped to placement floor "
-                    + (lowestPlacement - 8));
-            level = lowestPlacement - 8;
+        // Sanity check against the map, not against its lowest object. One prop
+        // lying in Leningrad's canal bed used to pull the surface from 6400
+        // down to 1010 and drain the canal; the rule now is "if the declared
+        // level would drown most of the map's placements, it is a misread".
+        if (placementElevationCount > 0) {
+            int under = 0;
+            for (int i = 0; i < placementElevationCount; ++i) {
+                if (placementElevations[i] < level) ++under;
+            }
+            if (under * 5 > placementElevationCount * 2) {
+                final int[] sorted = java.util.Arrays.copyOf(
+                        placementElevations, placementElevationCount);
+                java.util.Arrays.sort(sorted);
+                final int floor = sorted[Math.max(0, placementElevationCount / 20)] - 8;
+                if (level > floor) {
+                    Log.i("ra3port", "water level " + level + " would drown " + under
+                            + "/" + placementElevationCount
+                            + " placements; using " + floor);
+                    level = floor;
+                }
+            } else {
+                Log.i("ra3port", "water level " + level + " kept: only " + under
+                        + "/" + placementElevationCount + " placements below it");
+            }
         }
         if (level < min || level > min + span) {
             Log.w("ra3port", "water level " + level + " outside heightmap "
@@ -1518,6 +1630,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * unit loses health. The five-row strip is the retail bar's actual shape -
      * see the comment at the fill for the pixel values it was sampled from.
      *
+     * <p>The bar is sized in device pixels, not world units: retail holds it at
+     * a constant 44 x 6.5 pixel strip whether the unit is two metres or two
+     * hundred from the camera. Sizing it in world units is what made it read as
+     * "too thick" - on a close-up it grew into a slab wider than the tank.
+     *
      * <p>Built per frame like {@link #drawUnitMarkers()}: a patrolling unit
      * moves, and the bar is only ~0.02 world units wide, so it has to follow
      * {@code modelScale} and the live instance position rather than be baked
@@ -1536,6 +1653,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         hpBars.clear();
         final float rx = -(float) Math.cos(yaw);
         final float rz = (float) Math.sin(yaw);
+        // Sizing is per unit, from that unit's own distance to the eye. A bar
+        // sized off the orbit distance is only correct at the target: the men
+        // in front of the camera got a 65-pixel strip while the ones at the
+        // back of the same squad got 40. Retail draws the HUD in screen space,
+        // so every bar is the same size no matter where it stands.
+        final float cp = (float) Math.cos(pitch);
+        final float sp = (float) Math.sin(pitch);
+        final float ex = targetX + distance * cp * (float) Math.sin(yaw);
+        final float ey = eyeHeight(distance, sp);
+        final float ez = targetZ + distance * cp * (float) Math.cos(yaw);
+        final float kPx = 2f * (float) Math.tan(FOV_Y * 0.5f)
+                / Math.max(1, viewportHeight);
         int written = 0;
         int bars = 0;
         for (int i = 0; i < n && bars < MAX_HP_BARS; ++i) {
@@ -1553,18 +1682,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final float cx = instanceData[o + 1];
             final float cz = instanceData[o + 3];
             final float half = modelPass.radiusOf((int) instanceData[o]) * modelScale;
-            // Capped for the same reason as the width: a building's bar
-            // would otherwise float an entire building-height above it.
-            final float cy = instanceData[o + 2] + Math.min(half * 2.5f, 0.085f);
-            // Capped: a barracks is five times a soldier's radius and its bar
-            // used to span a quarter of the screen.
-            //
-            // Both floors went up in V83 with the five-row strip: the retail
-            // bar is five device pixels tall, and below that the highlight and
-            // the black edges are eaten by antialiasing - what is left reads as
-            // a plain green line, which is what the first attempt looked like.
-            final float hw = Math.min(Math.max(half * 1.15f, 11.5f * modelScale), 0.033f);
-            final float hh = Math.min(Math.max(half * 0.22f, 4.2f * modelScale), 0.0155f);
+            // Anchored on the model's own rest-pose height, not on its radius:
+            // a tank is taller than it is wide and a barracks is the other way
+            // round, so a radius multiple put the tank's bar across its hull
+            // and the barracks' bar halfway up its wall.
+            final float top = modelPass.topOf((int) instanceData[o]) * modelScale;
+            // Distance from the eye to this unit decides how many world units
+            // one device pixel covers here.
+            final float ddx = cx - ex, ddy = instanceData[o + 2] - ey, ddz = cz - ez;
+            final float px = Math.max(0.05f,
+                    (float) Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)) * kPx;
+            final float cy = instanceData[o + 2]
+                    + Math.max(top, half * 1.2f) + 8f * px;
+            final float hw = HP_BAR_W_PX * 0.5f * px;
+            final float hh = HP_BAR_H_PX * 0.5f * px;
             final float frac = Math.max(0f, Math.min(1f, unitHp[i] / unitHpMax[i]));
             // Retail strip (V83). The bar the game actually draws is five
             // pixels tall: a black edge row, a near-white highlight, the body
@@ -1606,12 +1737,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // sign never mattered until the fill had an end to anchor to.
             final float shift = hw - fill;
             if (fill > 0f) {
-                putBarQuad(cx + rx * shift, cy + hh - row * 1.5f, cz + rz * shift,
-                        rx, rz, fill, row * 0.5f, hr, hg, hb, 1f);
+                // The three colour rows are each a full row tall and butt
+                // together, leaving one black row above and one below: that is
+                // the retail strip exactly. They used to be half a row tall
+                // with gaps, which read as three hairlines once the bar came
+                // down to its real six-pixel height.
+                putBarQuad(cx + rx * shift, cy + row, cz + rz * shift,
+                        rx, rz, fill, row, hr, hg, hb, 1f);
                 putBarQuad(cx + rx * shift, cy, cz + rz * shift,
-                        rx, rz, fill, row * 0.5f, mr, mg, mb, 1f);
-                putBarQuad(cx + rx * shift, cy - hh + row * 1.5f, cz + rz * shift,
-                        rx, rz, fill, row * 0.5f, dr, dg, db, 1f);
+                        rx, rz, fill, row, mr, mg, mb, 1f);
+                putBarQuad(cx + rx * shift, cy - row, cz + rz * shift,
+                        rx, rz, fill, row, dr, dg, db, 1f);
                 written += 36;
             }
             // Chevrons above the bar, one per rank past the first: one pip is a
@@ -1619,11 +1755,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // uses. Gold on purpose; the health bar underneath is already red.
             if (rank > 1) {
                 final int pips = Math.min(rank, 4) - 1;
-                final float pw = Math.max(hh * 0.85f, 1.7f * modelScale);
+                final float pw = 2.4f * px;
                 // `pw` is a half-width, so the pitch has to clear 2 x pw or the
                 // chevrons merge into one gold bar.
                 final float gap = pw * 2.6f;
-                final float py = cy + hh * 3.0f;
+                final float py = cy + hh * 4.2f;
                 final float start = -(pips - 1) * gap * 0.5f;
                 for (int k = 0; k < pips; ++k) {
                     final float off = start + k * gap;
@@ -1638,10 +1774,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform1f(texturedHandle, 0f);
         GLES20.glEnable(GLES20.GL_BLEND);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-        GLES20.glDepthMask(false);
+        // Depth test off, not just the mask: the trough and the fill rows are
+        // coplanar, so with LESS the fill lost every pixel it shared with the
+        // trough and the bar rendered as a bare green line with no black
+        // surround. Retail draws the bar as an overlay that no hull can hide,
+        // and a selected unit's bar is exactly what a player looks at behind a
+        // building, so being on top is the behaviour we want anyway.
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         bindVertexLayout(hpBars, 0);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, written);
-        GLES20.glDepthMask(true);
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         GLES20.glDisable(GLES20.GL_BLEND);
     }
 
@@ -2097,6 +2239,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         Log.i("ra3port", "unit pass: " + units + " of " + n + " instances can travel");
         initCombat(n);
+        // Deck radii were queued before the pack was loaded, so they are still
+        // "ask the model"; now the model pass can answer.
+        decksDirty = true;
     }
 
     // --- combat ---------------------------------------------------------------
@@ -2397,8 +2542,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     /** Room 胜利条件: 0 摧毁基地, 1 全歼, 2 斩首. */
     public void setVictoryCondition(int condition) {
-        victoryCondition = condition < 0 ? 0 : Math.min(2, condition);
-        Log.i("ra3port", "victory condition: " + VICTORY_NAMES[victoryCondition]
+        // -1 keeps the match open forever. A capture of a tutorial map has no
+        // hostile side at all, so the six-second grace ran out and the victory
+        // panel covered the thing the shot was for.
+        victoryCondition = condition < 0 ? -1 : Math.min(2, condition);
+        Log.i("ra3port", "victory condition: "
+                + (victoryCondition < 0 ? "off" : VICTORY_NAMES[victoryCondition])
                 + " (index " + victoryCondition + ")");
     }
 
@@ -4649,6 +4798,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * whole army is one squad, and 斩首 could never end a campaign level.
      */
     private void checkVictory(float dt) {
+        if (victoryCondition < 0) return;
         if (unitHp == null || unitTeam == null || instanceCount == 0) return;
         matchSeconds += dt;
         if (matchResult != 0) return;
@@ -5180,6 +5330,56 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
+     * Debug ({@code --es waterbuild "type"}): stands a structure on the widest
+     * open water this map has, so the pad under it can be looked at without
+     * hunting for a canal by hand and building there with the sidebar.
+     *
+     * @return "x,z" of the spot, or {@code null} when the map has no open water
+     */
+    public String debugBuildOnWater(String type) {
+        final short[] h = heights;
+        final int w = gridWidth, ht = gridHeight;
+        if (h == null || w < 8 || ht < 8 || !waterUsable() || type == null) return null;
+        final int team = playerTeam >= 0 ? playerTeam : 1;
+        float bestX = Float.NaN, bestZ = Float.NaN;
+        int bestScore = 0;
+        // Three cells of clear water in every direction: the spawn ring puts a
+        // new instance a model-radius off the point, and a pad half on the bank
+        // would prove nothing.
+        for (int gy = 4; gy < ht - 4; gy += 2) {
+            for (int gx = 4; gx < w - 4; gx += 2) {
+                if (!aiWet(mapX(gx, w, ht), mapZ(gy, w, ht))) continue;
+                int score = 0;
+                boolean clear = true;
+                for (int dy = -3; dy <= 3 && clear; ++dy) {
+                    for (int dx = -3; dx <= 3; ++dx) {
+                        if (aiWet(mapX(gx + dx, w, ht), mapZ(gy + dy, w, ht))) {
+                            ++score;
+                        } else {
+                            clear = false;
+                            break;
+                        }
+                    }
+                }
+                if (clear && score > bestScore) {
+                    bestScore = score;
+                    bestX = mapX(gx, w, ht);
+                    bestZ = mapZ(gy, w, ht);
+                }
+            }
+        }
+        if (Float.isNaN(bestX)) {
+            Log.i("ra3port", "waterbuild: no open water on this map");
+            return null;
+        }
+        requestSpawnAt(type, team, bestX, bestZ);
+        final String where = String.format(Locale.US, "%.3f,%.3f", bestX, bestZ);
+        Log.i("ra3port", "waterbuild " + type + " at " + where
+                + " (score " + bestScore + ")");
+        return where;
+    }
+
+    /**
      * @param forceTeam side the raiders are put on, or -1 to pick one. The
      *                  picked side is deliberately never the player's (see
      *                  below); {@code --ei raidteam} overrides that for the one
@@ -5322,13 +5522,29 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // Ring radius follows the model: soldiers can stand close enough to be
         // inside each other's AttackRange, buildings get a berth wide enough
         // not to intersect.
-        final float radius = Math.max(0.012f,
-                modelPass.radiusOf(model) * modelScale * 2.5f);
+        //
+        // A structure gets no ring at all. The ring exists so three riflemen
+        // ordered at once do not stack; a building is ordered one at a time and
+        // the player picked the cell with a finger, so a 2.5-radius offset put
+        // the barracks a fifth of a screen away from the tap - and on a canal
+        // bank, straight into the water.
+        final boolean isStructure = GameData.isStructure(type);
+        final float radius = isStructure ? 0f
+                : Math.max(0.012f, modelPass.radiusOf(model) * modelScale * 2.5f);
         final float cx = Float.isNaN(ox) ? targetX : ox;
         final float cz = Float.isNaN(oz) ? targetZ : oz;
-        final float x = cx + (float) Math.cos(angle) * radius;
-        final float z = cz + (float) Math.sin(angle) * radius;
-        final float y = groundY(x, z) + SPAWN_LIFT;
+        final float x = Math.max(-0.995f, Math.min(0.995f,
+                cx + (float) Math.cos(angle) * radius));
+        final float z = Math.max(-0.995f, Math.min(0.995f,
+                cz + (float) Math.sin(angle) * radius));
+        // A structure ordered onto a water cell gets a pad and sits on the
+        // surface; without this it stood on the river bed and the water plane
+        // tinted it blue. Units keep the bed height - a barge or a swimmer is
+        // not something this port models, and lifting a tank onto the water
+        // would read as a bug in the other direction.
+        final boolean decked = isStructure && underWater(x, z);
+        final float y = decked ? waterSurfaceY() + 0.0016f
+                : groundY(x, z) + SPAWN_LIFT;
         final int old = instanceCount;
         ensureUnitArrays(old);
         instanceData = java.util.Arrays.copyOf(instanceData, (old + 1) * 5);
@@ -5338,6 +5554,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         instanceData[o + 2] = y;
         instanceData[o + 3] = z;
         instanceData[o + 4] = angle;
+        if (decked) {
+            addDeck(x, z, y, modelPass.radiusOf(model) * modelScale * 1.35f, old);
+        }
         // instanceCount is published last, at the end of this method. Bumping it
         // here opened a window in which the map said "one more instance than the
         // gameplay arrays have" - and the HUD thread, the AI and the side panel
@@ -5457,6 +5676,143 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         gx = Math.max(0, Math.min(w - 1, gx));
         gy = Math.max(0, Math.min(ht - 1, gy));
         return mapY(h[gy * w + gx] & 0xffff);
+    }
+
+    /** Water surface in render space, {@code NaN} when the map has no water. */
+    private float waterSurfaceY() {
+        if (!waterEnabled || waterLevel < 0 || waterHeight <= 0f) return Float.NaN;
+        return mapY(waterLevel);
+    }
+
+    /** True when the ground at this point is under the water plane. */
+    private boolean underWater(float x, float z) {
+        if (!waterEnabled || waterLevel < 0) return false;
+        return aiWet(x, z);
+    }
+
+    /**
+     * A structure standing on water gets a concrete pad, the way retail builds
+     * one under any land structure placed on a water cell.
+     *
+     * @param inst the instance it belongs to, or -1 while unknown
+     */
+    private void addDeck(float x, float z, float y, float radius, int inst) {
+        decks.add(new float[]{x, z, y, radius, inst});
+        decksDirty = true;
+        Log.i("ra3port", String.format(Locale.US,
+                "deck %.3f,%.3f at y %.4f r %.3f inst %d",
+                x, z, y, radius, inst));
+    }
+
+    /**
+     * Emits the pads under water-borne structures: a slab, a skirt and four
+     * piles down to the bed. Rebuilt only when a deck appears - there are a
+     * handful per map, so the cost never shows up in a frame profile.
+     */
+    private void drawDecks() {
+        if (decks.isEmpty()) return;
+        if (decksDirty || deckBuffer == null) {
+            buildDecks();
+            if (deckBuffer == null || deckVertexCount == 0) return;
+        }
+        GLES20.glUniform1f(texturedHandle, 0f);
+        bindVertexLayout(deckBuffer, 0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, deckVertexCount);
+    }
+
+    private void buildDecks() {
+        decksDirty = false;
+        // Vertices per deck: 3 for each slab triangle, 6 for each skirt quad,
+        // and 6 for each of the four pile faces. The first version counted the
+        // skirt as one triangle per side and overflowed the buffer on the first
+        // deck - a BufferOverflowException inside the GL thread, so the app
+        // simply vanished.
+        final int per = DECK_SIDES * 3 + DECK_SIDES * 6 + 4 * 4 * 6;
+        final int total = decks.size() * per * 12;   // floats
+        if (deckBuffer == null || deckBuffer.capacity() < total) {
+            deckBuffer = ByteBuffer.allocateDirect(total * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+        deckBuffer.clear();
+        int v = 0;
+        for (int d = 0; d < decks.size(); ++d) {
+            final float[] deck = decks.get(d);
+            final float x = deck[0], z = deck[1], y = deck[2];
+            float r = deck[3];
+            if (r <= 0f) {
+                final int inst = (int) deck[4];
+                r = inst >= 0 && inst < instanceCount && instanceData != null
+                        ? Math.max(0.011f, modelPass.radiusOf((int) instanceData[inst * 5])
+                                * modelScale * 1.30f)
+                        : 0.017f;
+            }
+            final float bed = Math.min(groundY(x, z), y - DECK_SKIRT);
+            final float skirtBottom = Math.max(bed, y - DECK_SKIRT * 2.5f);
+            // Slab: top face, slightly proud of the water so the translucent
+            // plane cannot paint it.
+            for (int s = 0; s < DECK_SIDES; ++s) {
+                final double a0 = s * 2.0 * Math.PI / DECK_SIDES;
+                final double a1 = (s + 1) * 2.0 * Math.PI / DECK_SIDES;
+                deckVert(x, y, z, 0f, 0f, 0f, 0.44f, 0.42f, 0.38f); ++v;
+                deckVert(x, y, z, r * (float) Math.cos(a0), 0f,
+                        r * (float) Math.sin(a0), 0.44f, 0.42f, 0.38f); ++v;
+                deckVert(x, y, z, r * (float) Math.cos(a1), 0f,
+                        r * (float) Math.sin(a1), 0.44f, 0.42f, 0.38f); ++v;
+            }
+            // Skirt: the visible edge of the pad, a shade darker.
+            final float skirtH = y - skirtBottom;
+            for (int s = 0; s < DECK_SIDES; ++s) {
+                final double a0 = s * 2.0 * Math.PI / DECK_SIDES;
+                final double a1 = (s + 1) * 2.0 * Math.PI / DECK_SIDES;
+                final float x0 = r * (float) Math.cos(a0), z0 = r * (float) Math.sin(a0);
+                final float x1 = r * (float) Math.cos(a1), z1 = r * (float) Math.sin(a1);
+                final float nx = (float) Math.cos((a0 + a1) * 0.5), nz = (float) Math.sin((a0 + a1) * 0.5);
+                deckSide(x + x0, y, z + z0, x + x1, y, z + z1, skirtH, nx, nz, 0.30f); ++v;
+            }
+            // Piles: four square columns from the skirt down to the bed.
+            for (int p = 0; p < 4; ++p) {
+                final double a = Math.PI * 0.25 + p * Math.PI * 0.5;
+                final float px = x + r * 0.66f * (float) Math.cos(a);
+                final float pz = z + r * 0.66f * (float) Math.sin(a);
+                final float pr = Math.max(0.0015f, r * 0.13f);
+                final float h = skirtBottom - bed + 0.002f;
+                if (h <= 0f) continue;
+                for (int side = 0; side < 4; ++side) {
+                    final double sa = side * Math.PI * 0.5;
+                    final float ux = (float) Math.cos(sa), uz = (float) Math.sin(sa);
+                    final float ax = px + (ux - uz) * pr, az = pz + (uz + ux) * pr;
+                    final float bx = px + (ux + uz) * pr, bz = pz + (uz - ux) * pr;
+                    deckSide(ax, skirtBottom + h, az, bx, skirtBottom + h, bz,
+                            h, ux, uz, 0.22f); ++v;
+                }
+            }
+        }
+        deckVertexCount = v;
+        deckBuffer.position(0);
+    }
+
+    /** One triangle fan vertex of the slab: position, colour, dummy uv, up normal. */
+    private void deckVert(float cx, float y, float cz, float ox, float oy, float oz,
+                          float r, float g, float b) {
+        deckBuffer.put(cx + ox).put(y + oy).put(cz + oz);
+        deckBuffer.put(r).put(g).put(b).put(1f);
+        deckBuffer.put(0f).put(0f);
+        deckBuffer.put(0f).put(1f).put(0f);
+    }
+
+    /** One quad of a vertical skirt or pile face, wound outward. */
+    private void deckSide(float ax, float ay, float az, float bx, float by, float bz,
+                          float h, float nx, float nz, float shade) {
+        final float ar = shade * 0.62f + 0.30f, ag = shade * 0.60f + 0.30f, ab = shade * 0.55f + 0.29f;
+        final float[] xs = {ax, bx, bx, ax, bx, ax};
+        final float[] ys = {ay, by, by - h, ay, by - h, ay - h};
+        final float[] zs = {az, bz, bz, az, bz, az};
+        for (int i = 0; i < 6; ++i) {
+            deckBuffer.put(xs[i]).put(ys[i]).put(zs[i]);
+            deckBuffer.put(ar).put(ag).put(ab).put(1f);
+            deckBuffer.put(0f).put(0f);
+            deckBuffer.put(nx).put(0f).put(nz);
+        }
     }
 
     /**
@@ -6665,7 +7021,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // Near plane follows the orbit distance so a close-up on a soldier (who
         // is ~0.015 world units tall) does not get clipped away entirely.
         final float near = Math.min(0.05f, Math.max(0.004f, distance * 0.12f));
-        float[] mvp = multiply(perspective(0.9f, aspect, near, 30f), view);
+        float[] mvp = multiply(perspective(FOV_Y, aspect, near, 30f), view);
         lastMvp = mvp;
         GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
 
@@ -6722,6 +7078,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             checkVictory(dt);
             ageTracers(dt);
             modelPass.setTeamTint(teamTint, unitTeam);
+            // Pads go down before the models they carry, so the depth buffer
+            // lets a building stand on its deck rather than through it.
+            drawDecks();
             modelPass.draw(mvp, instanceData, instanceCount, modelScale,
                     lightDir, modelAmbient, modelDiffuse);
             // The model pass owns its own program and attribute state.

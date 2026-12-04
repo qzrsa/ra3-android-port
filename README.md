@@ -47,9 +47,10 @@
 | 场景装饰物 | V31 查明树木/雕像/围墙/街道设施不在 `static.bin`，而在 `WBData_12.big` 的 `worldbuilder` 流（15,931 条记录、4,027 个 W3D 网格）。地图 `AssetList` 的 126 个 `GameObject` 哈希与这里的记录一一对应；`tools/build_decor_pack.py` 以流式读取（不整块载入 1.3 GB）补进 81 种装饰物，模型包 18→99 类型，场景从空旷地形变成有树、墙与街景。少数有同名贴图的用真贴图，其余用按类别着色的 1×1 底图避免纯白刺眼，见 `docs/decor-scenery.png` |
 | 容器与部件 | V32 把 V31 剩下的 58 个类型逐条对回清单，发现其中 40 种网格名是 `W3DMesh:<名字>.<部件>`（如 `ST_BUILDING01.NEWSKIN_CIV01`、33 个部件的 `YU_ShuttleBus01` 巴士）、8 种人行道只有 `*_SIDEWALKSEGMENT*` 可按城市前缀取用、若干 `_01/_02` 只是换皮肤。包格式升到 `RA3MPK06`（部件数 + 各部件长度），JNI 逐部件解出后合并进同一缓冲、索引按顶点数偏移，`*FILL*`/`*contact_point*`/`*night_glow*` 三类辅助部件丢弃；贴图按「同名 → 同城市同名词 → 同城市道具图集 → 跨城市同名词」四级回填，122/124 命中。模型包 99→144 类型 / 177,229 面 / 59 MB，城墙拱洞改用逐模型 cutout（保留 alpha + `discard`）后真镂空，见 `docs/MODEL_RENDER.md` §10、`docs/decor-street.png` |
 | 对象定义 | `static.manifest` 是统一资产清单，92 种类型里 `GameObject` **505 条**就是单位与建筑的完整定义；载荷是「12 字节属性记录（键哈希 / 类型 / 值偏移）+ 值堆」的编译形态，根表定长 127 槽。`tools/object_defs.py` 读出三个字段并与公开数值逐条吻合：血量 `0x39BC62CF`（征召 100、守护者 480、驱逐舰 1200、建造场 4000）、造价 `0x5011B1A4`（兵营 500、机场 1000、建造场 5000）、建造时间 `0xCA4CE4C8`（征召 4s、机场 15s）。`--stats` 导出的表由客户端 `GameData` 读取，选中单位显示 HP/造价/工期并在头顶画血条，见 `docs/unit-hp-bar.png` |
-| 建造栏 | 侧栏的按钮就是清单里 `Command_Construct<类型>` 的 125 条，价格/工期来自 V35 的三个字段，阵营/类别/科技级由类型名推出，显示名与武器名由 `--stats` 一起导出。点一项开始计时，走完把真实模型立到相机焦点旁的地面上并自动选中，可继续框选下令（`docs/BUILD_BAR.md`，截图 `docs/build-bar.png`） |
+| 建造栏 | 侧栏的按钮就是清单里 `Command_Construct<类型>` 的 125 条，价格/工期来自 V35 的三个字段，阵营/类别/科技级由类型名推出，显示名与武器名由 `--stats` 一起导出。点一项开始计时，走完把真实模型立在手指点的那一格并自动选中（结构不做环形散开），落在水面格子上时和原版一样自动生成一块混凝土平台站上去（盘 + 裙边 + 四根桩，见 `docs/v85_deck.png`），可继续框选下令（`docs/BUILD_BAR.md`，截图 `docs/build-bar.png`） |
 | 伤害数值链 | V38 解出 `WeaponTemplate` 的三层结构（105 槽根表 / 以全零记录分隔的子对象区 / 标量值堆）与弹头字段：`Damage 0x7C33E4E9`、溅射 `Radius 0x1182EA06`、`DamageType 0x46486FF1`；伤害实际在独立的 `<武器>Warhead` 资产里（坦克炮）或武器自身的子对象里（枪械）。弹头的伤害类型与 V36 的护甲表共用同一套 id，于是 `一炮伤害 = Damage × ArmorTemplate[目标][类型]`。守卫者 60 炮 vs 海啸 20 炮、载具护甲 `cannon` 1.00，实测 6.2 秒击毁 vs 理论 6.33 秒，见 `docs/COMBAT.md` |
-| 自动交战 | `WeaponData` 读 `weapondata.txt` / `armordata.txt`，`TerrainRenderer` 5 Hz 选最近敌方目标、按冷却开火、扣血带溅射、血量归零沉入地下计击杀；血条照原版重画（黑槽 + 五行色带：黑边、高光、绿、暗绿、黑边，左对齐按血量退，绿→黄→红），每次开火画 0.35 秒曳光带，见 `docs/v83_bars.png`。`--es fight 'a,b'` 一键投下双方开打，`--ez combat false` 关闭，见 `docs/unit-combat.png` |
+| 自动交战 | `WeaponData` 读 `weapondata.txt` / `armordata.txt`，`TerrainRenderer` 5 Hz 选最近敌方目标、按冷却开火、扣血带溅射、血量归零沉入地下计击杀；血条照原版重画（黑槽 + 五行色带：黑边、高光、绿、暗绿、黑边，左对齐按血量退，绿→黄→红），
+尺寸固定在 46×8 设备像素、按各单位到相机的距离换算，所以远近一样大，见 `docs/v85_bar.png`；每次开火画 0.35 秒曳光带，见 `docs/v83_bars.png`。`--es fight 'a,b'` 一键投下双方开打，`--ez combat false` 关闭，见 `docs/unit-combat.png` |
 | 中文化 | `ChineseT.big` 的 `data\gamestrings.csf` 解出 **10,484 条标签**：`" FSC"` 头 + `" LBL"`/`" RTS"` 块，长度字段数的是 16 位字，且**每个字按位取反**（`[` 存成 `0xFFA4`、`请` 存成 `0x7408`），取反后才是正常 UTF-16。对象名就是 `NAME:<类型名全大写>`，505 个对象命中 129（剩下的是废墟/升级件/脚本道具），正好覆盖全部可建造项。`--stats --csf` 多导一列中文名，侧栏与选中行改用它，见 `docs/CSF_STRINGS.md`、`docs/build-bar-chinese.png` |
 | 多地图 | V34 拿戛纳（`camp_a02_cannes_smith`）反测 V32 的贴图规则，发现城市映射过拟合：`PROP_NOUNS` 白名单只认列宁格勒的街具，木箱/油桶/沙袋/集装箱/球网等 51 种杂物拿不到图。修正为「图集后缀逐级尝试 + 区域图集 + 兜底任意图集」，并补「唯一后缀匹配」解地图类型丢城市前缀的情况。戛纳 112→159/163 有图，列宁格勒 124/124；实机 190 类型 / 184,893 面 / 18–21 fps，见 `docs/cannes-scene.png` |
 | 选中反馈 | 选中环与目标十字贴地绘制：48 段折线、半径由该模型的 bind 顶点算出（坦克的圈明显大于士兵）、抬高 0.0012 世界单位并保持深度测试，透视下自然压成椭圆，见 `docs/unit-marker.png` 与 `docs/W3D_ANIMATION.md` §7.6b |
@@ -192,8 +193,11 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   --ez freeze true
 ```
 
-- 单指拖动旋转、双指平移、捏合缩放、双击复位。
-- 单击单位＝单选（状态栏显示类型名）；长按拖动＝框选多个可移动单位；选中后逐次单击地面＝按点击顺序追加路径点，编队按网格散开；双击复位相机并清空选择。见 `docs/unit-group-path.png`。
+- 单指拖动＝平移视角，双指＝捏合缩放 + 扭转旋转，双击复位。垂直视野 44.7°、默认距离 0.62、
+  俯角 50°，捏合范围 0.30–4.5，见 `docs/v85_view.png`。
+- 单击单位＝单选（状态栏显示类型名）；**按住不动约 0.3 秒（手机会震一下）再拖动＝框选**，
+  选中后逐次单击地面＝按点击顺序追加路径点，编队按网格散开；双击复位相机并清空选择。
+  首次进战场会弹一次手势提示。见 `docs/unit-group-path.png`。
 - `--es gallery a,b,c` 按类型名把模型摆到地图中央，`--ez freeze true` 冻结自动巡逻，
   `--ez noanim true` 直接画包里的绑定姿态（用来区分「蒙皮错」和「网格错」）。
 - `--es focus <类型名> --ef dist 0.09` 近景取景某一类对象，`--ei focusindex N` 取第 N 个；
