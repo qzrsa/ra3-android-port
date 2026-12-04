@@ -498,6 +498,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         distance = Math.max(0.6f, Math.min(9.0f, distance / factor));
     }
 
+    /**
+     * Debug only ({@code --ef camdist 0.25}): puts the orbit at that distance.
+     *
+     * <p>{@link #zoom} clamps at 0.6 because a player who pinches into the
+     * ground has no way back out; a capture does not need that protection and
+     * a ten-man skirmish at 0.6 is still four pixels wide.
+     */
+    public void setCamDistance(float d) {
+        distance = Math.max(0.05f, Math.min(9f, d));
+    }
+
     /** Drag gesture: slide the map under the camera, clamped to the map. */
     public void pan(float dx, float dy) {
         final float speed = distance * 0.0016f;
@@ -3277,6 +3288,30 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final float AI_FIELD_MIN_ORE = 2500f;
     /** How far from the outpost centre a turret still counts as guarding it. */
     private static final float AI_OUTPOST_GUARD = 0.13f;
+    /**
+     * A wave that has lost this share of the men it ever had out is a wave
+     * that lost the fight (V84). The survivors are ordered home instead of
+     * walking on: a squad that is down to two men out of seven does not take
+     * a base, it donates experience - and every one of those kills is a body
+     * the yard will not have when the player comes calling.
+     */
+    private static final float AI_ROUT_SHARE = 0.4f;
+    /**
+     * ... but only a wave counts as a wave above this size. The opening three
+     * men die one by one on most maps, and pausing the build-up for that
+     * would make the computer slower than it was before it learned to retreat.
+     */
+    private static final int AI_ROUT_FROM = 4;
+    /** Seconds a broken wave is given before the next push may gather. */
+    private static final float AI_REGROUP = 20f;
+    /** A man this hurt will not stay in a fight he is losing; see below. */
+    private static final float AI_WOUND_HP = 0.35f;
+    /**
+     * Radius of the local head count that decides whether a wounded man is
+     * alone. Combat bunches a squad into about a tenth of the yard, so this is
+     * "the men he is actually standing with", not the whole map.
+     */
+    private static final float AI_WOUND_ODDS = 0.06f;
 
     private final boolean[] aiOn = new boolean[3];
     private final float[] aiBank = new float[3];
@@ -3293,6 +3328,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final int[] aiSpent = new int[3];
     /** Units already sent out, so a push does not re-order the same men forever. */
     private final java.util.BitSet aiSent = new java.util.BitSet();
+    /**
+     * Men walking home from a lost fight (V84). They keep this bit until they
+     * reach the yard: it is what stops the next push from picking up a man who
+     * is already limping back and sending him out again.
+     */
+    private final java.util.BitSet aiRetreat = new java.util.BitSet();
+    /** Alive men still out on the current push, and the most it ever had. */
+    private final int[] aiWaveAlive = new int[3];
+    private final int[] aiWavePeak = new int[3];
+    /** Seconds left before the next push may gather, after a rout. */
+    private final float[] aiRegroupClock = new float[3];
     /** Logged once per team: the pack cannot draw a construction yard. */
     private final boolean[] aiNoYard = new boolean[3];
     /** Logged once per team: the base is using another faction's meshes. */
@@ -3370,6 +3416,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         aiOrderX[team] = Float.NaN;
         aiOrderZ[team] = Float.NaN;
         aiRaidOn[team] = false;
+        aiWaveAlive[team] = 0;
+        aiWavePeak[team] = 0;
+        aiRegroupClock[team] = 0f;
+        aiRetreat.clear();
         // Where the player is: the centroid of their structures, or the camera
         // target on a map that ships none of theirs.
         float px = 0f, pz = 0f;
@@ -3681,7 +3731,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     aiMinerCount(team), buildings,
                     Float.isNaN(aiOutpostX[team]) ? 1 : 2,
                     (int) aiBank[team], (int) aiMined[team],
-                    raided ? "under attack" : "quiet",
+                    raided ? "under attack"
+                            : (aiRegroupClock[team] > 0f
+                                    ? String.format(Locale.US, "regrouping %.0fs",
+                                            aiRegroupClock[team])
+                                    : "quiet"),
                     aiWaveClock[team],
                     aiPushed[team] ? AI_WAVE_GAP : AI_WAVE_FIRST));
         }
@@ -3692,6 +3746,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // a first attack needs - it built a whole town and never left it.
         aiWaveClock[team] += dt;
         aiRaidClock[team] += dt;
+        if (aiRegroupClock[team] > 0f) {
+            aiRegroupClock[team] = Math.max(0f, aiRegroupClock[team] - dt);
+        }
         if (raided) {
             // A base that is being shot at pulls, it does not push. The two
             // cannot run together: a push would send the same men out of the
@@ -3717,6 +3774,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 }
             }
         } else {
+            // Before asking for a new push: check the one that is already out.
+            // A wave can be beaten without the base ever being touched, and
+            // nothing else in the AI ever looks at a man once he is sent.
+            aiFallingBack(team);
             maybePush(team);
         }
 
@@ -4133,6 +4194,122 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 (int) aiBank[team], aiSpent[team]));
     }
 
+    /** Friendlies of this side standing within {@code radius} of a point. */
+    private int aiFriendsAt(int team, float x, float z, float radius) {
+        final float r2 = radius * radius;
+        int n = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            if (aiDist2(i, x, z) <= r2) ++n;
+        }
+        return n;
+    }
+
+    /**
+     * Watches the wave that is already out and pulls back what is left of it.
+     *
+     * <p>A push is a one-way order (V84): {@link #maybePush} marks a man as
+     * sent and nothing ever looked at him again, so a squad that ran into a
+     * player who was ready for it kept walking until it was dead. Two things
+     * happen here, and both of them are about not donating experience:
+     *
+     * <p>1. A wounded man alone in the fight walks home. "Wounded" alone is
+     * not enough - a hurt man standing shoulder to shoulder with five others
+     * is still winning - so the local head count decides: hostiles within
+     * {@link #AI_WOUND_ODDS} of him against friends within the same circle.
+     * Outnumbered and below {@link #AI_WOUND_HP}, he leaves. He keeps
+     * {@code aiRetreat} until he is back in the yard, which is what stops the
+     * next push from picking him up halfway.
+     *
+     * <p>2. A wave that has shrunk to {@link #AI_ROUT_SHARE} of its own peak
+     * is broken, whatever the survivors think. They are all ordered home and
+     * the base is given {@link #AI_REGROUP} seconds before it forms the next
+     * one - a squad of two is not a wave, and sending it out alone is how the
+     * army ends up dying in instalments.
+     */
+    private void aiFallingBack(int team) {
+        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        final float r2 = AI_HOME_RADIUS * AI_HOME_RADIUS;
+        int out = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            if (isMinerType(unitTypeName(i))) continue;
+            final float x = instanceData[i * 5 + 1];
+            final float z = instanceData[i * 5 + 3];
+            final float dx = x - bx, dz = z - bz;
+            if (dx * dx + dz * dz <= r2) {
+                // Back in the yard: he is not running any more, and the next
+                // wave may take him again - that is what retreating is for.
+                aiRetreat.clear(i);
+                continue;
+            }
+            if (!aiSent.get(i)) continue;
+            if (unitMove == null || !unitMove[i]) continue;
+            ++out;
+            if (aiRetreat.get(i)) continue;
+            if (unitHp[i] > unitHpMax[i] * AI_WOUND_HP) continue;
+            final int friends = aiFriendsAt(team, x, z, AI_WOUND_ODDS);
+            final int foes = aiThreatAt(team, x, z, AI_WOUND_ODDS);
+            if (friends - 1 >= foes) continue;
+            clearPath(i);
+            final double a = i * 0.7;
+            appendWaypoint(i,
+                    clampWorldX(bx + (float) Math.cos(a) * AI_HOME_RADIUS * 0.6f),
+                    clampWorldZ(bz + (float) Math.sin(a) * AI_HOME_RADIUS * 0.6f));
+            aiRetreat.set(i);
+            aiSent.clear(i);
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s: %s is down to %d/%d at %.3f,%.3f, %d against %d -"
+                            + " falling back",
+                    AI_SIDE_LABEL[team], unitTypeName(i),
+                    Math.round(unitHp[i]), Math.round(unitHpMax[i]), x, z,
+                    foes, friends - 1));
+        }
+        aiWaveAlive[team] = out;
+        if (out > aiWavePeak[team]) aiWavePeak[team] = out;
+        // Integer comparison on purpose: a float share read as "0.4 of seven"
+        // is 2.8 men, and rounding that either way decides a fight.
+        if (aiWavePeak[team] >= AI_ROUT_FROM && out * 5 <= aiWavePeak[team] * 2) {
+            aiRout(team);
+        }
+    }
+
+    /** Everyone still out walks home; the next push waits {@link #AI_REGROUP}. */
+    private void aiRout(int team) {
+        final int peak = aiWavePeak[team];
+        final float bx = aiBaseX[team], bz = aiBaseZ[team];
+        final float r2 = AI_HOME_RADIUS * AI_HOME_RADIUS;
+        int sent = 0;
+        for (int i = 0; i < instanceCount; ++i) {
+            if (unitDead[i] || unitHp[i] <= 0f || unitTeam[i] != team) continue;
+            if (unitStructure != null && unitStructure[i]) continue;
+            if (isMinerType(unitTypeName(i))) continue;
+            if (!aiSent.get(i)) continue;
+            if (unitMove == null || !unitMove[i]) continue;
+            final float dx = instanceData[i * 5 + 1] - bx;
+            final float dz = instanceData[i * 5 + 3] - bz;
+            if (dx * dx + dz * dz <= r2) { aiSent.clear(i); continue; }
+            clearPath(i);
+            final double a = sent * 1.1;
+            appendWaypoint(i,
+                    clampWorldX(bx + (float) Math.cos(a) * AI_HOME_RADIUS * 0.6f),
+                    clampWorldZ(bz + (float) Math.sin(a) * AI_HOME_RADIUS * 0.6f));
+            aiRetreat.set(i);
+            aiSent.clear(i);
+            ++sent;
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "ai %s: the push is broken, %d of %d left standing, %d walking home,"
+                        + " regrouping for %.0f s",
+                AI_SIDE_LABEL[team], aiWaveAlive[team], peak, sent, AI_REGROUP));
+        aiWavePeak[team] = 0;
+        aiWaveAlive[team] = 0;
+        aiWaveClock[team] = 0f;
+        aiRegroupClock[team] = AI_REGROUP;
+    }
+
     /**
      * Sends everyone who has not been sent yet at the nearest thing the player
      * still holds.
@@ -4145,6 +4322,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * wandered into range on the way.
      */
     private void maybePush(int team) {
+        // A base that just lost a wave spends a moment rebuilding it rather
+        // than feeding the next three men in one at a time (V84).
+        if (aiRegroupClock[team] > 0f) return;
         // The first push waits long enough for the base to exist; after that
         // the gap is shorter, because there is something to defend by then.
         final float gap = aiPushed[team] ? AI_WAVE_GAP : AI_WAVE_FIRST;
@@ -4175,6 +4355,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // Trucks stay on the ore run; a wave that drags the economy with it
             // comes home to a dead base.
             if (isMinerType(unitTypeName(i))) continue;
+            // Walking home from a fight he lost: not a candidate for this one.
+            if (aiRetreat.get(i)) continue;
             if (aiSent.get(i)) { ++already; continue; }
             // A unit without a locomotion clip is scenery that happens to carry
             // a rifle - the tutorial maps are full of them - and ordering it to
@@ -4994,6 +5176,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * from anything this harness can compute.
      */
     public int debugRaidAt(String csv, float atX, float atZ) {
+        return debugRaidAt(csv, atX, atZ, -1);
+    }
+
+    /**
+     * @param forceTeam side the raiders are put on, or -1 to pick one. The
+     *                  picked side is deliberately never the player's (see
+     *                  below); {@code --ei raidteam} overrides that for the one
+     *                  test it cannot serve - a wave that has to lose, where
+     *                  the opposing army must take retail damage rather than
+     *                  the difficulty multiplier, or it dies in three seconds
+     *                  and the fight being measured never happens.
+     */
+    public int debugRaidAt(String csv, float atX, float atZ, int forceTeam) {
         if (csv == null || csv.isEmpty()) return 0;
         int owner = -1;
         for (int t = 0; t < 3; ++t) {
@@ -5010,8 +5205,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // become the player's last units, and their death ends the match as a
         // "player's team wiped out" - a test harness that changes the outcome
         // it is measuring.
-        int raider = -1;
-        for (int t = 0; t < 3; ++t) {
+        int raider = forceTeam >= 0 && forceTeam < 3 ? forceTeam : -1;
+        for (int t = 0; t < 3 && raider < 0; ++t) {
             if (t == owner) continue;
             if (playerTeam >= 0 && factionTeam[t] == factionTeam[playerTeam]) continue;
             raider = t;
@@ -5030,9 +5225,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         for (int n = 0; n < types.size(); ++n) {
             final double a = n * 0.9;
+            // The ring grows with the drop (V84). It was a fixed 0.06 because
+            // the harness was written for two- and three-man probes; twenty
+            // vehicles packed into that circle overlap so completely that one
+            // splash round removes the lot, and a "lost fight" staged that way
+            // measures the drop, not the army.
+            final float ring = 0.05f + 0.004f * types.size();
             requestSpawnAt(types.get(n), raider,
-                    clampWorldX(bx + (float) Math.cos(a) * 0.06f),
-                    clampWorldZ(bz + (float) Math.sin(a) * 0.06f));
+                    clampWorldX(bx + (float) Math.cos(a) * ring),
+                    clampWorldZ(bz + (float) Math.sin(a) * ring));
         }
         Log.i("ra3port", String.format(Locale.US,
                 "debug: dropping %d raiders on the computer base at %.3f,%.3f as team %d",

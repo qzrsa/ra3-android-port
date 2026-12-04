@@ -4769,6 +4769,58 @@ ai 苏联: the raid is over, back to the plan
 
 ---
 
+## V84 — 电脑会退：打崩的波次往回撤，伤兵不陪葬
+
+V83 之后电脑还是只攻不撤。`maybePush` 把一个人标成 `aiSent` 之后就再也不看他，于是
+一个撞上满编防守的波次会一路走到全灭——玩家白赚经验，而基地在开战前就少了这批人。
+V80 的"召回"救不了这个：那要等家里挨打，战场上死掉的人不触发任何东西。
+
+### 两条规则
+
+1. **伤兵脱离**（贴身的局部对比）：血量掉到 35% 以下，并且**身边**（`AI_WOUND_ODDS`
+   0.06 半径）的敌人比友军多，他就往家走。只看血量不够——一个残血的人跟五个人挤在一起
+   照样是赢的那一方；所以判据是局部人数，不是血量本身。
+2. **波次崩溃**（整波对比）：这一波在外的存活人数掉到它自己峰值（`aiWavePeak`）的 40%
+   以下，就认定打输了，剩下的人**全部**撤回，并且基地进入 `AI_REGROUP` 20 秒的重整，
+   期间不再出兵。两个人不是一波；把他们单独送出去，就是让整支队伍分期阵亡。
+
+回撤的人带 `aiRetreat` 位，进院才清——这是关键：清了就等于把他还给下一波，人在半路上
+又被"派"出去。`maybePush` 见到这一位就跳过，`aiDefend` 照旧可以叫（他本来就在回家的
+路上）。
+
+### 判据用整数，不用浮点
+
+`out * 5 <= peak * 2` 而不是 `out <= peak * 0.4`：七个人剩两个是 2.86 人，向上取整是 3、
+向下是 2，一次取整就决定打不打。整数比较没有这个歧义。
+
+### 实测（`tutorial_controls_smith`，12 人自摆 + 3 辆 3000 血重坦拦在推进路线上）
+
+```
+ai 帝国 pushes 9 units at -0.182,0.216
+ai 帝国: JapanAntiVehicleVehicleTech1 is down to 130/380 at -0.129,-0.022, 2 against 1 - falling back
+ai 帝国: AlliedAntiVehicleVehicleTech1 is down to 105/480, 2 against 0 - falling back
+ai 帝国: the push is broken, 3 of 9 left standing, 3 walking home, regrouping for 20 s
+ai 帝国: 6 units (1 in the yard), ... regrouping 18s, push clock 2/55
+ai 帝国: 4 units (3 in the yard), ... regrouping 4s
+ai 帝国: 1 raiders against 3 men in the yard - the garrison takes it, the column stays out
+```
+
+三行之后按顺序发生：三个伤员各自脱战 → 全波撤回 → 状态行显示 `regrouping 18s` →
+**17 秒后院子里站着 3 个人**（`3 in the yard`，即撤回来的人真的走到了，不是瞬移）→
+重整结束，院子里的 3 个人自己解决了随后进来的探子。60 fps，无掉帧。
+
+### 调试侧
+
+- 新增 `--ei raidteam N`：把调试投放固定到某一方。原来投放永远落在第三方（本图是盟军），
+  而第三方挨的是难度倍率的伤害，二十辆坦克三秒就没了——量到的是投放脚本，不是军队。
+- 新增 `--ef camdist 0.2`：把相机距离直接设到该值。`zoom()` 的下限 0.6 是给玩家的保护，
+  截一张十人混战的图时 0.6 还是四个像素宽。
+- `debugRaidAt` 的投放圈改成 `0.05 + 0.004*n`：原来固定 0.06，是为两三个探子写的；把二十
+  辆车塞进那个圆里，一发溅射就能全清。
+
+**验证图**：`docs/v84_rout.png`（两辆重坦开火，右上那位残血的帝国单位条子是黄的、只剩
+四成——就是正在脱战的那一个）。
+
 ## V83 — 血条照原版重画：五行、黑框、左对齐、按血量变色
 
 用户从原版游戏里截了一条血条（1080p，268×18 的裁剪）过来，要求"要这种"。

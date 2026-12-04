@@ -696,6 +696,9 @@ public class TerrainViewerActivity extends Activity {
         }
         // Debug: `--es lookat "0.66,0"` puts the camera on a world point, which
         // is how an opponent's base gets photographed without driving there.
+        // `--ef camdist 0.2` on top of it is the pinch adb cannot perform:
+        // a ten-man skirmish is four pixels wide at the default distance.
+        final float camDist = getIntent().getFloatExtra("camdist", 0f);
         final String lookAt = getIntent().getStringExtra("lookat");
         if (lookAt != null && "ai".equals(lookAt.trim())) {
             // The computer's base is chosen by geometry while the scene is
@@ -710,6 +713,7 @@ public class TerrainViewerActivity extends Activity {
                         return;
                     }
                     renderer.centerOnWorld(p[0], p[1]);
+                    if (camDist > 0f) renderer.setCamDistance(camDist);
                     android.util.Log.i(TAG, "camera -> ai base " + p[0] + "," + p[1]);
                 }
             }, 4000);
@@ -722,6 +726,7 @@ public class TerrainViewerActivity extends Activity {
                         final float wx = Float.parseFloat(xy[0].trim());
                         final float wz = Float.parseFloat(xy[1].trim());
                         renderer.centerOnWorld(wx, wz);
+                        if (camDist > 0f) renderer.setCamDistance(camDist);
                         android.util.Log.i(TAG, "camera -> " + wx + "," + wz);
                     } catch (NumberFormatException ignored) {
                         // a typo in a debug flag is not worth a crash
@@ -790,10 +795,15 @@ public class TerrainViewerActivity extends Activity {
                 }
             }
             final float dropX = rx, dropZ = rz;
+            // --ei raidteam 1 puts the raiders on the player's own side. Needed
+            // to stage a fight the computer can lose: a raider on a third team
+            // is shot at with the difficulty multiplier and dies before it has
+            // touched anything, which measures the drop rather than the army.
+            final int raidTeam = getIntent().getIntExtra("raidteam", -1);
             hud.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    final int n = renderer.debugRaidAt(raid, dropX, dropZ);
+                    final int n = renderer.debugRaidAt(raid, dropX, dropZ, raidTeam);
                     android.util.Log.i(TAG, "debug raid -> " + n + " units");
                 }
             }, at);
