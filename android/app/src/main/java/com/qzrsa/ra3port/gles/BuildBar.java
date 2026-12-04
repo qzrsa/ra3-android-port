@@ -159,15 +159,25 @@ public class BuildBar extends LinearLayout {
                 producing = null;
                 produceLeft = 0f;
                 setProgress(0f);
-                // Everything you order is yours: the tab picks a roster, not an
-                // allegiance. Before V64 this read "teamOf(side)", so browsing
-                // the Soviet page produced a Soviet army that shot back at your
-                // own base.
-                renderer.requestSpawn(done, com.qzrsa.ra3port.Player.team());
+                // A structure is not delivered, it is placed: the sidebar only
+                // runs the clock, and the player picks the cell with the
+                // footprint cursor. Anything else - a man, a tank, a ship -
+                // drives out of the building that makes it (see spawnUnit).
+                final boolean held = GameData.isStructure(done)
+                        && renderer.beginPlacement(done, com.qzrsa.ra3port.Player.team());
+                if (held) {
+                    toastLine("选个位置放下 " + nameOf(done));
+                } else {
+                    // Everything you order is yours: the tab picks a roster,
+                    // not an allegiance. Before V64 this read "teamOf(side)",
+                    // so browsing the Soviet page produced a Soviet army that
+                    // shot back at your own base.
+                    renderer.requestSpawn(done, com.qzrsa.ra3port.Player.team());
+                    toastLine("已交付 " + nameOf(done));
+                }
                 // Every finished item is experience for the commander, priced
                 // the same way the retail rank bar fills.
                 Rank.add(20 + (int) (GameData.cost(done) / 20f));
-                toastLine("已交付 " + nameOf(done));
             } else {
                 setProgress(1f - produceLeft / produceTotal);
             }
@@ -616,6 +626,12 @@ public class BuildBar extends LinearLayout {
     private void start(GameData.Row row) {
         if (producing != null) {
             toastLine("已在生产 " + nameOf(producing));
+            return;
+        }
+        // One structure in hand at a time: a second order would overwrite the
+        // ghost and the first building would never be placed or refunded.
+        if (GameData.isStructure(row.type) && renderer.placing()) {
+            toastLine("先把手上的建筑放下");
             return;
         }
         if (!Economy.spend((int) row.cost)) {

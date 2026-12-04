@@ -82,6 +82,9 @@ public class TerrainViewerActivity extends Activity {
     private GroupBar groupBar;
     private TextView levelText;
     private TextView xpText;
+    /** Top-of-screen bar shown while a finished building waits for a cell. */
+    private LinearLayout placeBar;
+    private TextView placeName;
     private View[] rankTicks;
     /** Ticks in the bottom-left experience gauge. */
     private static final int RANK_TICKS = 12;
@@ -141,6 +144,7 @@ public class TerrainViewerActivity extends Activity {
                         + " points " + Rank.points());
             }
             refreshRank();
+            syncPlacementUi();
             if (groupBar != null) groupBar.refresh();
             showResultIfDecided();
             hud.postDelayed(this, 500);
@@ -255,6 +259,27 @@ public class TerrainViewerActivity extends Activity {
     private void backToLobby() {
         if (isTaskRoot()) startActivity(new Intent(this, MatchSetupActivity.class));
         finish();
+    }
+
+    /**
+     * Shows or hides the placement bar and says why the cell under the finger
+     * is red.
+     *
+     * <p>Polled with the rank gauge rather than pushed from the sidebar: the
+     * order finishes on the sidebar's own clock, and half a second before the
+     * bar appears is invisible next to the build time that just elapsed.
+     */
+    private void syncPlacementUi() {
+        if (placeBar == null) return;
+        final boolean held = renderer != null && renderer.placing();
+        placeBar.setVisibility(held ? View.VISIBLE : View.GONE);
+        if (!held) return;
+        final String type = renderer.placingType();
+        final String why = renderer.placementHint();
+        final String name = type == null
+                ? "建筑" : com.qzrsa.ra3port.GameData.display(type);
+        placeName.setText((why == null || why.isEmpty())
+                ? name + " · 点地面放下" : name + " · " + why);
     }
 
     private void refreshRank() {
@@ -832,7 +857,45 @@ public class TerrainViewerActivity extends Activity {
                 }
             }, 6000);
         }
-        // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.        // Infantry meshes are double walled and the inner wall's UVs land on the
+        // Debug: `--es place "sovietbarracks"` skips the build clock and puts
+        // the type straight into the placement hand, so the footprint cursor can
+        // be photographed without waiting out a production queue.
+        final String placeType = getIntent().getStringExtra("place");
+        if (placeType != null && !placeType.isEmpty()) {
+            hud.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (renderer.placing()) return;
+                    if (renderer.beginPlacement(placeType,
+                            com.qzrsa.ra3port.Player.team())) {
+                        pickedInfo = "放置模式：" + placeType;
+                        applyInfo();
+                        syncPlacementUi();
+                        android.util.Log.i(TAG, "debug place: holding " + placeType);
+                        return;
+                    }
+                    hud.postDelayed(this, 1500);
+                }
+            }, 6000);
+        }
+        // Debug: `--es buy "sovietconscript,sovietbarracks"` runs paid orders
+        // without the sidebar clock, which is how the delivery point is
+        // checked: a bought unit has to come out of its factory door.
+        final String buy = getIntent().getStringExtra("buy");
+        if (buy != null && !buy.isEmpty()) {
+            hud.postDelayed(() -> {
+                if (renderer == null) return;
+                for (String t : buy.split(",")) {
+                    if (!t.trim().isEmpty()) {
+                        renderer.requestSpawn(t.trim(),
+                                com.qzrsa.ra3port.Player.team());
+                    }
+                }
+                android.util.Log.i(TAG, "debug buy: " + buy);
+            }, 7000);
+        }
+        // --ei cull 1 keeps counter-clockwise faces, 2 keeps clockwise ones.
+        // Infantry meshes are double walled and the inner wall's UVs land on the
         // empty half of the sheet, which is what turns a soldier into a striped
         // shirt; buildings have a single wall and never showed it.
         renderer.setCullMode(getIntent().getIntExtra("cull", 0));
@@ -1086,6 +1149,47 @@ public class TerrainViewerActivity extends Activity {
         abLp.bottomMargin = dp(46);
         root.addView(abilityBar, abLp);
 
+        // ---- Placement bar: the question the sidebar used to answer itself.
+        // While a finished building waits for a cell it sits at the top of the
+        // screen with the reason it is red, and a way out that refunds it.
+        placeBar = new HudPanel(this, HudSkin.RIVETS);
+        placeBar.setOrientation(LinearLayout.HORIZONTAL);
+        placeBar.setGravity(Gravity.CENTER_VERTICAL);
+        placeBar.setPadding(dp(9), dp(2), dp(4), dp(2));
+        placeName = new TextView(this);
+        placeName.setTextColor(HudSkin.BRASS_LIT);
+        placeName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f);
+        placeName.setTypeface(null, android.graphics.Typeface.BOLD);
+        placeName.setSingleLine(true);
+        placeBar.addView(placeName);
+        final TextView placeCancel = new TextView(this);
+        placeCancel.setText("✕ 取消");
+        placeCancel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f);
+        placeCancel.setTextColor(0xFFE4D3A6);
+        placeCancel.setGravity(Gravity.CENTER);
+        placeCancel.setPadding(dp(10), dp(6), dp(8), dp(6));
+        placeCancel.setOnClickListener(v -> {
+            final String dropped = renderer.cancelPlacement();
+            if (dropped != null) {
+                final android.widget.Toast t = android.widget.Toast.makeText(this,
+                        "已取消 " + com.qzrsa.ra3port.GameData.display(dropped)
+                                + "，费用已退回",
+                        android.widget.Toast.LENGTH_SHORT);
+                t.setGravity(Gravity.CENTER, 0, dp(90));
+                t.show();
+                pickedInfo = "已取消放置";
+                applyInfo();
+            }
+            syncPlacementUi();
+        });
+        placeBar.addView(placeCancel);
+        placeBar.setVisibility(View.GONE);
+        final FrameLayout.LayoutParams pbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pbLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        pbLp.topMargin = dp(6);
+        root.addView(placeBar, pbLp);
+
         // ---- Control groups, centred on the bottom edge: the one strip of the
         // frame that belongs to neither floating island, and short enough to
         // sit under the action without covering it. Plate size is derived from
@@ -1192,6 +1296,13 @@ public class TerrainViewerActivity extends Activity {
                     boxX0 = downX;
                     boxY0 = downY;
                     downMs = System.currentTimeMillis();
+                    // A building in hand puts its footprint under the finger
+                    // the moment it lands, so the first touch already answers
+                    // "can it go here".
+                    if (renderer.placing()) {
+                        final float[] w = renderer.groundAt(downX, downY);
+                        if (w != null) renderer.moveGhostTo(w[0], w[1]);
+                    }
                     // No camera reset on tap pairs: two quick gameplay taps
                     // (select, then order) kept snapping the view to map
                     // centre. Double tap now selects all of the tapped type
@@ -1202,7 +1313,7 @@ public class TerrainViewerActivity extends Activity {
                     // drag stays an orbit: the pending runnable is cancelled as
                     // soon as the finger travels more than a few pixels.
                     boxSelectStart = () -> {
-                        if (!multiTouch && !boxSelecting) {
+                        if (!multiTouch && !boxSelecting && !renderer.placing()) {
                             boxSelecting = true;
                             // A phone has no cursor: without a jolt there is no
                             // way to tell the hold has armed the box, and the
@@ -1256,6 +1367,25 @@ public class TerrainViewerActivity extends Activity {
                         final float dx = event.getX() - downX;
                         final float dy = event.getY() - downY;
                         if (dx * dx + dy * dy < 14f * 14f) {
+                            // A building in hand eats the tap: the point the
+                            // player picked is the cell, not an order.
+                            if (renderer.placing()) {
+                                final float[] w = renderer.groundAt(
+                                        event.getX(), event.getY());
+                                if (w == null) return true;
+                                final String refused = renderer.placeAt(w[0], w[1]);
+                                pickedInfo = refused == null
+                                        ? "已放下，可继续建造" : "不能放这里：" + refused;
+                                applyInfo();
+                                if (refused != null) {
+                                    android.widget.Toast t = android.widget.Toast.makeText(
+                                            this, refused, android.widget.Toast.LENGTH_SHORT);
+                                    t.setGravity(Gravity.CENTER, 0, dp(90));
+                                    t.show();
+                                }
+                                syncPlacementUi();
+                                return true;
+                            }
                             // Second tap of a pair on a unit: the classic
                             // select-everything-of-this-type command.
                             if (downMs - prevTapMs < 320) {
@@ -1319,6 +1449,16 @@ public class TerrainViewerActivity extends Activity {
                             lastX = ax;
                             lastY = ay;
                         }
+                    } else if (renderer.placing()) {
+                        // While a building is in hand a one-finger drag drags
+                        // the footprint, not the map. Retail's cursor follows
+                        // the mouse; a phone has no mouse, so the finger is the
+                        // cursor. Two fingers still pan, so the view is not
+                        // stuck behind the ghost.
+                        final float[] w = renderer.groundAt(moveX, moveY);
+                        if (w != null) renderer.moveGhostTo(w[0], w[1]);
+                        lastX = moveX;
+                        lastY = moveY;
                     } else {
                         // Mobile RTS convention: the most frequent gesture,
                         // one-finger drag, slides the map - the orbit camera

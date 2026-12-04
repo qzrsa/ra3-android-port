@@ -171,6 +171,28 @@ public final class GameData {
         return row(type) != null;
     }
 
+    /** The table's {@code kind} column: "structure", "infantry", "vehicle"… */
+    public static String kind(String type) {
+        final Row r = row(type);
+        return r == null ? "" : r.kind;
+    }
+
+    /**
+     * True for the three naval yards - Allied Seaport, Soviet Naval Yard,
+     * Imperial Docks - and nothing else.
+     *
+     * <p>Retail has exactly one kind of structure that may stand on water, and
+     * it is this one: its model is a floating dock with its own pontoon. A
+     * barracks ordered onto a canal is refused by the placement cursor, not
+     * quietly given a concrete pad - which is what the port used to do, and why
+     * the base ended up looking like it was built on manhole covers.
+     */
+    public static boolean isWaterStructure(String type) {
+        if (!isStructure(type)) return false;
+        final String t = type.toLowerCase(java.util.Locale.US);
+        return t.contains("navalyard") || t.contains("seaport") || t.contains("shipyard");
+    }
+
     /**
      * True when {@code type} is a building, not a unit, aircraft or scenery.
      *
