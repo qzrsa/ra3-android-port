@@ -4769,6 +4769,98 @@ ai 苏联: the raid is over, back to the plan
 
 ---
 
+## V87 — 操控模式照《钢铁前线》改：单指框选、双指开车
+
+用户给了一份同类的等轴安卓 RTS 工程（`D:\WorkBuddy\QZRS\2026_11_28_17-01-07`，
+Flutter 写的《钢铁前线》v1.18.0），让我"学习一下这个游戏开发时使用的方法"。它的 README
+和 `lib/ui/game_page.dart` 里有一整套已经打磨过的触屏规则；把它的做法逐条对照本移植：
+
+| 钢铁前线的做法 | 本移植 V86 的状态 | V87 的处理 |
+| --- | --- | --- |
+| 原始指针 `PointerDown/Move/Up`，自己数手指 | 同样 `setOnTouchListener` | 已经一致，不动 |
+| **单指拖动 = 框选**（移动超过 14px 才成框），点 = 点击 | 单指拖动 = 平移，框选要先按住 0.32 秒再拖 | **改成前者的规则**，旧规则保留成可选档 |
+| 双指 = 平移 + 捏合 | 同 | 同 |
+| 捏合以**双指中点**为锚（`_toWorld(mid)` 前后校正） | `zoom(factor)` 以屏幕中心为锚 | 新增 `zoomAt()`，中点下的地面不动 |
+| 点击只看位移不看时长（拖 14px 内、多久都算点） | `ACTION_UP` 还要求 `now-downMs < 260` | **删掉时长门槛** |
+| 框到「身体轮廓」而不是脚下那一点 | `projectUnitFootprint` 已经是脚→顶的线段 | 已经更好，不动 |
+| 点小地图 / 拖动小地图 = 镜头跳转 | `MinimapView` 已有 | 同 |
+| 编队：点空编号存入、点编号召回、长按覆盖 | `GroupBar` 已有（长按覆盖 / 编号召回） | 同 |
+| 多选移动按方阵散开 | `commandAt` 已经按 cols×rows 网格加 `WAYPOINT_SPACING` | 同 |
+| 拖动中途第二根手指按下 = 放弃框选改平移 | 已有 `multiTouch` 分支 | 同 |
+| 框选结果、命令都配震动 + Toast/状态行 | 只有长按震动与状态行 | 框起手、框松手各一次轻震 |
+
+### 1. 为什么框选必须站在「单指拖动」上
+
+V85 把框选藏成"按住 0.32 秒再拖"。这在手机上是反直觉的：所有别的场景里，单指拖动都是
+"抓着地图走"，玩家会一直平移，然后**永远发现不了**框选——用户上一轮的原话就是
+"圈选范围我就不知道怎么操控"。钢铁前线的做法是反过来：框选占最常用的单指拖动，平移让给
+双指（小地图拖动也是一条路）。这与红警手机版一类的移动端 RTS 一致。
+
+实现（`TerrainViewerActivity`）：
+
+```
+ACTION_DOWN   记下 downX/downY；框选模式下不再 postDelayed 那个 320ms 长按任务
+ACTION_MOVE   单指且位移 > 14px → boxSelecting=true，轻震一次，beginBoxSelection + 画框
+ACTION_UP     框 ≥14px → endBoxSelection(x0,y0,x1,y1)
+              框 <14px（按住没动）→ 当作点击，落到原来的 commandAt 分支
+```
+
+平移模式下 `ACTION_MOVE` 仍走 `renderer.pan()`，并且**保留**原来的长按框选，所以两种习惯都能用。
+切换开关放在右上地图块左边那两个装饰方块上（它们本来没接事件）：
+
+- 上格 `▭ / ✥`：切换「单指框选 / 单指平移」，写进 `ui` 共享偏好 `dragSelect`；
+- 下格 `◍`：`renderer.resetCamera()`（原来只有双击能回正）。
+
+### 2. 点击不再看按了多久
+
+旧代码：`System.currentTimeMillis() - downMs < 260` 才认点击。手指按下去犹豫半秒再抬，
+整段输入被丢掉，画面毫无反应——这比"选中错了"更像 bug。钢铁前线没有这个门槛：只要位移
+在 14px 内，按多久都算点。删掉之后实测 1.5 秒的慢点仍然下达了移动指令：
+
+```
+12-05 18:53:56.466  I ra3port : tap 868,692 of 1826x1080 -> unit -1 (group 1)
+12-05 18:53:56.468  I ra3port : sel: 路径 ×1 → -9,10（第1段）
+```
+
+### 3. 捏合以双指中点为锚
+
+`zoom(factor)` 只改 `distance`，画面朝屏幕中心缩放：想看清一栋楼，捏合之后目标会滑到一边，
+还得再推一次。钢铁前线是先在缩放前把中点反投影成世界坐标，缩放后再反投影一次，把相机目标
+按差值挪回去。这里的 `groundPoint()` 直接由当前 `distance/targetX/targetZ` 推视线，所以两次
+调用之间改一次距离就够：
+
+```java
+public void zoomAt(float factor, float screenX, float screenY) {
+    final float[] before = groundPoint(screenX, screenY);
+    zoom(factor);
+    final float[] after = groundPoint(screenX, screenY);
+    targetX += before[0] - after[0];      // 钳在 ±0.98
+    targetZ += before[1] - after[1];
+}
+```
+
+`ScaleGestureDetector` 改成 `renderer.zoomAt(scale, focusX, focusY)`。
+
+### 4. 实测（戛纳，`--es buy` 两辆守护者坦克，`--ef camdist 0.22`）
+
+- 单指从 (820,560) 拖到 (1120,830)，松手只框住下面那辆：
+  `box select 300x270 -> 1 units (0 by body) nearest miss 5 ... 108 px`，
+  上面那辆的绿圈消失（`docs/v87_box.png` 拖拽中、`docs/v87_sel.png` 松手后）。
+- 切到平移档，同样的单指拖动不再产生 `box select` 日志，地图跟着走（`docs/v87_mode.png` 的
+  Toast：「单指拖动＝平移镜头（按住不动再拖＝框选）」）。
+- 60 fps（`frame 16.7 ms`），无异常日志。
+
+### 5. 没有照搬的部分
+
+- **战争迷雾 / 攻击移动 / 巡逻 / 录像 / 联机**：属于玩法层，不是操控层；本移植的仿真在原生
+  层，另开一轮再谈。
+- **等轴投影**：钢铁前线是 2:1 等轴 2D，本移植是透视 3D。它的"拾取时把屏幕点往下移几档"
+  （`_pickAt` 里 0/10/22/34/46/58px）是为了补偿等轴高度；这里 `projectUnitFootprint` 已经
+  用"脚→头顶的线段 + 半宽"做命中，天然覆盖高度，不需要那套偏移。
+- **双击复位**：这里有别的约定（双击选同类），重置交给新的 `◍` 开关。
+
+---
+
 ## V86 — 建筑由玩家选点放置，水面平台只属于海军船坞
 
 用户的反馈：水面平台建模不对（"可以看下红警3是怎么弄的"），而且建筑放置"怎么感觉是自己生成的"。

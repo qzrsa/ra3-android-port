@@ -587,6 +587,27 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         distance = Math.max(0.05f, Math.min(9f, d));
     }
 
+    /**
+     * Pinch zoom about the finger midpoint: the patch of ground under the
+     * midpoint stays under it.
+     *
+     * <p>Zooming about the screen centre - what {@link #zoom} alone does -
+     * slides the thing the player is looking at out from under the fingers on
+     * every pinch, so a close-up of a building has to be re-aimed afterwards.
+     * {@link #groundPoint} derives the eye from the current camera state, so a
+     * second call after the distance change gives exactly the drift to undo.
+     */
+    public void zoomAt(float factor, float screenX, float screenY) {
+        final float[] before = groundPoint(screenX, screenY);
+        final float was = distance;
+        zoom(factor);
+        if (before == null || Math.abs(distance - was) < 1e-6f) return;
+        final float[] after = groundPoint(screenX, screenY);
+        if (after == null) return;
+        targetX = Math.max(-0.98f, Math.min(0.98f, targetX + before[0] - after[0]));
+        targetZ = Math.max(-0.98f, Math.min(0.98f, targetZ + before[1] - after[1]));
+    }
+
     /** Drag gesture: slide the map under the camera, clamped to the map. */
     public void pan(float dx, float dy) {
         final float speed = distance * 0.0016f;

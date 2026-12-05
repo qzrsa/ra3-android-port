@@ -72,6 +72,17 @@ public class TerrainViewerActivity extends Activity {
     private long prevTapMs;
     private Runnable boxSelectStart;
     private boolean boxSelecting;
+    /**
+     * What a one-finger drag does. True (the default, and what a mobile RTS
+     * does): draw a selection marquee, exactly the gesture the desktop marquee
+     * became on a phone. False: slide the camera, the pre-V87 behaviour, kept
+     * for players who would rather pan with one finger.
+     *
+     * <p>The two cannot share a gesture, and the box was the one that lost:
+     * it sat behind a 320 ms hold, so a player who dragged - the obvious thing
+     * - panned the map and never found the marquee at all.
+     */
+    private boolean dragBoxes = true;
     private boolean multiTouch;
     private boolean suppressTap;
     private float boxX0;
@@ -417,7 +428,7 @@ public class TerrainViewerActivity extends Activity {
     }
 
     /** One of the two square switches the retail HUD keeps left of the map. */
-    private View hudSwitch(String glyph) {
+    private TextView hudSwitch(String glyph) {
         final TextView t = new TextView(this);
         t.setText(glyph);
         t.setGravity(Gravity.CENTER);
@@ -541,6 +552,11 @@ public class TerrainViewerActivity extends Activity {
         // cannot gain samples after creation).
         final android.content.SharedPreferences gfxPrefs =
                 getSharedPreferences("gfx", MODE_PRIVATE);
+        // What one finger does has to be known before the switch that shows it
+        // is built, not on the first touch: an install that chose "pan" must
+        // come back with the pan glyph already on the plate.
+        dragBoxes = getSharedPreferences("ui", MODE_PRIVATE)
+                .getBoolean("dragSelect", true);
         final boolean msaaFinal = gfxPrefs.getBoolean("msaa", true);
         if (msaaFinal) {
             view.setEGLConfigChooser((egl, display) -> {
@@ -976,8 +992,35 @@ public class TerrainViewerActivity extends Activity {
 
         final LinearLayout switches = new LinearLayout(this);
         switches.setOrientation(LinearLayout.VERTICAL);
-        switches.addView(hudSwitch("◍"));
-        switches.addView(hudSwitch("⇄"));
+        // The two square plates under the minimap. They used to be paint: one
+        // switches what a one-finger drag does, the other puts the camera back
+        // where it started - the two things a player reaches for mid-battle.
+        final TextView dragSwitch = hudSwitch(dragBoxes ? "▭" : "✥");
+        dragSwitch.setOnClickListener(v -> {
+            dragBoxes = !dragBoxes;
+            getSharedPreferences("ui", MODE_PRIVATE).edit()
+                    .putBoolean("dragSelect", dragBoxes).apply();
+            dragSwitch.setText(dragBoxes ? "▭" : "✥");
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            final android.widget.Toast t = android.widget.Toast.makeText(this,
+                    dragBoxes ? "单指拖动＝框选部队（双指平移）"
+                            : "单指拖动＝平移镜头（按住不动再拖＝框选）",
+                    android.widget.Toast.LENGTH_SHORT);
+            t.setGravity(Gravity.CENTER, 0, dp(70));
+            t.show();
+            android.util.Log.i(TAG, "drag mode -> " + (dragBoxes ? "box" : "pan"));
+        });
+        switches.addView(dragSwitch);
+        final TextView homeSwitch = hudSwitch("◍");
+        homeSwitch.setOnClickListener(v -> {
+            renderer.resetCamera();
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+            final android.widget.Toast t = android.widget.Toast.makeText(this,
+                    "视角已复位", android.widget.Toast.LENGTH_SHORT);
+            t.setGravity(Gravity.CENTER, 0, dp(70));
+            t.show();
+        });
+        switches.addView(homeSwitch);
         mapBlock.addView(switches, new LinearLayout.LayoutParams(
                 dp(20), ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -1240,21 +1283,21 @@ public class TerrainViewerActivity extends Activity {
                 android.util.Log.i(TAG, "group hint shown");
             }, 2500);
         }
-        // Box selection is the gesture a phone player cannot guess: it needs a
-        // hold *before* the drag, which is the opposite of every other pan. The
-        // hint used to be missing entirely - the only way to find it was to
-        // hold still by accident - so say it once, with the pan and pinch it
-        // sits between.
-        if (!ui.getBoolean("gesturehint2", false)) {
-            ui.edit().putBoolean("gesturehint2", true).apply();
+        // Box selection is the gesture a phone player cannot guess when it is
+        // hidden behind a hold: the first battle says what one finger and two
+        // fingers do, and the switch in the minimap block switches one finger
+        // back to panning for anyone who prefers it.
+        if (!ui.getBoolean("gesturehint3", false)) {
+            ui.edit().putBoolean("gesturehint3", true).apply();
             hud.postDelayed(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 final android.widget.Toast t = android.widget.Toast.makeText(this,
-                        "拖动＝移动视角 · 双指＝缩放/旋转 · 按住不动再拖＝框选部队",
+                        "单指拖动＝框选部队 · 双指拖动＝平移 · 捏合＝缩放/扭转",
                         android.widget.Toast.LENGTH_LONG);
                 t.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, dp(52));
                 t.show();
-                android.util.Log.i(TAG, "gesture hint shown");
+                android.util.Log.i(TAG, "gesture hint shown (drag="
+                        + (dragBoxes ? "box" : "pan") + ")");
             }, 1400);
         }
         refreshRank();
@@ -1275,7 +1318,12 @@ public class TerrainViewerActivity extends Activity {
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     @Override
                     public boolean onScale(ScaleGestureDetector detector) {
-                        renderer.zoom(detector.getScaleFactor());
+                        // Zoom about the pinch midpoint, not the screen centre:
+                        // the map under the fingers should stay under the
+                        // fingers, otherwise every pinch drags the piece of
+                        // ground the player was looking at off to one side.
+                        renderer.zoomAt(detector.getScaleFactor(),
+                                detector.getFocusX(), detector.getFocusY());
                         return true;
                     }
                 });
@@ -1309,22 +1357,25 @@ public class TerrainViewerActivity extends Activity {
                     // instead, handled at ACTION_UP.
                     prevTapMs = lastTapMs;
                     lastTapMs = downMs;
-                    // A held one-finger gesture is a group selection. A normal
-                    // drag stays an orbit: the pending runnable is cancelled as
-                    // soon as the finger travels more than a few pixels.
-                    boxSelectStart = () -> {
-                        if (!multiTouch && !boxSelecting && !renderer.placing()) {
-                            boxSelecting = true;
-                            // A phone has no cursor: without a jolt there is no
-                            // way to tell the hold has armed the box, and the
-                            // player keeps waiting for something to happen.
-                            view.performHapticFeedback(
-                                    android.view.HapticFeedbackConstants.LONG_PRESS);
-                            renderer.beginBoxSelection(boxX0, boxY0);
-                            boxOverlay.set(boxX0, boxY0, boxX0, boxY0);
-                        }
-                    };
-                    view.postDelayed(boxSelectStart, 320);
+                    // In pan mode the marquee still needs a deliberate hold
+                    // first, so the runnable is armed here. In box mode the
+                    // drag itself draws the box and there is nothing to arm:
+                    // a hold that never moves must do nothing at all.
+                    if (!dragBoxes) {
+                        boxSelectStart = () -> {
+                            if (!multiTouch && !boxSelecting && !renderer.placing()) {
+                                boxSelecting = true;
+                                // A phone has no cursor: without a jolt there is
+                                // no way to tell the hold has armed the box, and
+                                // the player keeps waiting for something to happen.
+                                view.performHapticFeedback(
+                                        android.view.HapticFeedbackConstants.LONG_PRESS);
+                                renderer.beginBoxSelection(boxX0, boxY0);
+                                boxOverlay.set(boxX0, boxY0, boxX0, boxY0);
+                            }
+                        };
+                        view.postDelayed(boxSelectStart, 320);
+                    }
                     break;
                 case MotionEvent.ACTION_POINTER_DOWN:
                     cancelBoxSelectStart();
@@ -1352,18 +1403,28 @@ public class TerrainViewerActivity extends Activity {
                     if (boxSelecting) {
                         boxSelecting = false;
                         boxOverlay.clear();
-                        pickedInfo = renderer.endBoxSelection(
-                                boxX0, boxY0, event.getX(), event.getY());
-                        applyInfo();
-                        multiTouch = false;
-                        return true;
+                        final float adx = event.getX() - boxX0;
+                        final float ady = event.getY() - boxY0;
+                        if (adx * adx + ady * ady >= 14f * 14f) {
+                            pickedInfo = renderer.endBoxSelection(
+                                    boxX0, boxY0, event.getX(), event.getY());
+                            applyInfo();
+                            view.performHapticFeedback(
+                                    android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                            multiTouch = false;
+                            return true;
+                        }
+                        // A box that never grew is a tap; fall through.
                     }
                     if (suppressTap) {
                         suppressTap = false;
                         break;
                     }
-                    if (!multiTouch && event.getPointerCount() == 1
-                            && System.currentTimeMillis() - downMs < 260) {
+                    // No press-time limit: a deliberate, slow tap is still a
+                    // tap. The old 260 ms gate silently ate every tap held a
+                    // little long - the player saw a unit, pressed it, and
+                    // nothing happened.
+                    if (!multiTouch && event.getPointerCount() == 1) {
                         final float dx = event.getX() - downX;
                         final float dy = event.getY() - downY;
                         if (dx * dx + dy * dy < 14f * 14f) {
@@ -1427,8 +1488,21 @@ public class TerrainViewerActivity extends Activity {
                     if (event.getPointerCount() > 1) multiTouch = true;
                     final float moveX = event.getX();
                     final float moveY = event.getY();
-                    if ((moveX - downX) * (moveX - downX)
-                            + (moveY - downY) * (moveY - downY) > 12f * 12f) {
+                    final float travel = (moveX - downX) * (moveX - downX)
+                            + (moveY - downY) * (moveY - downY);
+                    // Box mode: the marquee starts as soon as the finger has
+                    // travelled the same 14 px a tap allows. This is the whole
+                    // gesture - no hold, no timer, nothing to discover.
+                    if (dragBoxes && !multiTouch && !renderer.placing()
+                            && !boxSelecting && travel > 14f * 14f) {
+                        boxSelecting = true;
+                        view.performHapticFeedback(
+                                android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                        renderer.beginBoxSelection(boxX0, boxY0);
+                        boxOverlay.set(boxX0, boxY0, moveX, moveY);
+                        return true;
+                    }
+                    if (travel > 12f * 12f) {
                         cancelBoxSelectStart();
                     }
                     if (event.getPointerCount() >= 2) {
@@ -1459,14 +1533,14 @@ public class TerrainViewerActivity extends Activity {
                         if (w != null) renderer.moveGhostTo(w[0], w[1]);
                         lastX = moveX;
                         lastY = moveY;
-                    } else {
-                        // Mobile RTS convention: the most frequent gesture,
-                        // one-finger drag, slides the map - the orbit camera
-                        // moved behind a two-finger twist.
+                    } else if (!dragBoxes) {
+                        // Pan mode: one finger slides the map.
                         renderer.pan(moveX - lastX, moveY - lastY);
                         lastX = moveX;
                         lastY = moveY;
                     }
+                    // Box mode and one finger below the threshold: nothing.
+                    // Panning here would nudge the map under every tap.
                     break;
                 case MotionEvent.ACTION_CANCEL:
                     cancelBoxSelectStart();
