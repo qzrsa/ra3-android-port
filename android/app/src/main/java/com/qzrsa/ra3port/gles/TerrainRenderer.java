@@ -246,13 +246,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     // Orbit camera state driven by touch input. The camera looks at an explicit
     // target point, which keeps focus/gallery framing exact.
+    // Retail's default framing is much closer than a map view: a phone screen
+    // is a sixth of a desktop's, so a camera that shows two base widths of
+    // ground leaves every building the size of a stamp. 0.40 keeps a tank at
+    // roughly the size the PC game puts it at when fully zoomed out.
     private volatile float yaw = -0.6f;
-    private volatile float pitch = 0.88f;
-    private volatile float distance = 0.62f;
+    private volatile float pitch = 0.72f;
+    private volatile float distance = 0.28f;
+    /** Longest side of the map in cells, so the opening distance can scale. */
+    private volatile int mapSpanCells = 512;
     private volatile float targetX;
     private volatile float targetY;
     private volatile float targetZ;
     private final float[] viewMatrix = new float[16];
+    private long camLogAt;
 
     private int program;
     private int posHandle;
@@ -573,7 +580,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // ground and get stuck; with the narrower cone and a 0.72 start, 0.30
         // is a proper building close-up (a barracks fills the screen) and the
         // double-tap reset is one gesture away.
-        distance = Math.max(0.30f, Math.min(4.5f, distance / factor));
+        distance = Math.max(0.16f, Math.min(4.5f, distance / factor));
     }
 
     /**
@@ -638,6 +645,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     private float[] buildView() {
+        if (SystemClock.uptimeMillis() - camLogAt > 4000L) {
+            camLogAt = SystemClock.uptimeMillis();
+            Log.i("ra3port", String.format(Locale.US, "camera: distance %.3f pitch %.3f target %.3f,%.3f cells %d",
+                    distance, pitch, targetX, targetZ, mapSpanCells));
+        }
         final float cp = (float) Math.cos(pitch);
         final float sp = (float) Math.sin(pitch);
         final float ex = targetX + distance * cp * (float) Math.sin(yaw);
@@ -647,10 +659,24 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return viewMatrix;
     }
 
+    /**
+     * Opening distance for a map whose longest side is {@code cells} cells.
+     *
+     * <p>A normalised distance means nothing across maps: 0.45 showed a whole
+     * tutorial parade ground and filled the screen with one Cannes hotel.
+     * Fifty-seven cells is what the retail camera puts on a phone-shaped
+     * screen - a base and the ground in front of it, buildings big enough to
+     * tell a barracks from a reactor.
+     */
+    private static float defaultDistanceFor(int cells) {
+        final float d = 35f / (Math.max(120, cells) * (float) Math.tan(FOV_Y * 0.5f));
+        return Math.max(0.16f, Math.min(0.80f, d));
+    }
+
     public void resetCamera() {
         yaw = -0.6f;
-        pitch = 0.88f;
-        distance = 0.62f;
+        pitch = 0.72f;
+        distance = defaultDistanceFor(mapSpanCells);
         targetX = 0f;
         targetY = 0f;
         targetZ = 0f;
@@ -1331,10 +1357,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             centerOn(mapX(cx + 0.5f, w, ht), mapY(h[cy * w + cx] & 0xffff),
                     mapZ(cy + 0.5f, w, ht));
             // PC framing shows a portion of the map, not the whole thing;
-            // the minimap covers the bird's-eye job. 1.15 still put the
-            // horizon two screens away - units were dots, so open on a
-            // close-up where vehicles fill a visible slice of ground.
-            distance = 0.7f;
+            // the minimap covers the bird's-eye job. The distance is derived
+            // from the map's own size rather than fixed: "0.45" on a 585-cell
+            // tutorial level is a county, on a 280-cell skirmish map it is a
+            // close-up, and the player sees two different games.
+            mapSpanCells = Math.max(w, ht);
+            distance = defaultDistanceFor(mapSpanCells);
         }
 
         instanceData = java.util.Arrays.copyOf(instData, instCount * 5);
@@ -2508,6 +2536,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         Log.i("ra3port", String.format(Locale.US,
                 "map majority side %d (%d of %d sided instances)", mapSide, bestVotes, total));
         resolvePlayerTeam();
+        // Retail opens a match with a base already in hand - an MCV on the
+        // field, or the yard it unpacked into. This port used to open with the
+        // build list unlocked over an empty patch of ground.
+        ensureStartingBase(playerTeam);
     }
 
     /** Allocates hp/team/cooldown for {@code n} instances and fills them. */
@@ -5382,6 +5414,269 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    // --- the base: an MCV, its deployment, and who may build --------------
+
+    private static final String[] MCV_TYPES = {"alliedmcv", "sovietmcv", "japanmcv"};
+    private static final String[] YARD_TYPES = {
+            "alliedconstructionyard", "sovietconstructionyard", "japanconstructionyard"};
+    /** The Soviet yard's second form: a crane builds without a deployed MCV. */
+    private static final String SOVIET_CRANE = "sovietcrane";
+
+    /**
+     * A one-shot line for the HUD, written on the GL thread and collected by
+     * the activity's tick. Opening the match with a base is something the
+     * player has to be told: a lorry that appears beside the ore trucks looks
+     * like scenery until someone says it can be unpacked.
+     */
+    private volatile String baseHint = "";
+    /** Set when the map pack carries no base mesh at all, so the gate opens. */
+    private volatile boolean baseFreeBuild;
+    /** Debug: open the match with no base at all. */
+    public volatile boolean skipStartingBase;
+
+    /** Takes the pending base line, or "" when there is none. */
+    public String takeBaseHint() {
+        final String s = baseHint;
+        baseHint = "";
+        return s;
+    }
+
+    private static boolean isMcv(String type) {
+        return type != null && type.toLowerCase(Locale.US).contains("mcv");
+    }
+
+    /** The side's construction vehicle, or "" when this pack has no mesh. */
+    private String mcvTypeFor(int team) {
+        if (team < 0 || team >= MCV_TYPES.length) return "";
+        return modelIndexForIgnoreCase(MCV_TYPES[team]) >= 0 ? MCV_TYPES[team] : "";
+    }
+
+    /** The side's deployed yard, falling back to the Soviet crane. */
+    private String yardTypeFor(int team) {
+        if (team < 0 || team >= YARD_TYPES.length) return "";
+        if (modelIndexForIgnoreCase(YARD_TYPES[team]) >= 0) return YARD_TYPES[team];
+        if (team == 1 && modelIndexForIgnoreCase(SOVIET_CRANE) >= 0) return SOVIET_CRANE;
+        return "";
+    }
+
+    /**
+     * True when a side has a standing construction yard (or the Soviet crane).
+     *
+     * <p>Retail's rule, and the one this port was missing: the sidebar builds
+     * nothing until a yard exists. Without it a match opens with an empty
+     * field and a full build list, which reads as the base assembling itself.
+     */
+    public boolean hasYard(int team) {
+        if (unitYard == null || unitDead == null || unitHp == null) return false;
+        for (int i = 0; i < instanceCount && i < unitYard.length; ++i) {
+            if (unitYard[i] && !unitDead[i] && unitHp[i] > 0f && unitTeam[i] == team) return true;
+        }
+        return false;
+    }
+
+    /** True when this pack carries a construction vehicle for the side. */
+    public boolean hasMcvMesh(int team) {
+        return !mcvTypeFor(team).isEmpty();
+    }
+
+    /** True when structures may be ordered at all - see {@link #baseFreeBuild}. */
+    public boolean canBuildStructures(int team) {
+        return baseFreeBuild || hasYard(team);
+    }
+
+    /** True when the player's selection holds a construction vehicle. */
+    public boolean mcvSelected(int team) {
+        if (unitSelected == null || unitDead == null || unitHp == null) return false;
+        for (int i = 0; i < instanceCount && i < unitSelected.length; ++i) {
+            if (!unitSelected[i] || unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] == team && isMcv(unitTypeName(i))) return true;
+        }
+        return false;
+    }
+
+    private final java.util.ArrayDeque<Integer> pendingDeploys = new java.util.ArrayDeque<>();
+
+    /** Queues "unpack the selected MCV" for the GL thread. */
+    public void requestDeploy(int team) {
+        pendingDeploys.add(team);
+    }
+
+    /**
+     * Unpacks a construction vehicle into its yard on the spot.
+     *
+     * <p>Retail does this with the deploy key on the selected MCV: the vehicle
+     * sinks and the building rises where it stood. The cell is checked with
+     * the same water and overlap rules as the placement cursor, but not the
+     * "near your own buildings" one - the first yard is what makes that rule
+     * possible in the first place.
+     */
+    private void drainDeploys() {
+        for (;;) {
+            final Integer entry;
+            synchronized (pendingDeploys) {
+                entry = pendingDeploys.poll();
+            }
+            if (entry == null) return;
+            deployNow(entry);
+        }
+    }
+
+    private void deployNow(int team) {
+        if (unitDead == null || unitSelected == null) return;
+        final String yard = yardTypeFor(team);
+        if (yard.isEmpty()) {
+            status = "本图没有建造厂模型";
+            baseHint = status;
+            return;
+        }
+        // The selection is a hint, not a requirement: on a phone the vehicle is
+        // a few dozen pixels wide and a tap that misses it leaves the chip
+        // dead. Fall back to the side's first standing MCV.
+        int pick = -1;
+        for (int i = 0; i < instanceCount && i < unitSelected.length; ++i) {
+            if (!unitSelected[i] || unitDead[i] || unitHp[i] <= 0f) continue;
+            if (unitTeam[i] == team && isMcv(unitTypeName(i))) { pick = i; break; }
+        }
+        if (pick < 0) {
+            // Nearest to what the player is looking at: a campaign map can
+            // carry its own MCV parked in a corner, and unpacking that one
+            // while the screen shows another reads as the base teleporting.
+            float best = Float.MAX_VALUE;
+            for (int i = 0; i < instanceCount && i < unitTeam.length; ++i) {
+                if (unitDead[i] || unitHp[i] <= 0f) continue;
+                if (unitTeam[i] != team || !isMcv(unitTypeName(i))) continue;
+                final float dx = instanceData[i * 5 + 1] - targetX;
+                final float dz = instanceData[i * 5 + 3] - targetZ;
+                final float d2 = dx * dx + dz * dz;
+                if (d2 < best) { best = d2; pick = i; }
+            }
+        }
+        for (int i = pick; i >= 0 && i < instanceCount && i < unitSelected.length; ) {
+            final int model = modelIndexForIgnoreCase(yard);
+            final float r = Math.max(0.012f, modelPass == null ? 0.02f
+                    : modelPass.radiusOf(model) * modelScale);
+            final float x = instanceData[i * 5 + 1];
+            final float z = instanceData[i * 5 + 3];
+            if (underWater(x, z)) {
+                status = "基地车不能在水上展开";
+                baseHint = status;
+                return;
+            }
+            if (blockedByBuilding(x, z, r * 0.85f)) {
+                status = "这里太挤，基地车展不开";
+                baseHint = status;
+                return;
+            }
+            // The vehicle is gone, the building takes its cell. Sinking the
+            // instance rather than leaving a corpse keeps the census honest:
+            // a dead yard still counts as a structure for the victory arbiter.
+            unitDead[i] = true;
+            unitHp[i] = 0f;
+            instanceData[i * 5 + 2] = -50f;
+            unitSelected[i] = false;
+            selectedCount = 0;
+            for (int k = 0; k < instanceCount && k < unitSelected.length; ++k) {
+                if (unitSelected[k] && !unitDead[k]) selectedList[selectedCount++] = k;
+            }
+            requestSpawnAt(yard, team, x, z);
+            status = "基地车已展开";
+            baseHint = "基地车已展开：现在可以建造建筑";
+            Log.i("ra3port", String.format(Locale.US, "deploy: %s -> %s at %.3f,%.3f",
+                    unitTypeName(i), yard, x, z));
+            return;
+        }
+        status = "先选中基地车";
+        baseHint = status;
+    }
+
+    /** Centre of what a side already owns, so a fresh base lands beside it. */
+    private float[] baseAnchor(int team) {
+        double sx = 0, sz = 0;
+        int n = 0;
+        if (instanceData != null && unitTeam != null && unitDead != null) {
+            for (int i = 0; i < instanceCount && i < unitTeam.length; ++i) {
+                if (unitTeam[i] != team || unitDead[i]) continue;
+                sx += instanceData[i * 5 + 1];
+                sz += instanceData[i * 5 + 3];
+                ++n;
+            }
+        }
+        if (n > 0) return new float[]{(float) (sx / n), (float) (sz / n)};
+        return new float[]{targetX, targetZ};
+    }
+
+    /**
+     * Hands a side the base a retail match opens with.
+     *
+     * <p>Called once, after the map's own objects have been seeded. A map that
+     * already carries a yard is left alone; otherwise the side gets its MCV,
+     * or - on a tutorial pack that only ships a crane - the yard itself, so
+     * the build list never sits unlocked over an empty field.
+     */
+    public void ensureStartingBase(int team) {
+        if (team < 0 || skipStartingBase) return;
+        final float[] at = baseAnchor(team);
+        // The opening shot looks at your own base, the way every RTS does. The
+        // default framing aimed at the middle of the map, which on a tutorial
+        // level is an empty parade ground - so the new yard stood off-screen
+        // and the match still read as "there is no base". A standing yard is
+        // the better anchor than the centroid: the centroid of a built-up base
+        // lands inside a wall, and the first frame is then a close-up of brick.
+        if (instanceCount > 0) {
+            float cx = at[0];
+            float cz = at[1];
+            for (int i = 0; i < instanceCount && i < unitYard.length; ++i) {
+                if (unitYard[i] && !unitDead[i] && unitTeam[i] == team) {
+                    cx = instanceData[i * 5 + 1];
+                    cz = instanceData[i * 5 + 3];
+                    break;
+                }
+            }
+            centerOn(cx, groundY(cx, cz), cz);
+        }
+        if (hasYard(team)) {
+            Log.i("ra3port", "base: side " + team + " already has a yard");
+            return;
+        }
+        final String mcv = mcvTypeFor(team);
+        final String yard = yardTypeFor(team);
+        if (!mcv.isEmpty()) {
+            requestSpawnAt(mcv, team, at[0], at[1]);
+            centerOn(at[0], groundY(at[0], at[1]), at[1]);
+            baseHint = "基地车已就位：点顶栏「展开基地车」建立基地";
+            Log.i("ra3port", String.format(Locale.US,
+                    "base: no yard - delivering %s to %.3f,%.3f", mcv, at[0], at[1]));
+        } else if (!yard.isEmpty()) {
+            requestSpawnAt(yard, team, at[0], at[1]);
+            baseFreeBuild = false;
+            baseHint = "本图没有基地车，已直接部署 " + yard;
+            Log.i("ra3port", String.format(Locale.US,
+                    "base: no MCV mesh - standing %s at %.3f,%.3f", yard, at[0], at[1]));
+        } else {
+            baseFreeBuild = true;
+            baseHint = "本图缺少基地模型，建筑不设前置";
+            Log.w("ra3port", "base: side " + team + " has neither MCV nor yard mesh");
+        }
+    }
+
+    /** True when this map's model pack can draw {@code type}. */
+    public boolean hasModel(String type) {
+        return type != null && modelIndexForIgnoreCase(type) >= 0;
+    }
+
+    /** Debug: puts a construction vehicle on the field even if a yard stands. */
+    public void debugDeliverMcv(int team) {
+        final float[] at = baseAnchor(team);
+        final String mcv = mcvTypeFor(team);
+        if (mcv.isEmpty()) {
+            baseHint = "本图没有基地车模型";
+            return;
+        }
+        requestSpawnAt(mcv, team, at[0] + 0.05f, at[1]);
+        baseHint = "调试：基地车已送达";
+        Log.i("ra3port", "debug mcv: " + mcv + " at " + at[0] + "," + at[1]);
+    }
+
     // --- placing a structure ----------------------------------------------
 
     /**
@@ -7485,7 +7780,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 initUnits();
             }
         }
-        if (modelPass.ready()) drainSpawns();
+        if (modelPass.ready()) {
+            drainDeploys();
+            drainSpawns();
+        }
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
             updateUnits(dt);

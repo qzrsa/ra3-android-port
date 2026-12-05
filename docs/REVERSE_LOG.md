@@ -4769,6 +4769,104 @@ ai 苏联: the raid is over, back to the plan
 
 ---
 
+## V88 — 默认视距、双指拖动、基地车展开与建造前置
+
+用户这一轮给了四条，其中两条是同一件事的两半：
+
+1. 默认视角按他截的原版画面拉近（"调这么大 差不多"）；
+2. 双指拖动也要能平移视角；
+3. "没有基地车啊"——逻辑不对，**必须基地车展开之后才能建造**；
+4. 苏联建筑"只有兵营是对的"：倒计时结束有绿框选位置，其他建筑没有。
+
+### 1. 视距：固定 0.45 是错的，得按地图自己的尺寸算
+
+之前 `distance` 有三个来源：字段默认 0.62、`resetCamera` 的 0.62、以及 seed 末尾
+`if (!framed) distance = 0.7f`。最后那个几乎总是覆盖前两个，所以 V85 调到 0.62 其实
+玩家看到的一直是 0.7——"视角太远"的反馈没被真正改掉。
+
+同一个归一化距离在不同地图上是两种游戏：教程图 `235×310` 格，0.45 能看见整块广场；
+戛纳 `635` 格，0.45 一栋酒店就填满屏幕。改成按格数反算：
+
+```java
+private static float defaultDistanceFor(int cells) {
+    final float d = 35f / (Math.max(120, cells) * (float) Math.tan(FOV_Y * 0.5f));
+    return Math.max(0.16f, Math.min(0.80f, d));
+}
+```
+
+35 格 ≈ 原版一屏的纵向进深；俯角同时从 49° 压到 41°（`pitch = 0.72`），立面才看得见。
+实测：教程 310 格 → 0.276，戛纳 635 格 → 0.160。
+
+开局镜头也从"地图正中"改成"自己的建造厂"：教程图正中是一块空广场，基地车停在广场另一头，
+镜头对空地就是用户看到的"没有基地"。
+
+### 2. 双指拖动被 `ScaleGestureDetector` 吞了
+
+`if (!scaleDetector.isInProgress())` 才平移。双指刚一移动，span 变化几像素就触发
+`onScaleBegin`，于是**平移整段被跳过**，只剩一条几乎不动的缩放——手感就是"双指拖不动"。
+不再喂事件给检测器，自己用两指间距判：
+
+```java
+final boolean pinch = lastSpan > 4f && span > 4f
+        && Math.abs(span - lastSpan) > lastSpan * 0.06f;   // 6% 是捏合，否则是拖动
+if (pinch) renderer.zoomAt(span / lastSpan, ax, ay);
+else       renderer.pan(ax - lastX, ay - lastY);
+```
+
+扭转另加 2° 死区，抖动不会转镜头。
+
+### 3. 基地：先有建造厂，才谈得上建造
+
+原来侧栏的建造列表从第一秒就是全亮的，基地靠地图自带——教程图一块砖都没给，于是"基地像是
+自己长出来的"。现在：
+
+- `hasYard(team)`：遍历 `unitYard`（建造厂 + 苏联起重机），有一座活着的才算数；
+- `BuildBar.start()` 第一句就查 `canBuildStructures()`，没有就只提示
+  「先把基地车展开成建造厂」，**不扣钱、不计时**；
+- 开局 `ensureStartingBase(team)`：地图自带建造厂就什么都不做；否则模型包里有
+  `alliedmcv/sovietmcv/japanmcv` 就送一辆，底部中央出现「⛏ 展开基地车」；
+  包里有建造厂/起重机就直接立一座；两样都没有才放开前置（否则那张图没法玩）；
+- 展开 `requestDeploy()` → GL 线程 `deployNow()`：查水、查重叠（不查"离自己建筑近"——
+  第一座厂就是这条规则的起点），把 MCV 沉掉、原地 `requestSpawnAt(yard)`。
+
+### 4. "只有兵营有绿框"其实是模型包缺网格
+
+教程图 `tutorial.pak` 的苏联建筑只有 `SovietBarracks`、`SovietCrane`、`SovietPowerPlant`、
+`SovietPowerPlantAdvanced`、`SovietTechStructure`、`SovietWarFactory`，没有机场、高射炮、
+磁爆线圈、船坞、建造厂，也没有任何 MCV。点那些建筑时旧的 `tick()` 会落到
+`beginPlacement() == false` → 走付费生成 → `spawnUnit` 找不到网格 → 静默退款。
+玩家看到的就是"进度跑完了，什么都没来"，自然以为只有兵营是对的。
+
+现在分三种结果，都在倒计时结束时立刻说清楚：
+
+| 情况 | 结果 |
+| --- | --- |
+| 本图有网格 | 进放置态，绿/红框 + 顶栏「军营 · 点地面放下」 |
+| 本图没网格 | 「本图没有 X 的模型，已退款」，钱当场退回 |
+| 手上已有建筑 | 「先把手上的建筑放下，已退回 X」 |
+
+### 5. 实测
+
+- 教程图（苏联，`--es player soviet`）：`base: no MCV mesh - standing sovietcrane`，
+  镜头落在矿车群，点兵营 → `place: holding sovietbarracks ... (这里已经有建筑了)`
+  红框 + 顶栏提示（`docs/v88_place.png`）。
+- 无基地（`--ez nobase true`）点兵营：「先把基地车展开成建造厂」，余额不动
+  （`docs/v88_gate.png`）。
+- 戛纳（`--es base mcv`）：送达 → 点「展开基地车」→
+  `deploy: AlliedMCV -> alliedconstructionyard at -0.416,-0.070`，
+  Toast「基地车已展开：现在可以建造建筑」，随后点兵营正常进放置态并通过。
+- 默认视角：`camera: distance 0.160 pitch 0.720`（戛纳）、`0.276`（教程），
+  `docs/v88_camera.png`。
+- 60 fps，无异常。
+
+### 6. 记一笔：这不是贴图问题，是模型本身
+
+教程图里 `SovietCrane` 渲染出来像一摞黑方块。同一张图里 `SovietBarracks`、
+`SovietPowerPlant` 都正常，说明 UV / 图集没错，是起重机这套网格的部件朝向或绑定姿态
+有问题——用户上上轮说的"有些模型贴图还是有问题"可能有一部分是这类。留到下一轮逐类近景排查。
+
+---
+
 ## V87 — 操控模式照《钢铁前线》改：单指框选、双指开车
 
 用户给了一份同类的等轴安卓 RTS 工程（`D:\WorkBuddy\QZRS\2026_11_28_17-01-07`，

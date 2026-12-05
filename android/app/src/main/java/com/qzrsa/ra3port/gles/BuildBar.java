@@ -163,10 +163,26 @@ public class BuildBar extends LinearLayout {
                 // runs the clock, and the player picks the cell with the
                 // footprint cursor. Anything else - a man, a tank, a ship -
                 // drives out of the building that makes it (see spawnUnit).
-                final boolean held = GameData.isStructure(done)
-                        && renderer.beginPlacement(done, com.qzrsa.ra3port.Player.team());
-                if (held) {
-                    toastLine("选个位置放下 " + nameOf(done));
+                //
+                // A structure this pack cannot draw must say so now, while the
+                // money is still on the table. It used to fall through to a
+                // paid delivery, which refunded silently - the order finished,
+                // no green footprint ever appeared, and nothing arrived.
+                if (GameData.isStructure(done)) {
+                    if (!renderer.hasModel(done)) {
+                        com.qzrsa.ra3port.Economy.add(Math.round(GameData.cost(done)));
+                        toastLine("本图没有 " + nameOf(done) + " 的模型，已退款");
+                        Log.w("ra3port", "build: no mesh for " + done + " (refunded)");
+                    } else if (!renderer.beginPlacement(done,
+                            com.qzrsa.ra3port.Player.team())) {
+                        // Already holding a footprint: the second building
+                        // cannot be in hand at the same time, so the order is
+                        // returned rather than lost behind the first ghost.
+                        com.qzrsa.ra3port.Economy.add(Math.round(GameData.cost(done)));
+                        toastLine("先把手上的建筑放下，已退回 " + nameOf(done));
+                    } else {
+                        toastLine("选个位置放下 " + nameOf(done));
+                    }
                 } else {
                     // Everything you order is yours: the tab picks a roster,
                     // not an allegiance. Before V64 this read "teamOf(side)",
@@ -626,6 +642,14 @@ public class BuildBar extends LinearLayout {
     private void start(GameData.Row row) {
         if (producing != null) {
             toastLine("已在生产 " + nameOf(producing));
+            return;
+        }
+        // Retail's first rule: a structure needs a construction yard. Until the
+        // MCV is unpacked the sidebar runs a clock over an empty field, which
+        // is exactly how the base used to look self-assembling.
+        if (GameData.isStructure(row.type)
+                && !renderer.canBuildStructures(com.qzrsa.ra3port.Player.team())) {
+            toastLine("先把基地车展开成建造厂");
             return;
         }
         // One structure in hand at a time: a second order would overwrite the

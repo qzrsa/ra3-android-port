@@ -11,7 +11,6 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
-import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -54,9 +53,10 @@ public class TerrainViewerActivity extends Activity {
     private static final String TAG = "ra3port";
 
     private TerrainRenderer renderer;
-    private ScaleGestureDetector scaleDetector;
     private TextView info;
     private TextView title;
+    /** Shown only while a construction vehicle is selected: unpack it. */
+    private TextView deployChip;
     private BuildBar buildBar;
     private boolean debugHud;
     private String baseInfo = "";
@@ -72,6 +72,8 @@ public class TerrainViewerActivity extends Activity {
     private long prevTapMs;
     private Runnable boxSelectStart;
     private boolean boxSelecting;
+    /** Distance between the first two pointers, for telling a pinch from a drag. */
+    private float lastSpan;
     /**
      * What a one-finger drag does. True (the default, and what a mobile RTS
      * does): draw a selection marquee, exactly the gesture the desktop marquee
@@ -157,6 +159,22 @@ public class TerrainViewerActivity extends Activity {
             refreshRank();
             syncPlacementUi();
             if (groupBar != null) groupBar.refresh();
+            // The base writes one line when it opens the match: "MCV delivered"
+            // or "this map has no MCV mesh". The strip is under the emulator's
+            // stats overlay, so the same line also goes out as a toast.
+            if (renderer != null) {
+                final String baseLine = renderer.takeBaseHint();
+                if (!baseLine.isEmpty()) {
+                    pickedInfo = baseLine;
+                    applyInfo();
+                    final android.widget.Toast t = android.widget.Toast.makeText(
+                            TerrainViewerActivity.this,
+                            baseLine, android.widget.Toast.LENGTH_LONG);
+                    t.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, dp(52));
+                    t.show();
+                    android.util.Log.i("ra3port", "base hint: " + baseLine);
+                }
+            }
             showResultIfDecided();
             hud.postDelayed(this, 500);
         }
@@ -586,6 +604,10 @@ public class TerrainViewerActivity extends Activity {
             });
         }
         renderer = new TerrainRenderer();
+        // Debug: `--ez nobase true` opens a sandbox with no yard at all, which
+        // is the only way to see the sidebar refuse a structure before the MCV
+        // is unpacked.
+        renderer.skipStartingBase = getIntent().getBooleanExtra("nobase", false);
         // Ownership is resolved from Player.team(), and a campaign level ships
         // one army: the launch default (Allied) is usually not the one on the
         // ground. The renderer then adopts the map's side and writes it back to
@@ -873,6 +895,14 @@ public class TerrainViewerActivity extends Activity {
                 }
             }, 6000);
         }
+        // Debug: `--es base mcv` drops a construction vehicle even on a map
+        // whose own base is already unpacked, which is how the deploy chip and
+        // the placement gate get exercised without hunting for a map.
+        if ("mcv".equals(getIntent().getStringExtra("base"))) {
+            hud.postDelayed(() -> {
+                if (renderer != null) renderer.debugDeliverMcv(sideIndex());
+            }, 7000);
+        }
         // Debug: `--es place "sovietbarracks"` skips the build clock and puts
         // the type straight into the placement hand, so the footprint cursor can
         // be photographed without waiting out a production queue.
@@ -947,8 +977,27 @@ public class TerrainViewerActivity extends Activity {
         panel.setBackgroundColor(debugHud ? 0xB0000000 : 0x66000000);
         panel.addView(title);
         panel.addView(info);
+        // Retail puts "deploy" on the MCV's command card. A phone has no room
+        // for a full command card, so the one order that matters appears as a
+        // chip under the status line, and only while an MCV is selected - a
+        // permanently visible button would look like scenery.
+        deployChip = plateButton("⛏ 展开基地车", HudSkin.BRASS_LIT, v -> {
+            if (renderer == null) return;
+            renderer.requestDeploy(com.qzrsa.ra3port.Player.team());
+            pickedInfo = "正在展开基地车…";
+            applyInfo();
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        });
         root.addView(panel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Bottom-left, to the right of the rank disc: within thumb reach, clear
+        // of the protocol strip above it and of the telemetry overlay an
+        // emulator paints across the top edge.
+        final FrameLayout.LayoutParams deployLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        deployLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        deployLp.bottomMargin = dp(58);
+        root.addView(deployChip, deployLp);
         // ---- Retail RA3 HUD: two floating brass islands on the right edge,
         // the minimap module at the top and the build panel at the foot, with
         // the battlefield showing between them - the retail split. No faction
@@ -1314,22 +1363,7 @@ public class TerrainViewerActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
 
-        scaleDetector = new ScaleGestureDetector(this,
-                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                    @Override
-                    public boolean onScale(ScaleGestureDetector detector) {
-                        // Zoom about the pinch midpoint, not the screen centre:
-                        // the map under the fingers should stay under the
-                        // fingers, otherwise every pinch drags the piece of
-                        // ground the player was looking at off to one side.
-                        renderer.zoomAt(detector.getScaleFactor(),
-                                detector.getFocusX(), detector.getFocusY());
-                        return true;
-                    }
-                });
-
         view.setOnTouchListener((v, event) -> {
-            scaleDetector.onTouchEvent(event);
             final int action = event.getActionMasked();
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
@@ -1386,6 +1420,7 @@ public class TerrainViewerActivity extends Activity {
                     }
                     lastX = averageX(event);
                     lastY = averageY(event);
+                    lastSpan = pointerSpan(event);
                     lastTwistAngle = twoFingerAngle(event);
                     twistValid = true;
                     break;
@@ -1397,6 +1432,7 @@ public class TerrainViewerActivity extends Activity {
                     final int stay = event.getActionIndex() == 0 ? 1 : 0;
                     lastX = event.getX(stay);
                     lastY = event.getY(stay);
+                    lastSpan = 0f;
                     break;
                 case MotionEvent.ACTION_UP:
                     cancelBoxSelectStart();
@@ -1506,23 +1542,35 @@ public class TerrainViewerActivity extends Activity {
                         cancelBoxSelectStart();
                     }
                     if (event.getPointerCount() >= 2) {
-                        if (!scaleDetector.isInProgress()) {
-                            // Two-finger drag still slides the map, and the
-                            // twist between the fingers orbits the camera.
-                            final float ax = averageX(event);
-                            final float ay = averageY(event);
+                        // Two fingers do three things, and the span decides
+                        // which: a pinch changes the distance between them, a
+                        // drag keeps it and moves their midpoint. The stock
+                        // ScaleGestureDetector cannot separate the two - its
+                        // slop is a few pixels, so a drag trips "in progress"
+                        // and the pan is swallowed, which is exactly what made
+                        // two-finger panning feel dead. Measure the span here.
+                        final float ax = averageX(event);
+                        final float ay = averageY(event);
+                        final float span = pointerSpan(event);
+                        final boolean pinch = lastSpan > 4f && span > 4f
+                                && Math.abs(span - lastSpan) > lastSpan * 0.06f;
+                        if (pinch) {
+                            renderer.zoomAt(span / lastSpan, ax, ay);
+                        } else {
                             renderer.pan(ax - lastX, ay - lastY);
-                            if (twistValid) {
-                                final float angle = twoFingerAngle(event);
-                                float diff = angle - lastTwistAngle;
-                                while (diff > Math.PI) diff -= 2f * (float) Math.PI;
-                                while (diff < -Math.PI) diff += 2f * (float) Math.PI;
-                                renderer.rotate(diff);
-                                lastTwistAngle = angle;
-                            }
-                            lastX = ax;
-                            lastY = ay;
                         }
+                        if (twistValid) {
+                            final float angle = twoFingerAngle(event);
+                            float diff = angle - lastTwistAngle;
+                            while (diff > Math.PI) diff -= 2f * (float) Math.PI;
+                            while (diff < -Math.PI) diff += 2f * (float) Math.PI;
+                            // A few degrees of jitter must not spin the camera.
+                            if (Math.abs(diff) > 0.035f) renderer.rotate(diff);
+                            lastTwistAngle = angle;
+                        }
+                        lastSpan = span;
+                        lastX = ax;
+                        lastY = ay;
                     } else if (renderer.placing()) {
                         // While a building is in hand a one-finger drag drags
                         // the footprint, not the map. Retail's cursor follows
@@ -1755,6 +1803,18 @@ public class TerrainViewerActivity extends Activity {
         // Every selection change funnels through here, so the group plates are
         // repainted from the same event that repaints the status line.
         if (groupBar != null) groupBar.refresh();
+        if (deployChip != null) {
+            // Kept on screen rather than appearing only while an MCV is
+            // selected: a chip that blinks in for one selection is a chip the
+            // player never learns. It goes away entirely on a map whose pack
+            // has no MCV mesh - there is nothing there to unpack.
+            final boolean mesh = renderer != null
+                    && renderer.hasMcvMesh(com.qzrsa.ra3port.Player.team());
+            final boolean sel = mesh
+                    && renderer.mcvSelected(com.qzrsa.ra3port.Player.team());
+            deployChip.setVisibility(mesh ? View.VISIBLE : View.GONE);
+            deployChip.setAlpha(sel ? 1f : 0.55f);
+        }
         if (debugHud) {
             final String picked = pickedInfo;
             // The unit paths already open with 选中/框选, so prefixing "选中: " made
@@ -1810,6 +1870,14 @@ public class TerrainViewerActivity extends Activity {
     private static float twoFingerAngle(MotionEvent event) {
         return (float) Math.atan2(event.getY(1) - event.getY(0),
                 event.getX(1) - event.getX(0));
+    }
+
+    /** Distance between the first two fingers, for telling a pinch from a drag. */
+    private static float pointerSpan(MotionEvent event) {
+        if (event.getPointerCount() < 2) return 0f;
+        final float dx = event.getX(1) - event.getX(0);
+        final float dy = event.getY(1) - event.getY(0);
+        return (float) Math.hypot(dx, dy);
     }
 
     private void cancelBoxSelectStart() {
