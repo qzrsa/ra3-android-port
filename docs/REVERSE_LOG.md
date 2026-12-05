@@ -5479,3 +5479,122 @@ stringhashes 四表（独立 id 空间）。模块参数语义（lifetime/size/g
 - **scrap.shs** = RefPack 包装的 OLE2 复合文档（地形贴图集索引，渲染已通，不深解）。
 - **scripts.lua** = 序列化 Lua 字节码（含 NAMED_KILL 等函数符号，非源码）。
 - 知识库更新：kb/ra3_kb.json 17.0KB（新增 global_stream、.snd 规格）。
+
+---
+
+## V89 — 苏联建筑全线排查：刚性蒙皮、贴图环绕、缺件补齐
+
+用户的要求是"把苏联建筑剩下的都排查一遍，看还有没有漏的"。上一轮只逮到
+`SovietCrane` 像"一摞黑方块"，这一轮把 14 座可造苏联建筑全部过了一遍，
+结论不是"起重机特例"，而是**整类建筑的绑定方式被解析器丢掉了**。
+
+### 1. 病根：一种绑定被当成"没有绑定"
+
+`w3dmesh.cpp` 里原来只有一种蒙皮判据：
+
+```cpp
+const bool skinned = bidx.present && bwgt.present && bidx.count == 4 && bwgt.count == 4;
+```
+
+但静态流里的网格有两种绑定：
+
+| 声明 | 含义 | 例子 |
+| --- | --- | --- |
+| `i0:44:4u8 w0:60:4u8n` | 平滑蒙皮，每顶点 4 骨 4 权 | 兵营、超级反应堆、步兵 |
+| `i0:44:4u8`（无 `w0`） | **刚性绑定**，每顶点 1 骨，权重隐性为 1 | **起重机、战争工厂、反应堆、围墙、三个矿车、全部盟军/帝国建筑** |
+
+判据要求 `w0`，于是第二种被当成"没有骨架"，顶点原地不动——它们其实全部存在
+**骨骼局部空间**里，整座建筑因此拍扁、部件叠在一起。
+
+量化证据（`native_probe skinmesh`，起重机）：
+
+```
+bones=18 skins=0     raw_bbox z -20.96..16.55   header_bbox z -8.18..45.51
+bones=18 skins=11089 raw_bbox z -20.96..16.55   rest_bbox   z -8.18..45.51
+```
+
+修完之后 `rest_bbox` 与文件头声明的包围盒**逐位相等**——这是"绑定正确"最硬的判据：
+W3D 头里的 bbox 是美术绑定后算出来的，只要顶点落回同一个盒子，骨表、重映射表、
+rest 四元数就全对。同一判据下 21 个原先被跳过的类型里 20 个对齐；唯一例外是
+`JapanTechStructure`（骨架 0 骨，另案）。
+
+修法（`native/src/w3dmesh.cpp`）：
+
+```cpp
+const bool rigid = bidx.present && !bwgt.present && bidx.count == 4;
+const bool skinned = (bidx.present && bwgt.present && bidx.count == 4 && bwgt.count == 4) || rigid;
+...
+if (rigid) { skin.bone[0] = v[bidx.offset]; skin.weight[0] = 1.0f; }
+```
+
+副作用是好的：建筑现在真的会播 `_BLD`（建造）并在结束后转 `_IDLA`
+（日志 `model 42 SBBASEDEFENSEGROUND_BLD done -> SBBASEDEFENSEGROUND_BIDA`）。
+
+### 2. 贴图环绕：CLAMP 是给图集的，瓷砖贴图要 REPEAT
+
+V34 把模型贴图从 `REPEAT` 改成 `CLAMP_TO_EDGE`，理由是"UV 超出 0..1 会把图集另一侧
+的像素刷到模型上"。这对街景道具（共享图集）成立，对**自带 512 图、按设计平铺的
+建筑图**不成立：
+
+| 类型 | UV 范围 | 后果（CLAMP） |
+| --- | --- | --- |
+| SovietPowerPlantAdvanced | u 0..1.13，v 0..1.955 | 半栋楼被压成一行像素 |
+| SovietCrane | v -0.35..0.99 | 顶/底被贴成第 0 行 |
+| SovietWallPiece / WallSegment | v -0.39..0.98 | 墙面横纹 |
+| AlliedWallSegmentPiece | u -1.37..1.00 | 横向 2.4 段压成一段 |
+
+改成逐模型判定（`ModelPass`，顶点数组里就带 u,v，不用新 JNI）：UV 越界超过 0.02
+就用 `REPEAT`，否则维持 `CLAMP_TO_EDGE`。实测 13 个模型命中，日志：
+
+```
+tiling sheet #23 SovietPowerPlantAdvanced u -0.00..1.13 v 0.00..1.95 -> REPEAT
+```
+
+### 3. 覆盖：14 座可造建筑里原先有 7 座包里没有网格
+
+`tutorial.pak` 是按地图 `ObjectsList` 打的，这张图只放了 7 座苏联建筑。缺的 7 座
+在 `StaticStream.big` 里都有网格，只是没有地图引用它们。用 `TypeOverride:stem`
+补打一份小包，再合并进原包（`tools/pak_merge.py`，RA3MPK06 条目自包含，合并就是
+拼条目表 + 拼数据块）：
+
+| 类型 | stem | 结果 |
+| --- | --- | --- |
+| SovietAirfield | sbairfield_skn | 加 |
+| SovietNavalYard | sbnavalyard_skn | 加 |
+| SovietRefinery | sbrefinery_skn | 加 |
+| SovietBunker | sbbunker_skn | 加 |
+| SovietBaseDefenseAir | sbbasedefenseair_skn | 加 |
+| SovietBaseDefenseGround | sbbasedefenseground_skn | 加 |
+| SovietSuperweapon（铁幕） | sbsuperweapon_skn | 加 |
+| SovietSuperweaponAdvanced（真空内爆弹） | sbsuperweaponadvanced_skn | 加 |
+| **SovietBaseDefenseAdvanced（磁爆线圈）** | — | **全库只有 `_COL` 碰撞网格与贴图，没有 `W3DMesh`** |
+
+包从 40 条涨到 48 条（22 MB → 28 MB），14 座里 13 座可造，磁爆线圈仍走
+"本图没有 X 的模型，已退款"的显式退款路径。
+
+### 4. 工具
+
+- `tools/mesh_deep_audit.py`：逐部件报 UV/法线存在与否与 UV 包围盒——`wide/flat`
+  这些尺寸标志一个都不响的贴图事故，就靠这一列看出来。
+- `tools/dump_pak_tex.py`：把包里的 DDS 逐条导成 PNG，并统计平均明度/纯黑占比/
+  透明占比（"整块发黑"先分清是贴图黑还是几何塌）。
+- `tools/pak_entry_raw.py`：把包内条目拆回 `mesh.raw`/`hier.raw`/`*_BLD.raw`，
+  直接喂给 `native_probe skinmesh` / `animplay`。
+- `tools/pak_merge.py`：把两份包合并，避免整包重打时漏掉别的手工 stem。
+- `native/build_host_msvc.bat`：这台机器没有 zig，`build_host.sh` 跑不了；改用已装的
+  MSVC BuildTools。顺带修了 `native_probe.cpp` 里一个原始 NUL 字符（GCC 收、MSVC 报
+  C2137）和 `refpack.cpp` 缺 `<string>`。
+
+### 5. 实测
+
+- 起重机：`docs/v89_crane_before.png`（平板）→ `docs/v89_crane_after.png`（立起的机体）。
+- 14 座同框：`docs/v89_gallery_all.png`（加 `--ez nobase true`，否则开局起重机挡住画心）。
+- 新增 8 座：`docs/v89_new_soviet.png`。
+- 顺带确认盟军/帝国同病同修：`docs/v89_allied_fix.png`。
+- 常规开局：`docs/v89_base.png`，60 fps，`skin 180 us`，`animated=45`。
+
+### 还没做的
+
+- 磁爆线圈无网格（资产缺失，不是解析问题）；要它出现只能找 DLC/资料片里的资产。
+- `AlliedConstructionYard` 仍然无贴图（`GB_Conyard01` 共享图未命中），属 V30 遗留。
+- `SovietAntiVehicleVehicleTech3` 无贴图（同属贴图匹配，不是本轮范围）。

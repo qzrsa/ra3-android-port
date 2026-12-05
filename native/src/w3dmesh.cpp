@@ -246,7 +246,16 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
         mesh.error = "declaration exceeds stride";
         return mesh;
     }
-    const bool skinned = bidx.present && bwgt.present && bidx.count == 4 && bwgt.count == 4;
+    // Two bindings live in these payloads. A unit is smoothly skinned: i0 plus
+    // a w0 weight stream, four bones per vertex. Most buildings, walls, miners
+    // and vehicles are rigidly bound instead - i0 alone, one bone per vertex,
+    // weight implicitly 1.0. Ignoring that second form leaves every part in its
+    // bone's local space, which is why the Soviet crane drew as a flat pile:
+    // its vertices sit in a 37-unit slab even though the header declares a
+    // 53-unit tall body. Treating i0-only as "no skin" was the bug.
+    const bool rigid = bidx.present && !bwgt.present && bidx.count == 4;
+    const bool skinned = (bidx.present && bwgt.present && bidx.count == 4 && bwgt.count == 4)
+                         || rigid;
     if (skinned) mesh.skins.resize(mesh.vertex_count);
 
     mesh.vertices.resize(mesh.vertex_count);
@@ -275,6 +284,18 @@ W3dMesh parse_w3d_mesh(const std::vector<uint8_t>& payload) {
 
         if (skinned) {
             W3dSkin skin;
+            if (rigid) {
+                // The whole vertex belongs to i0[0]; the other three slots are
+                // padding in the record and carry noise.
+                skin.bone[0] = v[bidx.offset];
+                skin.weight[0] = 1.0f;
+                for (int k = 1; k < 4; ++k) {
+                    skin.bone[k] = 0;
+                    skin.weight[k] = 0.0f;
+                }
+                mesh.skins[i] = skin;
+                continue;
+            }
             float total = 0.0f;
             for (int k = 0; k < 4; ++k) {
                 skin.bone[k] = v[bidx.offset + k];

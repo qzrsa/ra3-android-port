@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
                 put_be(index, at);
                 put_be(index, static_cast<uint32_t>(item.data.size()));
                 index.append(item.name);
-                index.push_back(' ');
+                index.push_back('\0');
                 at += static_cast<uint32_t>(item.data.size());
             }
 

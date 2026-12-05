@@ -29,14 +29,17 @@
 | 模型解析 | `W3DMesh` 记录可解析成顶点/索引缓冲：96 字节头 + 三角形平面表 + 索引 + 材质块 + 顶点区段 + 自描述顶点声明 + 骨骼表，1,172,296 字节的载荷能被精确解释干净，见 `docs/W3D_MESH_FORMAT.md` |
 | 贴图解码 | 自写 DXT1/DXT2/DXT3/DXT4/DXT5 解码器，与独立参考解码逐像素一致（CRC `9b750383` DXT3、`270aa27e` DXT5）；DXT3 用显式 4 位 alpha，DXT2/DXT4 做预乘还原；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
 | 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
-| 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK02`；可选尾参按 stem 直接加资产（调试画廊用）。tutorial_advanced 图 18 种类型 + 5 个 stem = 23 个，22 个带 `_SKL` 骨架 |
+| 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK06`；可选尾参 `TypeOverride:stem` 按 stem 直接加资产（地图没摆的建筑靠它补）。教程包现在 48 条（地图 34 + 三阵营矿车/矿点 + 8 座苏联建筑），见下方「苏联建筑覆盖」 |
 | 地图物体 | `ObjectsList` 的 1,963 个摆位按世界坐标实例化，模型包 36 个类型全部命中（105,979 面）；阵营前缀 `allied` 长度写错曾让整个盟军无模型，候选记录改为「蒙皮优先 + 取最大」，未识别类型不再画占位盒，见 `docs/MODEL_RENDER.md` §8、`docs/map-allied-base.png` |
 | 场景内真实建筑 | 地形场景里按 `modelScale = 格宽/10` 与地形高度实例化真实网格，替换先前的启发式盒体；顶点在 JNI 侧做 Z-up→Y-up 与最低点基线归零，实测 6 栋建筑正确站立在地形上，见 `docs/model-scene.png` |
 | 地形高度编码 | u16 高度图是世界高度的 1/32 定点（`6,400 / 200 = 32`，两个锚点来自陆地平台与 `GlobalWaterSettings`）；1 格 = 8 世界单位，港池台坎 1,024 u16 = 4 格，先前的「幕墙」是值域归一化把它放大成 34 格所致，见 `docs/ASSET_STREAM_FORMAT.md` 第 13 节 |
 | 水面 | `GlobalWaterSettings` 的 200 换算成 u16 6,400 后落在陆地平台高度，水面平面略低于地面靠深度测试遮挡；原先把世界高度和 u16 直接比较导致水面永远不生成，见 `docs/terrain-water.png` |
 | 包加载链 | `.SkuDef` 是级联清单，1.12 递归拉到 1.0 共 13 层 30 个包；后加载的包覆盖前面的（实测 353 个资源被补丁覆盖），`BigSet` 复刻这一语义，MOD 只需在链尾 `add-big`，见 `docs/SKUDEF_LOAD_ORDER.md` |
 | 骨骼层级 | `W3DHierarchy` 记录为 12 字节头 + 每骨骼 100 字节（id / 父 / pivot / 四元数 / 4×4），`ABAIRFIELD_BLD_SKL` 28 骨骼单根树；矩阵里的 1.25 是导出残留不是骨骼缩放，进链会把子骨骼 pivot 放大 1.56~1.95 倍，见 `docs/W3D_HIERARCHY.md` |
-| 蒙皮装配 | 顶点存骨骼局部空间、`w0` 恒为单骨骼权重 255（纯刚体），装配用 `world[骨骼表[i0]]`；蒙皮模型装配后包围盒与 `header_bbox` 逐位相同（`SBBARRACKS`/`SBTECHSTRUCTURE`/`ABAIRFIELD_BLD_SKN`），无 `i0/w0` 的刚性网格靠 z 下界 baseline 落地，见 `docs/model-bake-compare.png` |
+| 蒙皮装配 | 顶点存骨骼局部空间、`w0` 恒为单骨骼权重 255（纯刚体），装配用 `world[骨骼表[i0]]`；装配后包围盒与 `header_bbox` 逐位相同（`SBBARRACKS`/`SBTECHSTRUCTURE`/`ABAIRFIELD_BLD_SKN`），见 `docs/model-bake-compare.png` |
+| 刚性绑定 | 静态流里的网格有两种绑定：`i0 + w0`（平滑蒙皮，每顶点 4 骨 4 权）与**只有 `i0`、权重隐性为 1** 的刚性绑定。旧判据要求 `w0`，把后者当成"没有骨架"、顶点原地不动，于是起重机/战争工厂/反应堆/围墙/三个矿车/盟军与帝国的大部分建筑被拍扁成一叠零件（V89 的"一摞黑方块"就是它）。按刚性绑定装配后 `rest_bbox` 与 `header_bbox` 逐位相等（起重机 z `-8.18..45.51`），建筑还会播 `_BLD` 建造动画并转 `_IDLA`，见 `docs/v89_crane_before.png`、`docs/v89_crane_after.png` |
+| 贴图环绕 | 模型贴图的 `WRAP` 改成逐模型判定：UV 越界超过 0.02 的用 `REPEAT`（美术按平铺画的，超级反应堆 v 到 1.955、墙段 u 到 -1.37、起重机 v 到 -0.35），其余仍是 `CLAMP_TO_EDGE`（共享图集，越界像素属于别人）。V89 实测 13 个模型命中，见 `docs/REVERSE_LOG.md` |
+| 苏联建筑覆盖 | 14 座可造苏联建筑里，`tutorial.pak` 原先只带 7 座（按地图 `ObjectsList` 打的）。V89 用 `TypeOverride:stem` 补打 8 座（机场/船坞/精炼厂/碉堡/高炮/哨兵枪/铁幕/真空内爆弹）再合并进原包，40→48 条（22→28 MB）；只剩**磁爆线圈**在全库里只有 `_COL` 碰撞网格与贴图、没有 `W3DMesh`，仍走"本图没有 X 的模型，已退款"。14 座同框见 `docs/v89_gallery_all.png` |
 | 网格骨骼表 | 顶点区段头 `+0x14`/`+0x18` 直接给出骨骼表的项数与偏移（36 个条目全部成立，且 `偏移 == align4(声明偏移+声明长度)`），`i0` 是这张表的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼；苏联反载具步兵 `0,1,3,…,21`，跳过骨头 2）。早前靠「声明串尾部 + 对齐 + 去尾 0」去猜，角色记录把声明串放在记录末尾，猜测直接跑出 payload，步兵蒙成一团碎片，见 `docs/unit-infantry.png` 与 `docs/W3D_MESH_FORMAT.md` §7.1–7.3 |
 | 动画播放 | `0x77f97305` 压缩四元数通道解出来的姿态已经进渲染循环：`w3dskin` 缓存「网格+骨架+多片段」，JNI 把每帧姿态直接写进绘制用的 DirectByteBuffer，`ModelPass` 用统一墙钟推进并按片段切换。模型包 v5 每条目带一张片段表，建造动画播一次后自动转 `_IDLA` / `_GAG`，见 `docs/anim-airfield-build.png` |
 | 单位 | 带移动片段的条目就是单位：载具 `_IDLA`/`_MOVA`，步兵 `_BIDA`/`_RUNA`。`ModelPass` 每帧比对实例位移来决定播移动还是待机，`TerrainRenderer` 给它一条演示巡逻航线。角色骨架的片段恒带 180° 基翻转，构建时整条拒收，步兵保留正确绑定姿态，见 `docs/unit-patrol.png` |
@@ -64,6 +67,9 @@
 - `android/app/src/main/java/.../MainActivity.java`：资产选择、解析、提取、兼容层检测、启动脚本生成。
 - `assets/asset-manifest.json`：本地资源盘点结果（归档、条目数、样例路径）。
 - `native/tools/native_probe.cpp`：宿主机探针，`selftest` / `unpack` / `stream` / `terrain` / `atlas` / `env` / `objects` / `types` / `manifest` / `payload` / `mesh` / `tex` / `map` / `hier` / `skinmesh` / `anim` / `animdec` / `animplay` / `modelpack` / `list` / `chunkdump` / `bigpack`。
+- `native/build_host_msvc.bat`：没有 zig 的机器上用 MSVC BuildTools 重编宿主机探针（`build_host.sh` 的等价物）。
+- `tools/mesh_audit.py` / `tools/mesh_deep_audit.py`：整包审计与逐部件审计。前者报尺寸异常（`wide`/`flat`/`huge`/`no-clip`/`no-tex`），后者报**每个部件有没有 UV 与法线、UV 包围盒越不越界**——尺寸标志全不响的贴图事故靠它定位。
+- `tools/dump_pak_tex.py` / `tools/pak_entry_raw.py` / `tools/pak_merge.py`：把包里的贴图导成 PNG（附平均明度、纯黑占比、透明占比）、把条目拆回 `mesh.raw`/`hier.raw`/`*_BLD.raw` 喂给探针、把两份包合并（补建筑不必整包重打）。
 - `docs/ASSET_STREAM_FORMAT.md`：`StaticStream` 四件套（`.bin` / `.imp` / `.manifest` / `.relo`）与 `.cdata` 块的字段级说明。
 - `tools/build_decor_pack.py`：从 `WBData*.big` 的 `worldbuilder` 流补充地图装饰物网格/贴图，可合并进现有模型包；`tools/build_map_pack.sh` 传入第六个参数（如 `WBData_12.big`）时自动调用。
 - `docs/W3D_MESH_FORMAT.md`：`W3DMesh` 记录的字段级布局（分区、顶点声明、材质块、坐标约定）。
@@ -220,6 +226,9 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   开局不给任何基地，用来验证侧栏的「先把基地车展开成建造厂」拦截。
 - `--es focus <类型名> --ef dist 0.09` 近景取景某一类对象，`--ei focusindex N` 取第 N 个；
   `--ez water false` 关掉水面、`--ez boxes true` 打开占位盒，用来判断画面异常来自哪里。
+- 拍照用三件套：`--ez nobase true`（不立开局基地，画心不被起重机占住）、
+  `--ei victory -1`（永不判胜负，否则六秒后"胜利"面板盖住画面）、
+  `--ef camdist 0.11`（adb 做不到的双指缩放）；配合 `--es gallery` 逐个类型近景。
 - 每张地图配自己的模型包：`tools/build_map_pack.sh <数据目录> StaticStream.big <地图包> '<地图条目>' <输出.pak>`。
 
 ### 建造栏（可造、扣钱、出货）

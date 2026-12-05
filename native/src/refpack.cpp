@@ -1,6 +1,7 @@
 #include "refpack.hpp"
 
 #include <stdexcept>
+#include <string>
 
 namespace ra3 {
 namespace {

@@ -101,6 +101,8 @@ public final class ModelPass {
     private int uAlphaTest = -1;
     /** 1 = discard texels with alpha < 0.5 for this model (cutout sheets). */
     private float[] modelAlphaTest;
+    /** True where the sheet was authored to tile and must use REPEAT, not CLAMP. */
+    private boolean[] modelUvWrap;
     private int uTint = -1;
     private int uVoid = -1;
     private int uMono = -1;
@@ -457,6 +459,7 @@ public final class ModelPass {
         modelMono = new float[modelCount];
         modelVoid = new float[modelCount * 3];
         modelAlphaTest = new float[modelCount];
+        modelUvWrap = new boolean[modelCount];
         java.util.Arrays.fill(modelVoid, 0.52f);
         animatedModels = 0;
         // Slot buffers are sized from the instance list at draw time, which is
@@ -475,10 +478,26 @@ public final class ModelPass {
             // Horizontal half-extent of the rest pose: the selection ring has to
             // fit around a tank as well as around a soldier.
             float rx = 0f, rz = 0f, top = 0f;
+            float uMin = 1e9f, uMax = -1e9f, vMin = 1e9f, vMax = -1e9f;
             for (int v = 0; v + 7 < verts[i].length; v += 8) {
                 rx = Math.max(rx, Math.abs(verts[i][v]));
                 rz = Math.max(rz, Math.abs(verts[i][v + 2]));
                 top = Math.max(top, verts[i][v + 1]);
+                uMin = Math.min(uMin, verts[i][v + 6]);
+                uMax = Math.max(uMax, verts[i][v + 6]);
+                vMin = Math.min(vMin, verts[i][v + 7]);
+                vMax = Math.max(vMax, verts[i][v + 7]);
+            }
+            // A sheet is either an atlas (UVs sit inside 0..1 and a texel past
+            // the edge is float noise, so clamping is right) or a tiling sheet
+            // (the artists ran past 1.0 on purpose - the advanced reactor spans
+            // v 0..1.96). Clamping those pins a whole row of pixels across a
+            // wall, so the wrap mode follows the data instead of the guess.
+            modelUvWrap[i] = uMin < -0.02f || uMax > 1.02f || vMin < -0.02f || vMax > 1.02f;
+            if (modelUvWrap[i] && i < modelNames.length) {
+                Log.i(TAG, String.format(java.util.Locale.US,
+                        "tiling sheet #%d %s u %.2f..%.2f v %.2f..%.2f -> REPEAT",
+                        i, modelNames[i], uMin, uMax, vMin, vMax));
             }
             modelRadius[i] = Math.max(rx, rz);
             // Rest-pose height above the instance origin. Picking needs it: a
@@ -583,10 +602,10 @@ public final class ModelPass {
                 // to the opposite edge and painted a strip of somebody else's
                 // texture across the model. W3D has no tiled-texture semantics,
                 // so there is nothing REPEAT was buying here.
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
-                        GLES20.GL_CLAMP_TO_EDGE);
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
-                        GLES20.GL_CLAMP_TO_EDGE);
+                final int wrap = modelUvWrap != null && i < modelUvWrap.length && modelUvWrap[i]
+                        ? GLES20.GL_REPEAT : GLES20.GL_CLAMP_TO_EDGE;
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, wrap);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, wrap);
                 textureIds[i] = ids[0];
                 textureSizes[i] = texSize[i][0];
             }
