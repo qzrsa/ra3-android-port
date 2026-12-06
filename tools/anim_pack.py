@@ -288,11 +288,16 @@ def main() -> int:
     attached = 0
     missing = []
     for entry in entries:
-        digest = hashlib.blake2b(entry.mesh[:128], digest_size=16).digest()
-        stem = mesh_by_digest.get((len(entry.mesh), digest))
+        # A container arrives as several parts and must leave as several parts:
+        # rebuilding the entry from `entry.mesh` (the first part) silently threw
+        # away the rest, which is exactly what a scaffold or an egg cannot
+        # afford - the frame without its walls, the pod without its shell.
+        mesh = entry.meshes[0] if entry.meshes else b""
+        digest = hashlib.blake2b(mesh[:128], digest_size=16).digest()
+        stem = mesh_by_digest.get((len(mesh), digest))
         clips = []
         if stem is None:
-            missing.append(f"{entry.kind} (mesh {len(entry.mesh)}b not in static.bin)")
+            missing.append(f"{entry.kind} (mesh {len(mesh)}b not in static.bin)")
         else:
             base = strip_skin(stem)
             seen = set()
@@ -309,7 +314,7 @@ def main() -> int:
                 attached += 1
             else:
                 missing.append(f"{entry.kind} <- {stem} (no clip)")
-        out.append(PackEntry(entry.kind, entry.mesh, entry.tex, entry.hier, clips))
+        out.append(PackEntry(entry.kind, list(entry.meshes), entry.tex, entry.hier, clips))
 
     # RA3MPK06 carries a clip table per entry plus the part list: the runtime
     # needs both the blobs and their names to tell a one-shot build from a

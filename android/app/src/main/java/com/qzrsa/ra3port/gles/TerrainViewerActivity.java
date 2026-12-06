@@ -928,7 +928,26 @@ public class TerrainViewerActivity extends Activity {
         // without the sidebar clock, which is how the delivery point is
         // checked: a bought unit has to come out of its factory door.
         final String buy = getIntent().getStringExtra("buy");
-        if (buy != null && !buy.isEmpty()) {
+        // Debug: `--es buildrow "alliedbarracks,sovietbarracks,japanbarracks"`
+        // lays the types out on a row in front of the camera and starts each
+        // one's own construction sequence, so the three ways of putting a
+        // structure up can be photographed side by side - and so the sequence
+        // can be timed without tapping through the sidebar.
+        final String buildRow = getIntent().getStringExtra("buildrow");
+        if (buildRow != null && !buildRow.isEmpty()) {
+            renderer.setBuildTimeScale(getIntent().getFloatExtra("buildslow", 1f));
+            hud.postDelayed(() -> {
+                if (renderer == null) return;
+                final String[] types = buildRow.split(",");
+                for (int i = 0; i < types.length; ++i) {
+                    final String t = types[i].trim();
+                    if (t.isEmpty()) continue;
+                    final float off = (i - (types.length - 1) / 2f) * 0.062f;
+                    renderer.spawnAtCameraOffset(t, off);
+                }
+                android.util.Log.i(TAG, "debug buildrow: " + buildRow);
+            }, 7000);
+        }        if (buy != null && !buy.isEmpty()) {
             hud.postDelayed(() -> {
                 if (renderer == null) return;
                 for (String t : buy.split(",")) {

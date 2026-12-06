@@ -1685,6 +1685,10 @@ int main(int argc, char** argv) {
             // Stem -> record index. Object type names reach the art through the
             // AB/SB/JB (buildings) and AU/SU/JU (units) faction prefixes.
             std::map<std::string, size_t> mesh_by_stem, tex_by_stem, hier_by_name, anim_by_name;
+            // Every record of a stem, in manifest order, keyed by stem and by
+            // its sub-object name (`sbbarracks_scaffold` -> NEWSKIN, NEWSKIN_WALL,
+            // ADDITIONAL). The construction assets pick parts from here.
+            std::map<std::string, std::vector<std::pair<std::string, size_t>>> mesh_parts;
             for (size_t i = 0; i < cat.records.size(); ++i) {
                 const auto& rec = cat.records[i];
                 if (rec.type_hash == 0xc2b1a262u) {
@@ -1697,6 +1701,7 @@ int main(int argc, char** argv) {
                     auto it = mesh_by_stem.find(stem);
                     // Prefer the main body record over the attachment parts.
                     if (it == mesh_by_stem.end() || lower(part) == "newskin") mesh_by_stem[stem] = i;
+                    mesh_parts[stem].push_back({lower(part), i});
                 } else if (rec.type_hash == 0x21e727dau) {
                     const std::string& n = rec.name;
                     if (n.size() < 9 || n.compare(0, 8, "Texture:") != 0) continue;
@@ -1725,6 +1730,12 @@ int main(int argc, char** argv) {
                 std::string type;
                 std::string stem;
                 size_t mesh_record = 0;
+                // RA3MPK06 carries a part list. A W3D mesh is cut into one record
+                // per material/sub-object (`SBBARRACKS_SCAFFOLD.NEWSKIN`,
+                // `JUEGG.EGGBASE01`, ...) and the runtime merges them into one
+                // draw. Ordinary types keep the single body record they always
+                // had; the construction assets are the ones that need the rest.
+                std::vector<size_t> parts;
                 size_t tex_record = 0;
                 bool has_tex = false;
                 std::string tex_name;
@@ -1950,6 +1961,7 @@ int main(int argc, char** argv) {
                 entry.type = obj.name;
                 entry.stem = hit_stem;
                 entry.mesh_record = static_cast<size_t>(hit);
+                entry.parts.push_back(entry.mesh_record);
                 const int hier = hier_for(hit_stem);
                 if (hier >= 0) {
                     entry.hier_record = static_cast<size_t>(hier);
@@ -1996,10 +2008,21 @@ int main(int argc, char** argv) {
                     // "stem=ANIMNAME" pins the clip instead of guessing it.
                     std::string want_anim;
                     std::string mesh_stem = stem;
-                    const size_t eq = stem.find('=');
+                    // "stem/SUBA+SUBB" keeps only those sub-objects, "stem/*" keeps
+                    // all of them. A construction asset (scaffold, egg) is spread
+                    // over one record per material, and no single record is the
+                    // whole thing - packing only the biggest one draws a few poles
+                    // instead of a cage.
+                    std::string want_parts;
+                    const size_t slash = mesh_stem.find('/');
+                    if (slash != std::string::npos) {
+                        want_parts = mesh_stem.substr(slash + 1);
+                        mesh_stem = mesh_stem.substr(0, slash);
+                    }
+                    const size_t eq = mesh_stem.find('=');
                     if (eq != std::string::npos) {
-                        mesh_stem = stem.substr(0, eq);
-                        want_anim = lower(stem.substr(eq + 1));
+                        want_anim = lower(mesh_stem.substr(eq + 1));
+                        mesh_stem = mesh_stem.substr(0, eq);
                     }
                     auto mi = mesh_by_stem.find(mesh_stem);
                     if (mi == mesh_by_stem.end()) {
@@ -2009,12 +2032,55 @@ int main(int argc, char** argv) {
                     Packed entry;
                     entry.type = type_override.empty() ? mesh_stem : type_override;
                     entry.mesh_record = mi->second;
+                    entry.parts.push_back(mi->second);
+                    if (!want_parts.empty()) {
+                        entry.parts.clear();
+                        const bool all = want_parts == "*" || want_parts == "all";
+                        std::vector<std::string> wanted;
+                        if (!all) {
+                            size_t at = 0;
+                            while (at <= want_parts.size()) {
+                                size_t sep = want_parts.find_first_of("+,", at);
+                                if (sep == std::string::npos) sep = want_parts.size();
+                                const std::string one = want_parts.substr(at, sep - at);
+                                if (!one.empty()) wanted.push_back(lower(one));
+                                at = sep + 1;
+                            }
+                        }
+                        for (const auto& part : mesh_parts[mesh_stem]) {
+                            bool keep = all;
+                            for (const std::string& w : wanted) {
+                                if (part.first == w) keep = true;
+                            }
+                            if (keep) entry.parts.push_back(part.second);
+                        }
+                        if (entry.parts.empty()) {
+                            std::cout << "no parts for stem " << mesh_stem << " (" << want_parts
+                                      << ")" << std::endl;
+                            entry.parts.push_back(mi->second);
+                        } else {
+                            entry.mesh_record = entry.parts.front();
+                        }
+                    }
                     const int hier = hier_for(mesh_stem);
                     if (hier >= 0) {
                         entry.hier_record = static_cast<size_t>(hier);
                         entry.has_hier = true;
                     }
-                    const int tex = tex_for(mesh_stem);
+                    int tex = tex_for(mesh_stem);
+                    // A scaffold has no sheet of its own: it is mapped into the
+                    // building's sheet (NEWSKIN is literally that material), so
+                    // fall back to the sheet of the stem it was cut from.
+                    if (tex < 0) {
+                        for (const char* tail : {"_scaffold_bld", "_scaffold", "_egg", "_bld_skn",
+                                                 "_bld", "_skn"}) {
+                            const std::string bare =
+                                    replace_suffix(mesh_stem, tail, "");
+                            if (bare == mesh_stem) continue;
+                            tex = tex_for(bare);
+                            if (tex >= 0) break;
+                        }
+                    }
                     if (tex >= 0) {
                         entry.has_tex = true;
                         entry.tex_record = static_cast<size_t>(tex);
@@ -2046,22 +2112,26 @@ int main(int argc, char** argv) {
 
             FILE* out = std::fopen(argv[7], "wb");
             if (!out) throw std::runtime_error("cannot write pack");
-            // RA3MPK05 gives every entry a clip table: the blob that drives the
-            // mesh's skeleton plus its name, which tells the runtime whether to
-            // loop it or play it once and hand over to the next clip. Readers
-            // still accept 02, 03 and 04.
-            std::fwrite("RA3MPK05", 1, 8, out);
+            // RA3MPK06: an entry carries a part list and a clip table. A W3D
+            // model is one record per material, and the runtime merges the parts
+            // into a single draw, so a scaffold (frame, walls, pipes) or an egg
+            // (pod, glow, type marker) arrives whole. Readers still accept 02-05.
+            std::fwrite("RA3MPK06", 1, 8, out);
             const uint32_t count = static_cast<uint32_t>(pack.size());
             std::fwrite(&count, 4, 1, out);
             for (const auto& e : pack) {
-                const uint32_t mesh_size = cat.records[e.mesh_record].size;
                 const uint32_t tex_size = e.has_tex ? cat.records[e.tex_record].size : 0u;
                 const uint32_t hier_size = e.has_hier ? cat.records[e.hier_record].size : 0u;
                 const uint32_t anim_size = e.has_anim ? cat.records[e.anim_record].size : 0u;
                 const uint16_t name_len = static_cast<uint16_t>(e.type.size());
                 std::fwrite(&name_len, 2, 1, out);
                 std::fwrite(e.type.data(), 1, name_len, out);
-                std::fwrite(&mesh_size, 4, 1, out);
+                const uint16_t part_count = static_cast<uint16_t>(e.parts.size());
+                std::fwrite(&part_count, 2, 1, out);
+                for (const size_t p : e.parts) {
+                    const uint32_t part_size = cat.records[p].size;
+                    std::fwrite(&part_size, 4, 1, out);
+                }
                 std::fwrite(&tex_size, 4, 1, out);
                 std::fwrite(&hier_size, 4, 1, out);
                 const std::string clip =
@@ -2079,9 +2149,11 @@ int main(int argc, char** argv) {
             size_t skinned = 0;
             size_t animated = 0;
             for (const auto& e : pack) {
-                const auto& rec = cat.records[e.mesh_record];
-                std::fwrite(bin.data() + offsets[e.mesh_record], 1, rec.size, out);
-                total += rec.size;
+                for (const size_t p : e.parts) {
+                    const auto& rec = cat.records[p];
+                    std::fwrite(bin.data() + offsets[p], 1, rec.size, out);
+                    total += rec.size;
+                }
                 if (e.has_tex) {
                     const auto& trec = cat.records[e.tex_record];
                     std::fwrite(bin.data() + offsets[e.tex_record], 1, trec.size, out);

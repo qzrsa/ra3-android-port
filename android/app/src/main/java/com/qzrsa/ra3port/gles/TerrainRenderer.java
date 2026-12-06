@@ -2278,6 +2278,34 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private boolean[] unitStructure;
     private boolean[] unitYard;
 
+    // --- putting a structure up ----------------------------------------------
+    // The three sides do not build the same way, and the pack carries a mesh
+    // for each style: the Allies' `_BLD` body (parts rise out of the ground
+    // through its clip), the Soviets' `_SCAFFOLD` cage, and the Empire's `_EGG`
+    // pod that stands in until the structure unpacks. `unitBuildStyle` says
+    // which sequence an instance is running, `unitBuildAge` how long it has
+    // run, and `unitBuildExtra` which extra mesh to draw while it does.
+    private static final byte BUILD_NONE = 0;
+    private static final byte BUILD_ALLIED = 1;
+    private static final byte BUILD_SOVIET = 2;
+    private static final byte BUILD_JAPAN = 3;
+    /** Seconds the Soviet scaffold cage stays around the new building. */
+    private static final float SOVIET_SCAFFOLD_SECONDS = 3.4f;
+    /** Seconds the imperial egg pod stands before it unpacks. */
+    private static final float JAPAN_EGG_SECONDS = 1.6f;
+    /** Seconds the imperial building takes to grow out of the pod. */
+    private static final float JAPAN_UNPACK_SECONDS = 0.8f;
+    /** Seconds an Allied body spends rising; only used to clear the flag. */
+    private static final float ALLIED_RISE_SECONDS = 2.4f;
+    private byte[] unitBuildStyle;
+    private float[] unitBuildAge;
+    private int[] unitBuildExtra;
+    /** Scratch handed to the model pass once per frame. */
+    private float[] buildScaleBuf;
+    private int[] buildExtraBuf;
+    /** Debug: stretches the sequence so each phase can be photographed. */
+    private float buildTimeScale = 1f;
+
     /**
      * Room 颜色 as a per-side multiplier over the baked colour. Three floats
      * per side, black = leave that side alone (the model pass reads black as
@@ -6153,6 +6181,121 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * @param ox   landing point, {@code NaN} to drop on the camera target
      * @param paid true for a sidebar order, so a missing mesh can be refunded
      */
+    /** Debug: slows the construction sequences down so a frame can be caught. */
+    public void setBuildTimeScale(float scale) {
+        if (scale <= 0f) return;
+        buildTimeScale = scale;
+        if (modelPass != null) modelPass.setClipTimeScale(scale);
+    }
+
+    /** Debug: drops a type a little left or right of the camera target. */
+    public void spawnAtCameraOffset(String type, float offset) {
+        requestSpawnAt(type, com.qzrsa.ra3port.Player.team(),
+                clampWorldX(targetX + offset), clampWorldZ(targetZ));
+    }
+
+    // --- the three ways of putting a structure up ----------------------------
+
+    /**
+     * Starts a faction's construction sequence on a freshly placed structure.
+     *
+     * <p>Retail builds the three sides differently and ships a mesh for each:
+     * an Allied structure is packed as a `_BLD` body whose own clip lifts the
+     * parts out of the ground, a Soviet one is assembled inside a `_SCAFFOLD`
+     * cage, and an imperial one arrives as a `_EGG` pod that unpacks into the
+     * building. Those assets sit next to the buildings in the static stream -
+     * `SBBARRACKS_SCAFFOLD.{NEWSKIN,NEWSKIN_WALL,ADDITIONAL}`, `JUEGG.EGGBASE01`
+     * - and are packed as `<Type>Scaffold` / `<Type>Egg` entries, so the shape
+     * of the sequence comes from the game's data rather than from a guess.
+     */
+    private void startBuildSequence(int index, String type) {
+        final String t = type.toLowerCase(Locale.US);
+        final byte style = t.startsWith("allied") ? BUILD_ALLIED
+                : t.startsWith("soviet") ? BUILD_SOVIET
+                : t.startsWith("japan") ? BUILD_JAPAN : BUILD_NONE;
+        if (style == BUILD_NONE || modelPass == null) return;
+        unitBuildStyle[index] = style;
+        unitBuildAge[index] = 0f;
+        if (style == BUILD_ALLIED) {
+            // The rise is the building's own `_BLD` clip, and that clip had
+            // already run once against the pack's load clock - by the time the
+            // player puts the structure down it was sitting on its last frame,
+            // which is why every Allied building used to arrive finished.
+            modelPass.restartClip(modelIndexForIgnoreCase(type));
+        } else if (style == BUILD_SOVIET) {
+            final int cage = modelIndexForIgnoreCase(type + "Scaffold");
+            if (cage >= 0) {
+                unitBuildExtra[index] = cage;
+                modelPass.restartClip(cage);
+            }
+        } else if (style == BUILD_JAPAN) {
+            final int egg = modelIndexForIgnoreCase(type + "Egg");
+            if (egg >= 0) {
+                unitBuildExtra[index] = egg;
+                modelPass.restartClip(egg);
+            }
+        }
+        Log.i("ra3port", String.format(Locale.US, "build %s: style %d, extra %d",
+                type, style, unitBuildExtra[index]));
+    }
+
+    /** Ages every construction sequence; the visuals are derived per frame. */
+    private void stepBuilds(float dt) {
+        if (unitBuildStyle == null) return;
+        for (int i = 0; i < instanceCount; ++i) {
+            final byte style = unitBuildStyle[i];
+            if (style == BUILD_NONE) continue;
+            // The scale divides: 6 makes the sequence six times longer, which is
+            // what a screenshot pass needs, not six times faster.
+            unitBuildAge[i] += dt / buildTimeScale;
+            final float done = style == BUILD_SOVIET ? SOVIET_SCAFFOLD_SECONDS
+                    : style == BUILD_JAPAN ? JAPAN_EGG_SECONDS + JAPAN_UNPACK_SECONDS
+                    : ALLIED_RISE_SECONDS;
+            if (unitBuildAge[i] >= done) unitBuildStyle[i] = BUILD_NONE;
+        }
+    }
+
+    /**
+     * Turns the per-instance build clock into the two numbers the model pass
+     * reads: a scale multiplier and an extra mesh.
+     *
+     * <p>Allied structures need neither, because their `_BLD` clip already
+     * lifts the parts out of the ground - the animation is the sequence. A
+     * Soviet cage stands at full size around the building it is putting
+     * together. The imperial pod replaces the building while it stands, and
+     * then the structure grows out of it, which is the unpack the pack's
+     * `JUEGG_UNPACK` record was cut for.
+     */
+    private void prepareBuildVisuals() {
+        if (unitBuildStyle == null) return;
+        if (buildScaleBuf == null || buildScaleBuf.length < instanceCount) {
+            final int n = Math.max(32, instanceCount);
+            buildScaleBuf = new float[n];
+            buildExtraBuf = new int[n];
+        }
+        for (int i = 0; i < instanceCount; ++i) {
+            float s = 1f;
+            int extra = -1;
+            final byte style = unitBuildStyle[i];
+            if (style == BUILD_SOVIET) {
+                extra = unitBuildExtra[i];
+            } else if (style == BUILD_JAPAN) {
+                final float age = unitBuildAge[i];
+                if (age < JAPAN_EGG_SECONDS) {
+                    s = 0.0006f;   // the pod is the structure until it opens
+                    extra = unitBuildExtra[i];
+                } else {
+                    final float p = Math.min(1f,
+                            (age - JAPAN_EGG_SECONDS) / JAPAN_UNPACK_SECONDS);
+                    s = 0.55f + 0.45f * p;
+                }
+            }
+            buildScaleBuf[i] = s;
+            buildExtraBuf[i] = extra;
+        }
+        modelPass.setBuildVisuals(buildScaleBuf, buildExtraBuf);
+    }
+
     private void spawnUnit(String type, int team, float ox, float oz, boolean paid) {
         if (instanceData == null || modelPass == null || !modelPass.ready()) return;
         final int model = modelIndexForIgnoreCase(type);
@@ -6270,8 +6413,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 unitStructure == null ? new boolean[0] : unitStructure, old + 1);
         unitYard = java.util.Arrays.copyOf(
                 unitYard == null ? new boolean[0] : unitYard, old + 1);
+        unitBuildStyle = java.util.Arrays.copyOf(
+                unitBuildStyle == null ? new byte[0] : unitBuildStyle, old + 1);
+        unitBuildAge = java.util.Arrays.copyOf(
+                unitBuildAge == null ? new float[0] : unitBuildAge, old + 1);
+        unitBuildExtra = java.util.Arrays.copyOf(
+                unitBuildExtra == null ? new int[0] : unitBuildExtra, old + 1);
+        unitBuildExtra[old] = -1;
         resetCombatSlot(old);
         if (team >= 0) unitTeam[old] = (byte) team;
+        if (unitStructure[old]) startBuildSequence(old, type);
         // Economy state grows with the instance array. A built refinery joins
         // the dump-site list; a miner starts the harvest loop immediately.
         unitHarvState = java.util.Arrays.copyOf(
@@ -7787,6 +7938,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
             updateUnits(dt);
+            stepBuilds(dt);
             if (wipeTeam > 0) {
                 wipeSide(wipeTeam - 1);
                 wipeTeam = 0;
@@ -7799,6 +7951,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // Pads go down before the models they carry, so the depth buffer
             // lets a building stand on its deck rather than through it.
             drawDecks();
+            prepareBuildVisuals();
             modelPass.draw(mvp, instanceData, instanceCount, modelScale,
                     lightDir, modelAmbient, modelDiffuse);
             // The model pass owns its own program and attribute state.

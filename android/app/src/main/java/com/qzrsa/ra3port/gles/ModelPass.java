@@ -116,6 +116,20 @@ public final class ModelPass {
     private float[] teamTint;
     /** Side per instance, so a draw can look up its own offset. */
     private byte[] instanceTeam;
+
+    /**
+     * Per-instance visual scale and an optional second mesh drawn in the same
+     * transform. The three factions put a structure up in three different ways
+     * and the pack carries a mesh for each: the Allies' {@code _BLD} body, the
+     * Soviets' {@code _SCAFFOLD} cage, the Empire's {@code _EGG} pod. Keeping
+     * the extra mesh on the instance means a building under construction needs
+     * no second object in the gameplay arrays - nothing to click, target or
+     * count, and nothing to clean up when the sequence ends.
+     */
+    private float[] instanceScale;
+    private int[] instanceExtra;
+    /** Debug: stretches clip playback by this factor, so a build can be caught. */
+    private float clipTimeScale = 1f;
     /** Per-model stand-in colour for unpainted UV space. */
     private float[] modelVoid;
     /** 1 when the sheet is monochrome, i.e. a light map rather than a colour. */
@@ -166,6 +180,37 @@ public final class ModelPass {
     public void setTeamTint(float[] rgb, byte[] teamOfInstance) {
         teamTint = rgb;
         instanceTeam = teamOfInstance;
+    }
+
+    /** Debug: slows every clip down so a single pose can be photographed. */
+    public void setClipTimeScale(float scale) {
+        if (scale > 0f) clipTimeScale = scale;
+    }
+
+    /** Per-instance construction visuals; both arrays are read by reference. */
+    public void setBuildVisuals(float[] scale, int[] extraMesh) {
+        instanceScale = scale;
+        instanceExtra = extraMesh;
+    }
+
+    /**
+     * Restarts a model's one-shot clip from frame zero.
+     *
+     * <p>Clips are timed off one clock per model, not per instance, so a
+     * scaffold that has been sitting in the pack since load would already have
+     * finished its build animation by the time the player puts a building down.
+     * Construction assets are few and are only ever on screen for a couple of
+     * seconds, so re-anchoring the model's start time when the sequence begins
+     * is enough - and it keeps every scaffold in step, which is what the retail
+     * game does too.
+     */
+    public void restartClip(int model) {
+        if (model < 0 || model >= modelCount || clipNames == null) return;
+        final int clip = startClip(model);
+        if (clip < 0) return;   // rigid prop: nothing to animate
+        clipCurrent[model] = clip;
+        clipStartNanos[model] = System.nanoTime();
+        clipFrame[model] = -1;
     }
 
     public void setAlphaTest(boolean on) {
@@ -530,6 +575,11 @@ public final class ModelPass {
                     clipFrames[i][c] = info[0];
                     clipFps[i][c] = Math.max(1, info[1]);
                     clipLoop[i][c] = info[2] != 0;
+                    // A construction clip is a one-shot whatever its header says:
+                    // the Allied bodies carry the assembly in `_BLD` and flag it
+                    // as a loop, so the building would take itself apart and put
+                    // itself back together for as long as it stood there.
+                    if (isBuild(names[c])) clipLoop[i][c] = false;
                     playable |= info[0] > 1;
                 }
                 if (playable) {
@@ -693,6 +743,11 @@ public final class ModelPass {
      * so a base builds itself up once, then settles into whatever comes next.
      */
     private int startClip(int model) {
+        // A rigid construction prop (scaffold cage) carries no skeleton and so
+        // no clips at all; asking for its first clip used to dereference a null
+        // row and take the GL thread down.
+        if (clipNames == null || clipFrames == null || clipNames[model] == null
+                || clipFrames[model] == null) return -1;
         final String[] names = clipNames[model];
         for (int c = 0; c < names.length; ++c) {
             if (isBuild(names[c]) && clipFrames[model][c] > 1) return c;
@@ -785,7 +840,7 @@ public final class ModelPass {
 
             final int frames = clipFrames[i][clip];
             final int raw = fixedFrame >= 0 ? fixedFrame
-                    : (int) ((now - clipStartNanos[i]) / 1.0e9f * clipFps[i][clip]);
+                    : (int) ((now - clipStartNanos[i]) / 1.0e9f / clipTimeScale * clipFps[i][clip]);
             int frame;
             if (clipLoop[i][clip]) {
                 frame = raw % frames;
@@ -978,7 +1033,13 @@ public final class ModelPass {
             Matrix.setIdentityM(modelMatrix, 0);
             Matrix.translateM(modelMatrix, 0, inst[o + 1], inst[o + 2], inst[o + 3]);
             Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(-inst[o + 4]), 0f, 1f, 0f);
-            Matrix.scaleM(modelMatrix, 0, scale, scale, scale);
+            final float buildScale = instanceScale != null && i < instanceScale.length
+                    ? instanceScale[i] : 1f;
+            // A zero scale is a degenerate matrix; a hair above zero keeps the
+            // instance invisible without asking the driver to normalise a
+            // singularity.
+            final float drawScale = scale * (buildScale > 0.0005f ? buildScale : 0.0005f);
+            Matrix.scaleM(modelMatrix, 0, drawScale, drawScale, drawScale);
             Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
             applyPassTint(i);
@@ -1016,6 +1077,16 @@ public final class ModelPass {
                     GLES20.GL_UNSIGNED_SHORT, ib);
             ++drawnInstances;
         }
+        // Scaffolding and egg pods share the building's transform for as long
+        // as its build sequence runs, so they are drawn here rather than as
+        // objects of their own.
+        if (instanceExtra != null) {
+            for (int i = 0; i < count; ++i) {
+                final int extra = i < instanceExtra.length ? instanceExtra[i] : -1;
+                if (extra < 0 || extra >= modelCount) continue;
+                drawExtraMesh(projectionView, inst, i * 5, extra, scale, modelMatrix, mvp);
+            }
+        }
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aNormal);
         GLES20.glDisableVertexAttribArray(aUv);
@@ -1023,9 +1094,54 @@ public final class ModelPass {
         if (logSlots) staggerLogged = true;
     }
 
+    /**
+     * Draws one construction extra (scaffold cage, egg pod) in an instance's
+     * transform. These meshes are rigid and carry no skeleton, so there is no
+     * skinned buffer to pick: the model's own buffer is already the right one.
+     */
+    private void drawExtraMesh(float[] projectionView, float[] inst, int o, int model,
+                               float scale, float[] modelMatrix, float[] mvp) {
+        final FloatBuffer vb = buffers[model];
+        final ShortBuffer ib = indices[model];
+        if (vb == null || ib == null || vb.capacity() == 0) return;
+        Matrix.setIdentityM(modelMatrix, 0);
+        Matrix.translateM(modelMatrix, 0, inst[o + 1], inst[o + 2], inst[o + 3]);
+        Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(-inst[o + 4]), 0f, 1f, 0f);
+        Matrix.scaleM(modelMatrix, 0, scale, scale, scale);
+        Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
+        GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
+        applyPassTint(o / 5);
+        if (textureIds[model] != 0) {
+            GLES20.glUniform1f(uTextured, 1f);
+            GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null && modelAlphaTest.length > model
+                    ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
+            if (modelTint != null) {
+                GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
+                        modelTint[model * 3 + 2]);
+            }
+            if (modelVoid != null) {
+                GLES20.glUniform3f(uVoid, modelVoid[model * 3], modelVoid[model * 3 + 1],
+                        modelVoid[model * 3 + 2]);
+                GLES20.glUniform1f(uMono, modelMono[model]);
+            }
+        } else {
+            GLES20.glUniform1f(uTextured, 0f);
+            GLES20.glUniform1f(uAlphaTest, 0f);
+        }
+        vb.position(0);
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+        vb.position(3);
+        GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+        vb.position(6);
+        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+        ib.position(0);
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                GLES20.GL_UNSIGNED_SHORT, ib);
+    }
+
     /** Stores this instance's house colour; black when the side has none. */
-    private void applyPassTint(int instance) {
-        float r = 0f, g = 0f, b = 0f;
+    private void applyPassTint(int instance) {        float r = 0f, g = 0f, b = 0f;
         if (teamTint != null && instanceTeam != null && instance < instanceTeam.length) {
             final int team = instanceTeam[instance];
             if (team >= 0 && team * 3 + 2 < teamTint.length) {

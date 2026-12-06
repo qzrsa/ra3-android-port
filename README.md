@@ -250,6 +250,34 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 点地面下令。按钮、价格、工期、显示名全部来自解出来的资产，不是手写表：
 `docs/BUILD_BAR.md`，截图 `docs/build-bar.png` / `docs/build-bar-spawn.png`。
 
+#### 三个阵营的建造方式不一样
+
+放下建筑不是"啪"地出现，而是要演一遍各家自己的建造过程。这套差别不是猜的，
+静态流里三家各带一套"建造中"资产：
+
+| 阵营 | 建造中资产 | 过程 |
+| --- | --- | --- |
+| 盟军 | `AB<名>_BLD_SKN` 网格 + `<网格>_BLD` 动画 | 零件从地面下方升起、拼装到位（45 帧 ≈ 1.9 s） |
+| 苏联 | `SB<名>_SCAFFOLD` 网格（围栏 / 管架 / 材料） | 建筑脚下围一圈施工架，3.4 s 后撤走 |
+| 帝国 | `JUEGG` 卵舱（`EGGBASE01` + 发光 + 型号件） | 先只放一个舱体，1.6 s 后展开成建筑 |
+
+实现上，脚手架与卵不作为独立对象进游戏数组（不进选择、不受伤害、不用清理），
+而是挂在实例上的"第二层网格"：`TerrainRenderer` 每个实例记一份
+`unitBuildStyle / unitBuildAge / unitBuildExtra`，`ModelPass` 按需绘制，
+盟军则只重启建筑自己的 `_BLD`（`restartClip`）——它的动画本身就是整个升起过程。
+
+拍照用的调试开关（`--ef buildslow N` 把整套建造流程拉长 N 倍）：
+
+```bash
+--es buildrow "alliedbarracks,sovietbarracks,japanbarracks"   # 三座并排开建
+--ef buildslow 6                                              # 放慢 6 倍
+--ei frame 12                                                 # 冻在动画第 12 帧
+```
+
+证据图：`docs/v90_allied_rise.png`（盟军四帧）、`docs/v90_soviet_scaffold.png`
+（苏联施工架进出）、`docs/v90_japan_egg.png`（卵 → 建筑）、`docs/v90_place.png`
+（真实放置流程）。
+
 ### 伤害与交战（打一炮掉多少血）
 
 把两张表推进应用目录：`--weapondata`（类型 / 武器 / 射程 / 伤害 / 溅射 / 伤害类型 /

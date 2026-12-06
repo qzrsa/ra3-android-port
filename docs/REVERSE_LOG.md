@@ -5598,3 +5598,106 @@ tiling sheet #23 SovietPowerPlantAdvanced u -0.00..1.13 v 0.00..1.95 -> REPEAT
 - 磁爆线圈无网格（资产缺失，不是解析问题）；要它出现只能找 DLC/资料片里的资产。
 - `AlliedConstructionYard` 仍然无贴图（`GB_Conyard01` 共享图未命中），属 V30 遗留。
 - `SovietAntiVehicleVehicleTech3` 无贴图（同属贴图匹配，不是本轮范围）。
+
+---
+
+## V90 — 三个阵营的建造方式：数据里各有各的一套
+
+用户的要求是"三个阵营的建造方式都不同，逆向找出来并实现"。结论是：差别不在代码分支，
+在**资产**——静态流给三家各准备了一套"建造中"的网格和动画，零售版只是把它们播出来。
+
+### 1. 三套资产
+
+| 阵营 | 建造中网格 | 建造中动画 | 判据 |
+| --- | --- | --- | --- |
+| 盟军 | `ABBARRACKS_BLD_SKN.NEWSKIN` | `ABBARRACKS_BLD_BLD`，45 帧 / 18 通道 | 帧 0 有 **685 个顶点在地面以下**，帧 32 只剩 410，帧末 0：零件从地下升起 |
+| 苏联 | `SBBARRACKS_SCAFFOLD.{NEWSKIN,NEWSKIN_WALL,ADDITIONAL}`（191 KB + 78 KB + 57 KB） | `SBBARRACKS_SCAFFOLD`，61 KB；建筑自身 `SBBARRACKS_BLD` 500 帧只有 7 条旋转通道、几何不动 | 施工架是独立网格；建筑本体原地不动，动的只有租来的吊臂骨 |
+| 帝国 | `JUEGG.{EGGBASE01,GLOWHOVER,BARRACKSEGG}` | `JUEGG_UNPACK`，125 KB；`JBBARRACKS_BLD` **0 通道** | 建筑本体没有建造动画，只有卵有"展开"动画 |
+
+三种风格的覆盖面（清单里逐条数出来的）：
+
+- `AB*_BLD` 系列：机场、兵营、两个防御、建造厂平台、精炼厂……盟军每个建筑都有一份"建造中"机身。
+- `SB*_SCAFFOLD` 系列：12 个，`sbairfield_scaffold`、`sbrefinery_scaffold`、`sbwarfactory_scaffold`……
+  `SBNavalYard_SCAFFOLD` 一个 stem 就拆成 **158 个部件**（管道逐根建模）。
+- `JUEGG`：一个共享卵，型号件是 `BARRACKSEGG`、`POWERPLANTEGG`、`WARFACTORYEGG`……，
+  底座 `EGGBASE01`（97 KB）加发光片 `GLOWHOVER`。
+
+`GameObject:` 记录里的字符串也印证了这一点（模块名是哈希，脚本和 FX 名是明文）：
+
+```
+JapanBarracks    : BuildingsJapanBuildup.fx, BasicW3DHolographic.fx, GenericJapanBuildingFunctions
+JapanPowerPlant  : BuildingsJapanBuildup.fx, BasicW3DHolographic.fx, ObjectsGeneric.fx
+SovietBarracks   : （无）
+AlliedBarracks   : （无）
+```
+
+只有帝国建筑挂"全息建造"FX，盟军/苏联不挂——所以帝国的建造是"舱体 + 全息成型"，
+另两家靠各自的网格动画。
+
+### 2. 打包器：多部件 + 子物体筛选
+
+这些建造资产是一堆按材质拆开的记录，而 `modelpack` 一条 stem 只取一条记录
+（`mesh_by_stem` 优先 `NEWSKIN`，没有就取第一条）。于是 `sbairfield_scaffold`
+只打进一根 1356 字节的管子，`juegg` 只打进 1608 字节的型号件——画出来是一地零件。
+
+改了两处：
+
+1. `native_probe modelpack` 里新增 `stem/*`（整个 stem 的全部部件）与
+   `stem/sub1+sub2`（挑部件）两种写法，条目带 `std::vector<size_t> parts`；
+   输出升级到 **RA3MPK06**（每部件一条长度记录，运行时合并成一次绘制）。
+2. `tools/anim_pack.py` 原来用 `PackEntry(entry.kind, entry.mesh, ...)` 重建条目，
+   `entry.mesh` 只是第一个部件，**重写一遍就把多部件拍平成单部件**。改成传 `entry.meshes`。
+
+结果（`python tools/pak_merge.py` 追加进主包，48 → 72 条，28 → 36 MB）：
+
+```
+SovietBarracksScaffold    parts=3   bytes=326016
+SovietNavalYardScaffold   parts=158 bytes=566616
+SovietWarFactoryScaffold  parts=117 bytes=358216
+JapanBarracksEgg          parts=3   bytes=102128   tex=JUEgg
+```
+
+脚手架没有自己的贴图（材质名就是 `NEWSKIN`，映射到建筑的图），所以 `tex_for` 加了
+回退：`_scaffold` / `_egg` / `_bld_skn` / `_skn` 逐级剥掉再查一次，否则脚手架会是一堆白棍。
+
+### 3. 运行时：建造过程挂在实例上，不是新对象
+
+`spawnUnit` 一放下建筑就记一份建造状态（`unitBuildStyle` 1 盟军 / 2 苏联 / 3 帝国、
+`unitBuildAge`、`unitBuildExtra` 指向 `<Type>Scaffold` / `<Type>Egg` 条目）。
+每帧 `stepBuilds(dt)` 推进，`prepareBuildVisuals()` 换算成两个数交给 `ModelPass`：
+逐实例缩放、逐实例"第二层网格"。
+
+- 盟军：不缩放不加网格，只 `restartClip` 建筑自己——它的 `_BLD` 动画就是整个升起过程。
+- 苏联：建筑原样，3.4 s 内多画一层脚手架（同一变换，不参与拣选/伤害/清理）。
+- 帝国：前 1.6 s 建筑缩到 0.0006（不可见），只画卵；之后 0.8 s 内从 0.55 长到 1.0。
+
+这样脚手架和卵**不进游戏数组**：不能被点中、不会掉血、死亡/清理逻辑不用管它们。
+
+### 4. 四个坑
+
+1. **`startClip` 空指针**：脚手架没有骨架也就没有 clip 表，`restartClip` 取第一条 clip
+   时 `clipFrames[model]` 是 null，直接把 GL 线程崩了。`startClip` / `restartClip` 双重判空。
+2. **盟军建筑一向"一放下就完整"**：`_BLD` 是随包加载时为每个模型起播一次，等玩家 20 秒后
+   放下建筑，动画早跑完并停在最后一帧。必须在放下时 `restartClip`。
+3. **建造动画被标成循环**：盟军 `ABBARRACKS_BLD_BLD` 头里带循环位，于是建筑会自己拆开再装回去，
+   一直循环。建造段一律按一次性播（`isBuild()` 命中就清循环位）。
+4. **`--ef buildslow` 方向反了**：一开始写成 `age += dt * scale`，把流程**加速**了，
+   截图永远是完成态；应当 `age += dt / scale`，同时把 clip 播放也按同倍率放慢
+   （`ModelPass.setClipTimeScale`），否则盟军的 1.9 s 动画照样拍不到。
+
+### 5. 实测
+
+- 盟军：`docs/v90_allied_rise.png`，固定帧 0 / 12 / 24 / 44 四格，帧 0 明显矮一截、零件在外。
+- 苏联：`docs/v90_soviet_scaffold.png`，施工架在、3.4 s 后撤走；真实放置流程见 `docs/v90_place.png`
+  （`place: sovietbarracks down` → `build sovietbarracks: style 2, extra 52`）。
+- 帝国：`docs/v90_japan_egg.png`，卵 → 建筑。
+- 常规开局：60 fps，`skin 107 us`，`animated=49`，无 FATAL。
+
+### 还没做的
+
+- 脚手架的**自身装配动画**（`SBBARRACKS_SCAFFOLD`，61 KB）没播：脚手架网格没有骨架，
+  它的动画驱动的是建筑那套骨（`sbbarracks_skl`）。要让围栏一根根立起来，得让条目借用
+  建筑的骨架，这条还没接。
+- 卵舱比建筑小一圈（`EGGBASE01` 只有 97 KB），零售版的舱体更接近建筑footprint；
+  目前靠 0.55→1.0 的放大读成"展开"。
+- `AlliedConstructionYard` 依旧无贴图（V30 遗留的共享图未命中），与建造流程无关。
