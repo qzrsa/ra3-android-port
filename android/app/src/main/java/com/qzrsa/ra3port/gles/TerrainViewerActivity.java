@@ -623,6 +623,10 @@ public class TerrainViewerActivity extends Activity {
         // Diagnostic: --ez noanim true draws the pack's bind pose, which tells a
         // broken skin apart from a broken mesh.
         renderer.setAnimationEnabled(!getIntent().getBooleanExtra("noanim", false));
+        // `--ez nocull true` turns the per-instance frustum test off: the A/B
+        // half of "is the frame rate the view's or the map's".
+        renderer.setCullInstances(!getIntent().getBooleanExtra("nocull", false));
+        renderer.setCullDebug(getIntent().getBooleanExtra("culldebug", false));
         // Units stand where the map put them until they are given an order, as
         // in retail. The old default was a patrol demo - every unit circling
         // its spawn point - which read as units wandering off on their own and

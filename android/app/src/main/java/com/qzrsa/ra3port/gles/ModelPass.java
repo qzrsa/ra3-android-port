@@ -502,6 +502,19 @@ public final class ModelPass {
     private final float[] modelMatrix = new float[16];
     private final float[] mvp = new float[16];
     private int drawnInstances;
+    /**
+     * Per-instance frustum culling. A big map carries thousands of static
+     * props and the camera shows a fraction of it; before this, cannes drew
+     * 3553 instances every frame at ~13 us each whether they were on screen
+     * or a mile behind the camera. Sphere against six planes from the same
+     * matrix the shader uses, so "culled" and "off screen" cannot disagree.
+     * `--ez nocull true` turns it off for A/B.
+     */
+    private boolean cullInstances = true;
+    private final float[] frustum = new float[24];
+    private boolean cullDebug;          // one line on the first culled instance
+    private boolean cullLogged;
+    private boolean planesLogged;
     private boolean animationEnabled = true;
     /** Debug: pin every model to this frame of its start clip, -1 = play. */
     private int fixedFrame = -1;
@@ -989,6 +1002,73 @@ public final class ModelPass {
         return drawnInstances;
     }
 
+    /** Debug switch for the frustum test (`--ez nocull true`). */
+    public void setCullInstances(boolean on) {
+        cullInstances = on;
+    }
+
+    /** Debug switch: explain the first culled instance on each run. */
+    public void setCullDebug(boolean on) {
+        cullDebug = on;
+        cullLogged = false;
+    }
+
+    /**
+     * Six planes of the view frustum, extracted from the very matrix handed to
+     * the shader. Android matrices are column-major, so row i is
+     * m[i], m[i+4], m[i+8], m[i+12].
+     */
+    private void buildFrustum(float[] m) {
+        for (int i = 0; i < 6; ++i) {
+            final int row = i / 2;                        // 0 = x, 1 = y, 2 = z
+            final float sign = (i % 2 == 0) ? 1f : -1f;    // even: low side
+            final float p0 = m[3] + sign * m[row];
+            final float p1 = m[7] + sign * m[row + 4];
+            final float p2 = m[11] + sign * m[row + 8];
+            final float p3 = m[15] + sign * m[row + 12];
+            final float len = (float) Math.sqrt(p0 * p0 + p1 * p1 + p2 * p2);
+            final float inv = len > 1e-6f ? 1f / len : 0f;
+            frustum[i * 4] = p0 * inv;
+            frustum[i * 4 + 1] = p1 * inv;
+            frustum[i * 4 + 2] = p2 * inv;
+            frustum[i * 4 + 3] = p3 * inv;
+        }
+        if (cullDebug && !planesLogged) {
+            planesLogged = true;
+            Log.i(TAG, String.format(java.util.Locale.US,
+                    "cull planes: %s", java.util.Arrays.toString(frustum)));
+        }
+    }
+
+    /**
+     * Sphere test for one instance. The radius is the model's own bounding
+     * circle in mesh space times the draw scale, with a little slack: a prop
+     * that pops in at the edge of the screen is worse than one drawn for
+     * nothing.
+     */
+    private boolean instanceVisible(float[] inst, int o, int model, float drawScale) {
+        final float top = topOf(model) * drawScale;
+        final float r = (radiusOf(model) + top * 0.5f) * drawScale * 1.15f;
+        final float cx = inst[o + 1];
+        final float cy = inst[o + 2] + top * 0.5f;
+        final float cz = inst[o + 3];
+        for (int p = 0; p < 24; p += 4) {
+            if (frustum[p] * cx + frustum[p + 1] * cy + frustum[p + 2] * cz
+                    + frustum[p + 3] < -r) {
+                if (cullDebug && !cullLogged) {
+                    cullLogged = true;
+                    Log.i(TAG, String.format(java.util.Locale.US,
+                            "cull: model %d at %.3f,%.3f,%.3f r=%.4f plane %d -> %.4f",
+                            model, cx, cy, cz, r, p / 4,
+                            frustum[p] * cx + frustum[p + 1] * cy + frustum[p + 2] * cz
+                                    + frustum[p + 3]));
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void initIfNeeded() {
         if (program != 0) return;
         final int vs = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
@@ -1039,6 +1119,7 @@ public final class ModelPass {
         }
 
         drawnInstances = 0;
+        if (cullInstances) buildFrustum(projectionView);
         final boolean logSlots = staggerLog && !staggerLogged;
         updateMovingState(inst, count);
         updateAnimation();
@@ -1049,6 +1130,17 @@ public final class ModelPass {
             FloatBuffer vb = buffers[model];
             final ShortBuffer ib = indices[model];
             if (vb == null || ib == null || ib.capacity() == 0) continue;
+
+            final float buildScale = instanceScale != null && i < instanceScale.length
+                    ? instanceScale[i] : 1f;
+            // A zero scale is a degenerate matrix; a hair above zero keeps the
+            // instance invisible without asking the driver to normalise a
+            // singularity.
+            final float drawScale = scale * (buildScale > 0.0005f ? buildScale : 0.0005f);
+            // Off screen means no skinning, no matrix, no draw call. This is
+            // the whole of the fix for big maps: the props outside the view
+            // were never the ones a player could see.
+            if (cullInstances && !instanceVisible(inst, o, model, drawScale)) continue;
 
             // Identical units used to share one skinned buffer and marched in
             // lockstep. Skin a phase-shifted pose into a slot-owned buffer so
@@ -1090,12 +1182,6 @@ public final class ModelPass {
             Matrix.setIdentityM(modelMatrix, 0);
             Matrix.translateM(modelMatrix, 0, inst[o + 1], inst[o + 2], inst[o + 3]);
             Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(-inst[o + 4]), 0f, 1f, 0f);
-            final float buildScale = instanceScale != null && i < instanceScale.length
-                    ? instanceScale[i] : 1f;
-            // A zero scale is a degenerate matrix; a hair above zero keeps the
-            // instance invisible without asking the driver to normalise a
-            // singularity.
-            final float drawScale = scale * (buildScale > 0.0005f ? buildScale : 0.0005f);
             Matrix.scaleM(modelMatrix, 0, drawScale, drawScale, drawScale);
             Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
@@ -1142,6 +1228,14 @@ public final class ModelPass {
             for (int i = 0; i < count; ++i) {
                 final int extra = i < instanceExtra.length ? instanceExtra[i] : -1;
                 if (extra < 0 || extra >= modelCount) continue;
+                // Extra meshes ride the same transform, so they follow the same
+                // visibility answer: a scaffold behind the camera is not drawn
+                // either.
+                if (cullInstances && !instanceVisible(inst, i * 5, extra,
+                        scale * (instanceScale != null && i < instanceScale.length
+                                && instanceScale[i] > 0.0005f ? instanceScale[i] : 1f))) {
+                    continue;
+                }
                 drawExtraMesh(projectionView, inst, i * 5, extra, scale, modelMatrix, mvp,
                         cutFor(i, extra, instanceCutExtra));
             }

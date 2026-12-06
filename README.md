@@ -256,6 +256,9 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   "这一帧慢是三维场景画的"。缩略图自己每换一次贴图数就打一行
   `minimap: N ore fields …` / `minimap: N blips`，屏幕坐标也在里面，截图可以按
   日志坐标逐像素核对。
+- `--ez nocull true` 关掉逐实例的视锥剔除（默认开），`--ez culldebug true` 打六平面
+  值和第一个被剔除的实例。帧率日志里的 `drawn=67/3554` 就是这轮剔除的结果：cannes
+  有 3554 个实例，相机只看到 67 个，20 fps 因此回到 60（见 `docs/REVERSE_LOG.md` V97）。
 - 每张地图配自己的模型包：`tools/build_map_pack.sh <数据目录> StaticStream.big <地图包> '<地图条目>' <输出.pak>`。
 
 ### 建造栏（可造、扣钱、出货）

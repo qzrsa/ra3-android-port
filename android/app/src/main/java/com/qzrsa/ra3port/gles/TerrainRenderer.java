@@ -2540,6 +2540,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         modelPass.setAlphaTest(on);
     }
 
+    /** Debug: `--ez nocull true` draws every instance, on screen or not. */
+    public void setCullInstances(boolean on) {
+        modelPass.setCullInstances(on);
+    }
+
+    /** Debug: `--ez culldebug true` prints the planes and the first rejection. */
+    public void setCullDebug(boolean on) {
+        modelPass.setCullDebug(on);
+    }
+
     /**
      * Turns the wandering demo on or off. An explicit order still moves the unit:
      * this only decides what a unit does when nobody has told it anything.
@@ -8346,10 +8356,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         if (frameCount >= 120) {
             Log.i("ra3port", String.format(Locale.US,
-                    "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d",
+                    "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d",
                     frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
                     modelPass.animatedCount(), modelPass.skinMicros(),
-                    modelPass.animationFrames()));
+                    modelPass.animationFrames(), modelPass.instanceCount(), instanceCount));
             frameNanos = 0;
             frameCount = 0;
         }
