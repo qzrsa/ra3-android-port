@@ -638,6 +638,23 @@ public class TerrainViewerActivity extends Activity {
         // of buffer objects. Same vertices, same picture, one per-frame copy
         // more - the A/B for every frame-time claim about uploads.
         renderer.setUseVbo(!getIntent().getBooleanExtra("novbo", false));
+        // `--ez noterrain true` leaves the ground out of the frame. Nothing to
+        // look at, everything to learn: it prices the half-million ground
+        // vertices against the props in a timed pair.
+        renderer.setSkipTerrain(getIntent().getBooleanExtra("noterrain", false));
+        // `--ez noterraincull true` draws every ground chunk, for the A/B that
+        // proves the chunks leave no hole behind.
+        renderer.setTerrainCull(!getIntent().getBooleanExtra("noterraincull", false));
+        // `--ez nofarpose true` keeps re-skinning units that are only a few
+        // pixels tall, the way it was before their poses were held.
+        renderer.setFreezeFarPoses(!getIntent().getBooleanExtra("nofarpose", false));
+        // The other two thirds of the same split: props out, then the
+        // simulation out, leaving a frame of water and HUD quads to subtract.
+        renderer.setSkipProps(getIntent().getBooleanExtra("noprops", false));
+        renderer.setSkipLogic(getIntent().getBooleanExtra("nologic", false));
+        // `--ez noalpha true` turns off the foliage cut-out: leaves go square,
+        // and the frame time says what the discard costs.
+        renderer.setNoAlphaTest(getIntent().getBooleanExtra("noalpha", false));
         // Frame-time forensics: `--ez finish true` waits for the GPU so the
         // number is real work rather than the next refresh, and `--ef res 0.5`
         // shades a quarter of the pixels so the fill cost and the submission

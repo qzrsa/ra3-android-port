@@ -290,6 +290,20 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   `PARSE-FAIL`。九张图（六张教程 + cannes + s01 + 对战图）实测全部 60 fps，
   见 `docs/REVERSE_LOG.md` V98。地图条目名必须照抄 BIG 索引里的原字符串——s01 的
   条目带一层同名目录（`camp_s01_leningradcanals_rao/camp_s01_leningradcanals_rao.map`）。
+- 分摊帧时间的四把刀：`--ez noterrain`（不画地面）、`--ez noprops`（不画道具与
+  单位）、`--ez nologic`（不跑 AI / 战斗 / 建造）、`--ez noalpha`（关掉所有模型的
+  alpha 裁剪）。四个都配 `--ez finish` 才读得准，实测结论见 `docs/REVERSE_LOG.md`
+  V104：整图机位 33.5 ms 里道具占 21、地形不到 2、逻辑为零，而「关掉 discard 能治
+  overdraw」这个假说被 `noalpha` 否掉了（37.6 对 38.6 ms）。
+- 地形分块剔除：地面在建网格时按 32×32 quad 切块，每块记顶点区间与包围球，绘制时
+  按视锥剔除。`--ez noterraincull true` 退回整块一次画（A/B 用，画面应完全一致）。
+  帧率日志里 `chunks=26/100` 是「这一帧画的地形块 / 总块数」，`verts=` 的第二项是
+  实际提交的地形顶点：cannes 默认视角 555 384 → 159 744。
+- 远处单位的姿态冻结：屏幕上直径不到 60 px 的单位不再每帧重新蒙皮，同一个模型的
+  这类实例共用一份冻结姿态（动画第 0 帧）并上传显存。`--ez nofarpose true` 关闭它，
+  帧率日志里 `held=190/190` 是「用冻结姿态的实例数 / 其中从显存画的实例数」。
+  整图机位 33.5 ms（30 fps）→ 19.5~21.2 ms（47~51 fps），默认近景 `held=0`
+  不受影响，见 `docs/REVERSE_LOG.md` V104。
 
 ### 建造栏（可造、扣钱、出货）
 

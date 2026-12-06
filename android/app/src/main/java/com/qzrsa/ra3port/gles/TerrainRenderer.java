@@ -83,6 +83,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final int FLOATS_PER_VERTEX = 12;    // pos3 + color4 + uv2 + normal3
     private static final int STRIDE = FLOATS_PER_VERTEX * 4;
     private static final int BOX_VERTS = 8;
+    /**
+     * Ground quads per side in one drawn chunk. At two map cells per quad this
+     * is a 64x64 cell patch: big enough that the draw count stays in the dozens
+     * even on the largest map, small enough that a default camera culls most of
+     * them instead of paying for the whole map every frame.
+     */
+    private static final int TERRAIN_CHUNK_QUADS = 32;
 
     /** Cap on how many health bars a box selection may draw. */
     private static final int MAX_HP_BARS = 48;
@@ -308,7 +315,24 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int terrainVbo;
     private FloatBuffer terrainVboSrc;
     private boolean useVbo = true;
+    private boolean skipTerrain;
+    private boolean skipProps;
+    private boolean skipLogic;
     private String terrainVboReport = "";
+    /**
+     * The ground is cut into square chunks while it is built, each one recorded
+     * as a vertex range plus a bounding sphere, so the draw can skip the pieces
+     * the camera cannot see. Same vertices, same picture: the only change is
+     * that a default camera stops submitting four fifths of a map it is not
+     * looking at.
+     */
+    private int[] terrainChunkFirst = new int[0];
+    private int[] terrainChunkCount = new int[0];
+    private float[] terrainChunkSphere = new float[0];   // cx, cy, cz, radius
+    private final float[] terrainPlanes = new float[24];
+    private boolean terrainCull = true;
+    private int terrainChunksDrawn;
+    private int terrainVertsDrawn;
     private FloatBuffer boxes;
     private ShortBuffer boxIndices;
     private FloatBuffer waterQuad;
@@ -1183,29 +1207,81 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final int quadCount = cols * rows;
         mesh = ByteBuffer.allocateDirect(quadCount * 6 * FLOATS_PER_VERTEX * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
-        for (int y = 0; y < rows; ++y) {
-            final int gy0 = y * step;
-            final int gy1 = Math.min(ht - 1, gy0 + step);
-            for (int x = 0; x < cols; ++x) {
-                final int gx0 = x * step;
-                final int gx1 = Math.min(w - 1, gx0 + step);
-                final int idx = gy0 * w + gx0;
-                final int cell = t != null && t[idx] >= 0 && t[idx] < uv.length / 2
-                        ? (t[idx] & 0xffff) : 0;
-                // Inset by half a texel: sampling exactly on the block border with
-                // GL_LINEAR bleeds the neighbouring atlas block into the seam.
-                final float halfU = atlasWidth > 0 ? 0.5f / atlasWidth : 0f;
-                final float halfV = atlasHeight > 0 ? 0.5f / atlasHeight : 0f;
-                final float u0 = uv[cell * 2] + halfU;
-                final float v0 = uv[cell * 2 + 1] + halfV;
-                final float u1 = u0 + Math.max(du - 2f * halfU, 1e-4f);
-                final float v1 = v0 + Math.max(dv - 2f * halfV, 1e-4f);
-                emit(mesh, h, w, ht, min, span, gx0, gy0, u0, v0);
-                emit(mesh, h, w, ht, min, span, gx1, gy0, u1, v0);
-                emit(mesh, h, w, ht, min, span, gx1, gy1, u1, v1);
-                emit(mesh, h, w, ht, min, span, gx0, gy0, u0, v0);
-                emit(mesh, h, w, ht, min, span, gx1, gy1, u1, v1);
-                emit(mesh, h, w, ht, min, span, gx0, gy1, u0, v1);
+        // Inset by half a texel: sampling exactly on the block border with
+        // GL_LINEAR bleeds the neighbouring atlas block into the seam.
+        final float halfU = atlasWidth > 0 ? 0.5f / atlasWidth : 0f;
+        final float halfV = atlasHeight > 0 ? 0.5f / atlasHeight : 0f;
+        final float spanU = Math.max(du - 2f * halfU, 1e-4f);
+        final float spanV = Math.max(dv - 2f * halfV, 1e-4f);
+
+        // Walk the quads in square blocks and keep each block's vertex range and
+        // bounds. Quads inside a block stay in the same order they had before,
+        // so the block's slice of the buffer is contiguous and can be drawn on
+        // its own with glDrawArrays(first, count).
+        final int chunkCols = (cols + TERRAIN_CHUNK_QUADS - 1) / TERRAIN_CHUNK_QUADS;
+        final int chunkRows = (rows + TERRAIN_CHUNK_QUADS - 1) / TERRAIN_CHUNK_QUADS;
+        final int chunkTotal = chunkCols * chunkRows;
+        terrainChunkFirst = new int[chunkTotal];
+        terrainChunkCount = new int[chunkTotal];
+        terrainChunkSphere = new float[chunkTotal * 4];
+        int chunk = 0;
+        for (int by = 0; by < rows; by += TERRAIN_CHUNK_QUADS) {
+            final int yEnd = Math.min(rows, by + TERRAIN_CHUNK_QUADS);
+            for (int bx = 0; bx < cols; bx += TERRAIN_CHUNK_QUADS) {
+                final int xEnd = Math.min(cols, bx + TERRAIN_CHUNK_QUADS);
+                terrainChunkFirst[chunk] = mesh.position() / FLOATS_PER_VERTEX;
+                for (int y = by; y < yEnd; ++y) {
+                    final int gy0 = y * step;
+                    final int gy1 = Math.min(ht - 1, gy0 + step);
+                    for (int x = bx; x < xEnd; ++x) {
+                        final int gx0 = x * step;
+                        final int gx1 = Math.min(w - 1, gx0 + step);
+                        final int idx = gy0 * w + gx0;
+                        final int cell = t != null && t[idx] >= 0 && t[idx] < uv.length / 2
+                                ? (t[idx] & 0xffff) : 0;
+                        final float u0 = uv[cell * 2] + halfU;
+                        final float v0 = uv[cell * 2 + 1] + halfV;
+                        final float u1 = u0 + spanU;
+                        final float v1 = v0 + spanV;
+                        emit(mesh, h, w, ht, min, span, gx0, gy0, u0, v0);
+                        emit(mesh, h, w, ht, min, span, gx1, gy0, u1, v0);
+                        emit(mesh, h, w, ht, min, span, gx1, gy1, u1, v1);
+                        emit(mesh, h, w, ht, min, span, gx0, gy0, u0, v0);
+                        emit(mesh, h, w, ht, min, span, gx1, gy1, u1, v1);
+                        emit(mesh, h, w, ht, min, span, gx0, gy1, u0, v1);
+                    }
+                }
+                terrainChunkCount[chunk] = mesh.position() / FLOATS_PER_VERTEX
+                        - terrainChunkFirst[chunk];
+                // Bounds come from the cells the block covers, not from the
+                // quads: a quad's four corners are sampled at its own grid
+                // points, so scanning the cell range is what actually encloses
+                // the surface.
+                final int cx0 = bx * step;
+                final int cz0 = by * step;
+                final int cx1 = Math.min(w - 1, xEnd * step);
+                final int cz1 = Math.min(ht - 1, yEnd * step);
+                float lowY = 1e9f, highY = -1e9f;
+                for (int gy = cz0; gy <= cz1; ++gy) {
+                    final int rowBase = gy * w;
+                    for (int gx = cx0; gx <= cx1; ++gx) {
+                        final float yy = mapY(h[rowBase + gx] & 0xffff);
+                        if (yy < lowY) lowY = yy;
+                        if (yy > highY) highY = yy;
+                    }
+                }
+                final float x0 = mapX(cx0, w, ht);
+                final float x1 = mapX(cx1, w, ht);
+                final float z0 = mapZ(cz0, w, ht);
+                final float z1 = mapZ(cz1, w, ht);
+                final int o = chunk * 4;
+                terrainChunkSphere[o] = (x0 + x1) * 0.5f;
+                terrainChunkSphere[o + 1] = (lowY + highY) * 0.5f;
+                terrainChunkSphere[o + 2] = (z0 + z1) * 0.5f;
+                terrainChunkSphere[o + 3] = (float) Math.sqrt(
+                        (x1 - x0) * (x1 - x0) * 0.25f + (z1 - z0) * (z1 - z0) * 0.25f
+                                + (highY - lowY) * (highY - lowY) * 0.25f);
+                ++chunk;
             }
         }
         mesh.position(0);
@@ -2639,6 +2715,71 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             terrainVbo = 0;
             terrainVboSrc = null;
         }
+    }
+
+    /**
+     * `--ez noterrain true` drops the ground from the frame entirely.
+     *
+     * <p>Not a mode anyone should play in - the map becomes floating props on
+     * the clear colour. It exists to price the ground: the terrain is half a
+     * million vertices in one draw, and the only way to know what that costs is
+     * to take it out and diff two frames timed with glFinish.
+     */
+    public void setSkipTerrain(boolean on) {
+        skipTerrain = on;
+    }
+
+    /**
+     * `--ez noterraincull true` draws every ground chunk, the way the map was
+     * drawn before V104. Same vertices in the same order, so the two frames are
+     * comparable and any difference is a culling bug rather than a look.
+     */
+    public void setTerrainCull(boolean on) {
+        terrainCull = on;
+    }
+
+    /**
+     * `--ez nofarpose true` skinned every distant unit every frame again, which
+     * is what the whole-map camera did before V104 and costs 20 ms for poses
+     * that are a couple of pixels wide.
+     */
+    public void setFreezeFarPoses(boolean on) {
+        modelPass.setFreezeFarPoses(on);
+    }
+
+    /**
+     * `--ez noprops true` keeps the scenery and the units out of the frame.
+     *
+     * <p>With {@link #setSkipTerrain} this leaves the water plane, the HUD
+     * quads and the clear colour - the frame nothing else can hide behind. The
+     * difference between a full frame and this one is what the map itself
+     * costs, and until that split was measured every guess about where it went
+     * was a guess.
+     */
+    public void setSkipProps(boolean on) {
+        skipProps = on;
+    }
+
+    /**
+     * `--ez nologic true` stops the simulation but keeps drawing it.
+     *
+     * <p>Ticks, AI, combat and the build queue all run before the draw and none
+     * of them touch the GPU, so on a frame timed with glFinish they can only be
+     * separated by taking them out.
+     */
+    public void setSkipLogic(boolean on) {
+        skipLogic = on;
+    }
+
+    /**
+     * `--ez noalpha true` removes every model's cut-out, which squares off the
+     * leaves. It is the overdraw experiment: a discard costs the driver its
+     * early depth test, so if frames get much cheaper without it, the props are
+     * shading pixels the camera never keeps.
+     */
+    public void setNoAlphaTest(boolean on) {
+        modelPass.setNoAlphaTest(on);
+        propBatchesDirty = true;
     }
 
     /**
@@ -8405,21 +8546,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId);
         GLES20.glUniform1f(texturedHandle, textureId != 0 ? 1f : 0f);
         // --- terrain -------------------------------------------------------
-        if (useVbo) {
-            if (terrainVboSrc != mesh) uploadTerrain();
-            if (terrainVbo != 0) {
-                bindVertexLayoutVbo(terrainVbo);
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
-                // The passes below hand the driver client memory again, and a
-                // bound buffer would turn those pointers into offsets.
-                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        if (skipTerrain) {
+            terrainVertsDrawn = 0;
+            terrainChunksDrawn = 0;
+        } else {
+            final boolean chunked = terrainCull && terrainChunkFirst.length > 0;
+            if (chunked) buildTerrainPlanes(mvp);
+            if (useVbo) {
+                if (terrainVboSrc != mesh) uploadTerrain();
+                if (terrainVbo != 0) {
+                    bindVertexLayoutVbo(terrainVbo);
+                    terrainChunksDrawn = drawTerrainChunks(chunked);
+                    // The passes below hand the driver client memory again, and a
+                    // bound buffer would turn those pointers into offsets.
+                    GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+                } else {
+                    bindVertexLayout(mesh, 0);
+                    terrainChunksDrawn = drawTerrainChunks(chunked);
+                }
             } else {
                 bindVertexLayout(mesh, 0);
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
+                terrainChunksDrawn = drawTerrainChunks(chunked);
             }
-        } else {
-            bindVertexLayout(mesh, 0);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
         }
 
         // --- objects -------------------------------------------------------
@@ -8449,16 +8597,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
-            updateUnits(dt);
-            stepBuilds(dt);
-            if (wipeTeam > 0) {
-                wipeSide(wipeTeam - 1);
-                wipeTeam = 0;
+            if (!skipLogic) {
+                updateUnits(dt);
+                stepBuilds(dt);
+                if (wipeTeam > 0) {
+                    wipeSide(wipeTeam - 1);
+                    wipeTeam = 0;
+                }
+                stepAi(dt);
+                stepCombat(dt);
+                checkVictory(dt);
+                ageTracers(dt);
             }
-            stepAi(dt);
-            stepCombat(dt);
-            checkVictory(dt);
-            ageTracers(dt);
             modelPass.setTeamTint(teamTint, unitTeam);
             // Merge the scenery once per map, here: the teams are known by now
             // and nothing below changes an unsided prop's transform.
@@ -8467,28 +8617,33 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 Log.i("ra3port", modelPass.buildStaticBatches(
                         instanceData, instanceCount, modelScale, unitMove, unitStructure));
             }
-            // Pads go down before the models they carry, so the depth buffer
-            // lets a building stand on its deck rather than through it.
-            drawDecks();
-            prepareBuildVisuals();
-            modelPass.draw(mvp, instanceData, instanceCount, modelScale,
-                    lightDir, modelAmbient, modelDiffuse);
-            // The model pass owns its own program and attribute state.
-            GLES20.glUseProgram(program);
-            GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
-            GLES20.glUniform1f(texturedHandle, 0f);
-            drawUnitMarkers();
-            drawHpBars();
-            drawTracers();
+            if (!skipProps) {
+                // Pads go down before the models they carry, so the depth
+                // buffer lets a building stand on its deck rather than through
+                // it.
+                drawDecks();
+                prepareBuildVisuals();
+                modelPass.draw(mvp, instanceData, instanceCount, modelScale,
+                        lightDir, modelAmbient, modelDiffuse);
+                // The model pass owns its own program and attribute state.
+                GLES20.glUseProgram(program);
+                GLES20.glUniformMatrix4fv(mvpHandle, 1, false, mvp, 0);
+                GLES20.glUniform1f(texturedHandle, 0f);
+                drawUnitMarkers();
+                drawHpBars();
+                drawTracers();
+            }
         }
         if (frameCount >= 120) {
             Log.i("ra3port", String.format(Locale.US,
                     "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d"
-                            + " verts=%d+%d (@%.2f res)%s",
+                            + " verts=%d+%d (@%.2f res) chunks=%d/%d held=%d/%d%s",
                     frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
                     modelPass.animatedCount(), modelPass.skinMicros(),
                     modelPass.animationFrames(), modelPass.instanceCount(), instanceCount,
-                    modelPass.drawnVerts(), rowCount != null ? rowCount[0] : 0, renderScale,
+                    modelPass.drawnVerts(), terrainVertsDrawn, renderScale,
+                    terrainChunksDrawn, terrainChunkFirst.length,
+                    modelPass.frozenPoseCount(), modelPass.heldPoseGpuCount(),
                     modelPass.batchReport()));
             frameNanos = 0;
             frameCount = 0;
@@ -8536,6 +8691,65 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         buffer.position(offsetFloats + 9);
         GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE, buffer);
         GLES20.glEnableVertexAttribArray(normalHandle);
+    }
+
+    /**
+     * Draws the ground chunk by chunk, skipping the ones behind the camera.
+     *
+     * <p>The vertex layout must already be bound. With culling off (or no chunk
+     * table, which happens when the map failed to load) the whole range goes out
+     * as one call, exactly as before - the chunk table is an optimisation that
+     * can be switched off without the picture changing.
+     */
+    private int drawTerrainChunks(boolean cull) {
+        if (!cull) {
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
+            terrainVertsDrawn = rowCount[0];
+            return terrainChunkFirst.length;
+        }
+        int drawn = 0;
+        int verts = 0;
+        for (int c = 0; c < terrainChunkFirst.length; ++c) {
+            final int o = c * 4;
+            if (!sphereVisible(terrainChunkSphere[o], terrainChunkSphere[o + 1],
+                    terrainChunkSphere[o + 2], terrainChunkSphere[o + 3] * 1.08f)) {
+                continue;
+            }
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, terrainChunkFirst[c],
+                    terrainChunkCount[c]);
+            verts += terrainChunkCount[c];
+            ++drawn;
+        }
+        terrainVertsDrawn = verts;
+        return drawn;
+    }
+
+    /** Six clip planes from a column-major projection-view matrix. */
+    private void buildTerrainPlanes(float[] m) {
+        for (int i = 0; i < 6; ++i) {
+            final int row = i / 2;
+            final float sign = (i % 2 == 0) ? 1f : -1f;
+            final float p0 = m[3] + sign * m[row];
+            final float p1 = m[7] + sign * m[row + 4];
+            final float p2 = m[11] + sign * m[row + 8];
+            final float p3 = m[15] + sign * m[row + 12];
+            final float len = (float) Math.sqrt(p0 * p0 + p1 * p1 + p2 * p2);
+            final float inv = len > 1e-6f ? 1f / len : 0f;
+            terrainPlanes[i * 4] = p0 * inv;
+            terrainPlanes[i * 4 + 1] = p1 * inv;
+            terrainPlanes[i * 4 + 2] = p2 * inv;
+            terrainPlanes[i * 4 + 3] = p3 * inv;
+        }
+    }
+
+    private boolean sphereVisible(float cx, float cy, float cz, float r) {
+        for (int p = 0; p < 24; p += 4) {
+            if (terrainPlanes[p] * cx + terrainPlanes[p + 1] * cy
+                    + terrainPlanes[p + 2] * cz + terrainPlanes[p + 3] < -r) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

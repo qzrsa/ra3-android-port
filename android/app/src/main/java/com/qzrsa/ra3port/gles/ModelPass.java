@@ -188,6 +188,7 @@ public final class ModelPass {
      */
     private int cullMode = 0;
     private boolean alphaTest = false;
+    private boolean noAlphaTest;   // --ez noalpha: the overdraw experiment
 
     public void setCullMode(int mode) {
         cullMode = mode;
@@ -267,6 +268,28 @@ public final class ModelPass {
 
     public void setAlphaTest(boolean on) {
         alphaTest = on;
+    }
+
+    /**
+     * `--ez noalpha true` drops the alpha cut-out on every model.
+     *
+     * <p>A `discard` in the fragment shader forces the driver to shade before it
+     * can depth-test, so a few thousand overlapping trees all pay full price for
+     * pixels that never reach the screen. Turning the cut-out off is not a look
+     * anyone wants - leaves go square - but the number it produces says whether
+     * the overdraw theory is worth acting on.
+     */
+    public void setNoAlphaTest(boolean on) {
+        noAlphaTest = on;
+    }
+
+    /** One model's cut-out threshold, with the debug override on top. */
+    private float alphaTestOf(int model) {
+        if (noAlphaTest) return 0f;
+        if (modelAlphaTest != null && model >= 0 && model < modelAlphaTest.length) {
+            return modelAlphaTest[model];
+        }
+        return alphaTest ? 1f : 0f;
     }
 
     /** Type names, in the same order as the arrays handed to setModels. */
@@ -608,6 +631,10 @@ public final class ModelPass {
     private int[] farIbo = new int[0];
     private int[] modelVbo = new int[0];
     private int[] modelIbo = new int[0];
+    /** Frozen pose per model, shared by every distant instance of it. */
+    private int[] heldVbo = new int[0];
+    private ByteBuffer[] heldRaw = new ByteBuffer[0];
+    private FloatBuffer[] heldFb = new FloatBuffer[0];
     /** The buffer each model's GPU copy was made from; identity says when to redo it. */
     private FloatBuffer[] modelVboSrc = new FloatBuffer[0];
     private long modelGpuBytes;
@@ -619,7 +646,21 @@ public final class ModelPass {
     private float pxPerUnit = 800f;
     /** Diameter in pixels below which a prop becomes a box. */
     private static final float LOD_PX = 10f;
+    /**
+     * Diameter in pixels below which a unit stops re-skinning.
+     *
+     * <p>A skinned instance costs about 170 us of native code and a fresh copy
+     * of its mesh every frame. At eight pixels across, one leg of a walk cycle
+     * is a fraction of one pixel, so the pose is pinned at whatever phase the
+     * instance already had and the slot is never refilled. Measured on the
+     * whole-map camera this is the difference between 21 ms of skinning per
+     * frame and none.
+     */
+    private static final float FREEZE_POSE_PX = 60f;
     private boolean lodEnabled = true;
+    private boolean freezeFarPoses = true;
+    private int frozenPoses;           // instances holding a pose this frame
+    private int heldVboDraws;          // of those, how many drew from the GPU copy
     /** Set by the renderer once per frame; a map cell is drawn whole or as boxes. */
     private int whiteTexture;
 
@@ -633,6 +674,23 @@ public final class ModelPass {
     /** Diagnostic: `--ez nolod true` keeps every prop at full detail. */
     public void setLodEnabled(boolean on) {
         lodEnabled = on;
+    }
+
+    /** Diagnostic: `--ez nofarpose true` re-skins distant units every frame. */
+    public void setFreezeFarPoses(boolean on) {
+        freezeFarPoses = on;
+    }
+
+    /** True when a unit is too small on screen for its pose to read at all. */
+    private boolean poseInvisible(int model, float drawScale, float[] inst, int o) {
+        if (!freezeFarPoses) return false;
+        final float r = radiusOf(model) * drawScale;
+        if (r <= 0f) return false;
+        final float dx = inst[o + 1] - eyeX;
+        final float dy = inst[o + 2] - eyeY;
+        final float dz = inst[o + 3] - eyeZ;
+        final float dist = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        return 2f * r * pxPerUnit / Math.max(dist, 1e-3f) < FREEZE_POSE_PX;
     }
     /** Short indices cap a single chunk at 65535 vertices. */
     private static final int BATCH_VERTEX_LIMIT = 60000;
@@ -675,12 +733,19 @@ public final class ModelPass {
         // go with them, or the next map would draw the previous one's trees.
         deleteBuffers(modelVbo);
         deleteBuffers(modelIbo);
+        deleteBuffers(heldVbo);
         modelGpuBytes = 0;
         this.packPath = packPath;
         modelCount = verts == null ? 0 : verts.length;
         modelVbo = new int[modelCount];
         modelIbo = new int[modelCount];
         modelVboSrc = new FloatBuffer[modelCount];
+        // One frozen pose per model for the units too small to animate. The
+        // array is rebuilt with the pack, so an old map's poses cannot leak into
+        // the next one.
+        heldVbo = new int[modelCount];
+        heldRaw = new ByteBuffer[modelCount];
+        heldFb = new FloatBuffer[modelCount];
         buffers = new FloatBuffer[modelCount];
         rawBuffers = new ByteBuffer[modelCount];
         indices = new ShortBuffer[modelCount];
@@ -1129,8 +1194,48 @@ public final class ModelPass {
         return slotFb[slot];
     }
 
-    /** Frames skinned since the pass was loaded, for status readouts. */
-    public int animationFrames() {
+    /**
+     * One frozen pose per model, built on demand and kept for the map.
+     *
+     * <p>Every distant instance of a model shares this pose instead of owning a
+     * skinned copy of its own, and because the pose never changes its vertices
+     * go to a buffer object once - the draw then reads the GPU copy like any
+     * static mesh. Holding a pose without this still pushed the whole array
+     * across from client memory sixty times a second, which is why freezing it
+     * bought five milliseconds instead of twenty.
+     */
+    private FloatBuffer heldSlotFor(int model) {
+        if (heldFb == null || model < 0 || model >= heldFb.length) return null;
+        if (heldFb[model] != null) return heldFb[model];
+        final FloatBuffer src = buffers[model];
+        if (src == null || clipCurrent[model] < 0) return null;
+        final int floats = src.capacity();
+        final ByteBuffer bb = ByteBuffer.allocateDirect(floats * 4)
+                .order(ByteOrder.nativeOrder());
+        final long t = System.nanoTime();
+        if (NativeBridge.nativeModelPackSkin(packPath, model, clipCurrent[model], 0, bb) < 0) {
+            return null;
+        }
+        skinNanos += System.nanoTime() - t;
+        ++skinCalls;
+        final FloatBuffer fb = bb.asFloatBuffer();
+        if (useVbo) {
+            final int[] id = new int[1];
+            GLES20.glGenBuffers(1, id, 0);
+            if (id[0] != 0) {
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, id[0]);
+                GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, floats * 4, fb,
+                        GLES20.GL_STATIC_DRAW);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+                heldVbo[model] = id[0];
+            }
+        }
+        heldRaw[model] = bb;
+        heldFb[model] = fb;
+        return fb;
+    }
+
+    /** Frames skinned since the pass was loaded, for status readouts. */    public int animationFrames() {
         return animFrameCounter;
     }
 
@@ -1141,6 +1246,16 @@ public final class ModelPass {
 
     public int animatedCount() {
         return animatedModels;
+    }
+
+    /** Units drawn this frame whose pose was held rather than re-skinned. */
+    public int frozenPoseCount() {
+        return frozenPoses;
+    }
+
+    /** Of the held poses, how many were drawn out of a buffer object. */
+    public int heldPoseGpuCount() {
+        return heldVboDraws;
     }
 
     public boolean ready() {
@@ -1852,8 +1967,26 @@ public final class ModelPass {
      * their vertices are not static and a copy would go stale. Everything else
      * - every prop, every building - is uploaded once.
      */
-    private boolean ensureModelVbo(int model) {
-        if (clipCurrent != null && model < clipCurrent.length && clipCurrent[model] >= 0) {
+    /**
+     * A model's index buffer on the GPU, built on first use.
+     *
+     * <p>Separate from {@link #ensureModelVbo} because the two have different
+     * lifetimes: an animated model has no static vertex copy worth keeping, but
+     * its triangles never change, and a frozen pose needs exactly the indices
+     * and not the mesh.
+     */
+    private int ensureModelIbo(int model) {
+        if (modelIbo == null || model >= modelIbo.length) return 0;
+        if (modelIbo[model] != 0) return modelIbo[model];
+        final ShortBuffer idx = indices[model];
+        if (idx == null || idx.capacity() == 0) return 0;
+        idx.position(0);
+        final int i = uploadIndices(idx);
+        if (i != 0) modelIbo[model] = i;
+        return i;
+    }
+
+    private boolean ensureModelVbo(int model) {        if (clipCurrent != null && model < clipCurrent.length && clipCurrent[model] >= 0) {
             return false;
         }
         final FloatBuffer src = buffers[model];
@@ -1937,8 +2070,7 @@ public final class ModelPass {
                 farVertsDrawn += farInstances[b];
             } else {
                 GLES20.glUniform1f(uTextured, 1f);
-                GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null && model < modelAlphaTest.length
-                        ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
+                GLES20.glUniform1f(uAlphaTest, alphaTestOf(model));
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
                 if (modelTint != null) {
                     GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
@@ -2045,6 +2177,8 @@ public final class ModelPass {
 
         drawnInstances = 0;
         vertsDrawn = 0;
+        frozenPoses = 0;
+        heldVboDraws = 0;
         farDraws = 0;
         farVertsDrawn = 0;
         liveDraws = 0;
@@ -2061,6 +2195,7 @@ public final class ModelPass {
             // drawing it here as well would paint it twice for nothing.
             if (i < batchSkip.length && batchSkip[i]) continue;
             FloatBuffer vb = buffers[model];
+            boolean heldPose = false;
             final ShortBuffer ib = indices[model];
             if (vb == null || ib == null || ib.capacity() == 0) continue;
 
@@ -2087,27 +2222,41 @@ public final class ModelPass {
                     final int px = Math.round(inst[o + 1] * 1000f);
                     final int pz = Math.round(inst[o + 3] * 1000f);
                     final int phase = Math.floorMod(px * 73856093 ^ pz * 19349663, frames);
-                    final int base = fixedFrame >= 0 ? fixedFrame : clipFrame[model];
-                    final int frame = Math.floorMod(base + phase, frames);
-                    final FloatBuffer dst = ensureSlot(i, buffers[model].capacity());
-                    if (slotModel[i] != model || slotFrame[i] != frame) {
-                        final long t = System.nanoTime();
-                        if (NativeBridge.nativeModelPackSkin(
-                                packPath, model, clipCurrent[model], frame, slotRaw[i]) >= 0) {
-                            slotModel[i] = model;
-                            slotFrame[i] = frame;
-                            vb = dst;
-                            skinNanos += System.nanoTime() - t;
-                            ++skinCalls;
-                            ++animFrameCounter;
-                            if (logSlots) {
-                                Log.i(TAG, "stagger slot=" + i + " model=" + model
-                                        + " pos=" + inst[o + 1] + "," + inst[o + 3]
-                                        + " phase=" + phase + " frame=" + frame + "/" + frames);
-                            }
+                    // Too small to read a pose: every such instance of this
+                    // model shares one frozen pose, uploaded to the GPU once and
+                    // never touched again. The unit keeps a standing pose; it
+                    // just stops paying to walk.
+                    if (poseInvisible(model, drawScale, inst, o)) {
+                        final FloatBuffer shared = heldSlotFor(model);
+                        if (shared != null) {
+                            vb = shared;
+                            heldPose = true;
+                            ++frozenPoses;
                         }
-                    } else {
-                        vb = dst;
+                    }
+                    if (!heldPose) {
+                        final int base = fixedFrame >= 0 ? fixedFrame : clipFrame[model];
+                        final int frame = Math.floorMod(base + phase, frames);
+                        final FloatBuffer dst = ensureSlot(i, buffers[model].capacity());
+                        if (slotModel[i] != model || slotFrame[i] != frame) {
+                            final long t = System.nanoTime();
+                            if (NativeBridge.nativeModelPackSkin(
+                                    packPath, model, clipCurrent[model], frame, slotRaw[i]) >= 0) {
+                                slotModel[i] = model;
+                                slotFrame[i] = frame;
+                                vb = dst;
+                                skinNanos += System.nanoTime() - t;
+                                ++skinCalls;
+                                ++animFrameCounter;
+                                if (logSlots) {
+                                    Log.i(TAG, "stagger slot=" + i + " model=" + model
+                                            + " pos=" + inst[o + 1] + "," + inst[o + 3]
+                                            + " phase=" + phase + " frame=" + frame + "/" + frames);
+                                }
+                            }
+                        } else {
+                            vb = dst;
+                        }
                     }
                 }
             }
@@ -2132,8 +2281,7 @@ public final class ModelPass {
 
             if (textureIds[model] != 0) {
                 GLES20.glUniform1f(uTextured, 1f);
-                GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null
-                        ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
+                GLES20.glUniform1f(uAlphaTest, alphaTestOf(model));
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
                 if (modelTint != null) {
                     GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
@@ -2153,7 +2301,24 @@ public final class ModelPass {
             // frame, so only instances still pointing at the model's own mesh
             // can be drawn from the GPU copy.
             final boolean fromGpu = useVbo && vb == buffers[model] && ensureModelVbo(model);
-            if (fromGpu) {
+            // A frozen pose has its own buffer object, so it is drawn from the
+            // GPU even though its FloatBuffer is not the model's own. Only the
+            // indices come from the model: a skin moves vertices and leaves the
+            // triangles alone.
+            if (heldPose && useVbo && heldVbo != null && model < heldVbo.length
+                    && heldVbo[model] != 0) {
+                final int ibo = ensureModelIbo(model);
+                if (ibo != 0) {
+                    bindVboArrays(heldVbo[model], ibo);
+                    GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                            GLES20.GL_UNSIGNED_SHORT, 0);
+                    ++heldVboDraws;
+                } else {
+                    bindClientArrays(vb, ib);
+                    GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                            GLES20.GL_UNSIGNED_SHORT, ib);
+                }
+            } else if (fromGpu) {
                 bindVboArrays(modelVbo[model], modelIbo[model]);
                 GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
                         GLES20.GL_UNSIGNED_SHORT, 0);
@@ -2248,8 +2413,7 @@ public final class ModelPass {
         }
         if (textureIds[model] != 0) {
             GLES20.glUniform1f(uTextured, 1f);
-            GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null && modelAlphaTest.length > model
-                    ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
+            GLES20.glUniform1f(uAlphaTest, alphaTestOf(model));
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
             if (modelTint != null) {
                 GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],

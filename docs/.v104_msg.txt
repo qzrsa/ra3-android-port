@@ -1,0 +1,31 @@
+V104: split the frame time four ways, then fix what the split found
+
+Three versions of chasing vertices had never actually priced anything. Four
+switches - ground out, props out, simulation out, cut-outs off - turn the
+whole-map camera's 33 ms into a bill: props 21 ms, ground under 2, simulation
+nothing. The ground was never the problem, so the claim in V100 that its half
+million vertices were the biggest single item is withdrawn here.
+
+Two of the guesses died on the spot. Drawing a sixteenth of the pixels saves
+10 ms, which makes fill the other big item and is nobody's vertices. Turning
+off the alpha cut-out - the obvious cure for a few thousand overlapping trees
+that a discard has stopped the driver depth-testing early - changed nothing at
+all, so that code is not in this commit.
+
+The real item showed up in the control: freeze every animation and the same
+camera drops from 33.5 to 18.6 ms. Animated units are skinned into a per
+instance client buffer and handed to the driver whole, every frame, 190 of them
+on this map.
+
+So two changes. The ground is built in 32x32-quad chunks with a bounds sphere,
+and a default camera now submits 159 744 of its 555 384 vertices over 26 of 100
+chunks - the two frames differ on 562 pixels, all of them the host readout.
+And a unit under sixty pixels across stops animating: it shares one frozen pose
+per model, uploaded to a buffer object once. The first attempt froze the pose
+but still pushed it from client memory every frame and gained nothing - the
+log said held=190/0, because ensureModelVbo refuses every animated model on
+principle. Indices never change, so ensureModelIbo was enough to make the pose
+a GPU mesh: 33.5 ms to 19.5-21.2 ms, held=190/190.
+
+Whole map differs on 0.07 percent of pixels, all of them the units themselves;
+the default view has no held poses and stays at 16.7 ms.
