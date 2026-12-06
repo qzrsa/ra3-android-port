@@ -253,6 +253,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile float yaw = -0.6f;
     private volatile float pitch = 0.72f;
     private volatile float distance = 0.28f;
+    /** Non-zero overrides the distance the model gallery picks for itself. */
+    private volatile float galleryDistance = 0f;
     /** Longest side of the map in cells, so the opening distance can scale. */
     private volatile int mapSpanCells = 512;
     private volatile float targetX;
@@ -415,6 +417,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Sets the orbit elevation for the next frame (radians, 0 = level). */
     public void requestPitch(float radians) {
         pendingPitch = radians;
+    }
+
+    /**
+     * Overrides the distance the model gallery picks for itself.
+     *
+     * <p>The gallery frames the grid it laid out, which is a one-model close-up:
+     * a row of six factories simply does not fit. A debug run that wants the
+     * whole row in frame asks for a specific distance instead.
+     */
+    public void requestGalleryDistance(float metres) {
+        galleryDistance = metres;
     }
 
     /**
@@ -1338,8 +1351,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             centerOn(mapX(centreX + 0.5f, w, ht),
                     mapY(h[midY * w + centreX] & 0xffff),
                     mapZ(midY + 0.5f, w, ht));
-            distance = Math.max(0.12f,
-                    (rows + 0.5f) * GALLERY_SPACING_CELLS * unitsPerCell * 0.75f);
+            distance = galleryDistance > 0f
+                    ? galleryDistance
+                    : Math.max(0.12f,
+                            (rows + 0.5f) * GALLERY_SPACING_CELLS * unitsPerCell * 0.75f);
         }
 
         // Default framing aims at the middle of the map at its own elevation.

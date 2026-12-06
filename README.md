@@ -29,7 +29,7 @@
 | 模型解析 | `W3DMesh` 记录可解析成顶点/索引缓冲：96 字节头 + 三角形平面表 + 索引 + 材质块 + 顶点区段 + 自描述顶点声明 + 骨骼表，1,172,296 字节的载荷能被精确解释干净，见 `docs/W3D_MESH_FORMAT.md` |
 | 贴图解码 | 自写 DXT1/DXT2/DXT3/DXT4/DXT5 解码器，与独立参考解码逐像素一致（CRC `9b750383` DXT3、`270aa27e` DXT5）；DXT3 用显式 4 位 alpha，DXT2/DXT4 做预乘还原；`Texture:ABAirfield` 512x512 DXT1 解出盟军机场漫反射（金属板 + 鹰徽 + 警示条） |
 | 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
-| 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK06`；可选尾参 `TypeOverride:stem` 按 stem 直接加资产（地图没摆的建筑靠它补）。教程包现在 71 条 / 36 MB（地图对象 + 三阵营矿车/矿点 + 8 座苏联建筑 + 12 套施工架 + 8 个帝国卵）；`tools/anim_pack.py --repair-skeletons` 能给「骨架名就是 stem」的条目补骨架并挂上同名剪辑，见下方「施工架骨骼」 |
+| 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK06`；可选尾参 `TypeOverride:stem` 按 stem 直接加资产（地图没摆的建筑靠它补）。教程包现在 85 条 / 46 MB（地图对象 + 三阵营矿车/矿点 + 14 座苏联建筑 + 12 套施工架 + 10 个帝国卵 + 三阵营其余会缺的建筑）；`tools/anim_pack.py --repair-skeletons` 能给「骨架名就是 stem」的条目补骨架并挂上同名剪辑，`tools/pak_add_asset.py` 能按 `类型:stem` 往已建好的包里追加资产，见下方「施工架骨骼」与「后备资产库」 |
 | 地图物体 | `ObjectsList` 的 1,963 个摆位按世界坐标实例化，模型包 36 个类型全部命中（105,979 面）；阵营前缀 `allied` 长度写错曾让整个盟军无模型，候选记录改为「蒙皮优先 + 取最大」，未识别类型不再画占位盒，见 `docs/MODEL_RENDER.md` §8、`docs/map-allied-base.png` |
 | 场景内真实建筑 | 地形场景里按 `modelScale = 格宽/10` 与地形高度实例化真实网格，替换先前的启发式盒体；顶点在 JNI 侧做 Z-up→Y-up 与最低点基线归零，实测 6 栋建筑正确站立在地形上，见 `docs/model-scene.png` |
 | 地形高度编码 | u16 高度图是世界高度的 1/32 定点（`6,400 / 200 = 32`，两个锚点来自陆地平台与 `GlobalWaterSettings`）；1 格 = 8 世界单位，港池台坎 1,024 u16 = 4 格，先前的「幕墙」是值域归一化把它放大成 34 格所致，见 `docs/ASSET_STREAM_FORMAT.md` 第 13 节 |
@@ -39,7 +39,9 @@
 | 蒙皮装配 | 顶点存骨骼局部空间、`w0` 恒为单骨骼权重 255（纯刚体），装配用 `world[骨骼表[i0]]`；装配后包围盒与 `header_bbox` 逐位相同（`SBBARRACKS`/`SBTECHSTRUCTURE`/`ABAIRFIELD_BLD_SKN`），见 `docs/model-bake-compare.png` |
 | 刚性绑定 | 静态流里的网格有两种绑定：`i0 + w0`（平滑蒙皮，每顶点 4 骨 4 权）与**只有 `i0`、权重隐性为 1** 的刚性绑定。旧判据要求 `w0`，把后者当成"没有骨架"、顶点原地不动，于是起重机/战争工厂/反应堆/围墙/三个矿车/盟军与帝国的大部分建筑被拍扁成一叠零件（V89 的"一摞黑方块"就是它）。按刚性绑定装配后 `rest_bbox` 与 `header_bbox` 逐位相等（起重机 z `-8.18..45.51`），建筑还会播 `_BLD` 建造动画并转 `_IDLA`，见 `docs/v89_crane_before.png`、`docs/v89_crane_after.png` |
 | 贴图环绕 | 模型贴图的 `WRAP` 改成逐模型判定：UV 越界超过 0.02 的用 `REPEAT`（美术按平铺画的，超级反应堆 v 到 1.955、墙段 u 到 -1.37、起重机 v 到 -0.35），其余仍是 `CLAMP_TO_EDGE`（共享图集，越界像素属于别人）。V89 实测 13 个模型命中，见 `docs/REVERSE_LOG.md` |
-| 苏联建筑覆盖 | 14 座可造苏联建筑里，`tutorial.pak` 原先只带 7 座（按地图 `ObjectsList` 打的）。V89 用 `TypeOverride:stem` 补打 8 座（机场/船坞/精炼厂/碉堡/高炮/哨兵枪/铁幕/真空内爆弹）再合并进原包，40→48 条（22→28 MB）；只剩**磁爆线圈**在全库里只有 `_COL` 碰撞网格与贴图、没有 `W3DMesh`，仍走"本图没有 X 的模型，已退款"。14 座同框见 `docs/v89_gallery_all.png` |
+| 苏联建筑覆盖 | 14 座可造苏联建筑里，`tutorial.pak` 原先只带 7 座（按地图 `ObjectsList` 打的）。V89 用 `TypeOverride:stem` 补打 8 座（机场/船坞/精炼厂/碉堡/高炮/哨兵枪/铁幕/真空内爆弹）再合并进原包，40→48 条（22→28 MB）。当时留下的**磁爆线圈**曾被判成"全库只有 `_COL` 碰撞网格"——它只是不在零售流的 `static.bin` 里，V92 从 `WBStatic_12.big` 取回网格后已经能造（见下方「后备资产库」）。14 座同框见 `docs/v89_gallery_all.png` |
+| 后备资产库 | 零售 `StaticStream.big` 不是资产全集的唯一来源：`WBStatic_12.big`（328 MB，WorldBuilder 用的同一套 `static.manifest` + `static.bin`）里有编辑器必须能摆、而战役从没画过的资产。磁爆线圈就是典型——零售流只带它的贴图 `SBBaseDefenseAdvanced`、碰撞盒 `SBBASEDEFENSEADVANCED_COL` 和骨架，**没有 `W3DMesh`**；WB 流里 `SSBASEDEFENSEADVANCED_SKN.NEWSKIN` 有 886 KB。`modelpack` 的静态库参数现在接受 `主库;后备库`，后备库只贡献主库没有的记录名（不会覆盖零售美术）；运行时按 7 骨骨架装配后 `rest_bbox == header_bbox`（`-14.240,-14.240,0.007` .. `14.240,14.240,63.191`），14 座苏联建筑到此 14/14 可造，见 `docs/v92_coil_k1.png`、`docs/v92_coil_k2.png` |
+| 建筑覆盖 | 按 `gamedata.txt` 里 46 个 `constructible` 建筑做覆盖审计：补进 13 座（盟军基地防御/船坞/前哨/超武/超武高级/科技中心，日本基地防御/船坞/精炼厂/超武/超武高级 + 两座超武卵）后，包里 46/46 有网格、45/46 有漫反射图；唯一没图的是 `AlliedOutpost`——两套库里都只有 `AUOUTPOST` 网格、一张 `Outpost` 贴图都没有，是资产本身缺，不是映射写错。全部 512×512 贴图，实测 60 fps / `skin 110 us` / 无 FATAL，见 `docs/v92_row4.png` |
 | 施工架骨骼 | 苏联施工架**自带一套骨架**（`W3DHierarchy:SBBARRACKS_SCAFFOLD` 46 骨、`SBWARFACTORY_SCAFFOLD` 118 骨），名字就是脚手架本身、没有 `_skl` 尾巴，所以打包器按 `_skl` 找骨架时一个都找不到。V91 补上「裸 stem 也是骨架名」这条候选后，`skinmesh` 装配出来的 `rest_bbox` 与文件头 `header_bbox` 逐位相等（`-63.301,-44.735,-6.821` .. `50.728,45.121,40.542`），围栏从「散在地上的大号零件」变成立在建筑周围的一圈架体，见 `docs/v91_scaffold_fix.png`。同时修了多部件蒙皮的三个坑：格子条目只蒙第一批部件（`verts=556` → 2924）、各部件骨骼表不同却共用一张 remap（改为逐部件折进 `i0` 后清空）、首批无骨部件让 skin 表整体错位 556 个顶点 |
 | 建造中的动作 | 施工架自己的剪辑（`SBBARRACKS_SCAFFOLD`，500 帧 / 3 通道）只驱动一套**吊钩**：1616 个顶点里 16 个在动，包围盒 z 从 56.33（举起）落到 40.54（放下）再回位；建筑那份 `SBBARRACKS_BLD`（7 通道）打在脚手架骨 1–5 上，实测 752 个墙面顶点**零位移**。帝国的 `JUEGG_UNPACK` 是 0 通道空剪辑，卵的三块网格也全无骨骼。结论：**数据里没有"围栏一根根立起来"的装配动画**，能接的只有吊钩；运行时按 3.4 秒窗口把 500 帧拉伸 6.13 倍播一次（`ModelPass.stretchClip`） |
 | 网格骨骼表 | 顶点区段头 `+0x14`/`+0x18` 直接给出骨骼表的项数与偏移（36 个条目全部成立，且 `偏移 == align4(声明偏移+声明长度)`），`i0` 是这张表的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼；苏联反载具步兵 `0,1,3,…,21`，跳过骨头 2）。早前靠「声明串尾部 + 对齐 + 去尾 0」去猜，角色记录把声明串放在记录末尾，猜测直接跑出 payload，步兵蒙成一团碎片，见 `docs/unit-infantry.png` 与 `docs/W3D_MESH_FORMAT.md` §7.1–7.3 |
@@ -84,6 +86,7 @@
 - `native/src/w3dhierarchy.cpp`：`animated_world` / `bake_pose`，把动画四元数变成摆好姿势的网格。
 - `tools/anim_decode.py`：动画通道参考解码器，打印每根骨骼的转角与单位模长残差，`--emit` 输出 `RA3Q` 轨道。
 - `tools/anim_pack.py`：给已有的模型包补上片段，输出 `RA3MPK06`（按整条记录的 CRC 回溯 stem，再按命名规则挂上 `_BLD` / `_IDLA` / `_OPN` / `_GAG` 等全部可用片段；`--repair-skeletons` 同时给缺骨架的条目补上同名骨架，施工架就靠这条才能立起来）。
+- `tools/pak_add_asset.py`：往已建好的包里追加/替换条目，资产可以从**任意**一套静态库取（`--static-bin` + `--manifest` 指到 `WBStatic_12` 就行），不必按地图整包重打。参数是 `--asset 类型:stem`，stem 可写 `stem/*`（全部部件）或 `stem/NEWSKIN+NEWSKIN_FENCE`（指定部件）；贴图/骨架/剪辑按 `_skn`→`_d`、`ab`↔`au` 兄弟前缀、`advanced`→基础版、`ss`→`sb` 这几条规则自己找。磁爆线圈和 13 座建筑就是它补进来的。
 - `tools/mesh_audit.py`：整包体检。逐条目烘焙静止姿态，打印顶点/面数/骨骼/骨骼表项数/片段数与包围盒，并标出 `wide`（比高度还宽，多半是武器，也可能是骨架错）、`flat`（像零件不像本体）、`no-clip`（有骨架没动画）、`no-tex`、`no-mesh`。设备日志里的 `model pack … box=` 与它逐位相同，改渲染器之前先跑它。
 - `native/src/w3dskin.cpp`：`W3dSkinnedModel` / `build_skinned_model` / `skin_frame`，运行时逐帧蒙皮，一个模型可带多条片段。
 - `android/app/src/main/java/com/qzrsa/ra3port/gles/ModelRenderer.java` / `ModelViewerActivity.java`：模型查看器。
@@ -222,7 +225,9 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 - 手里拿着建筑时（顶栏显示「军营 · 点地面放下」），单指拖动＝移动占地框、点地面＝放下、
   顶栏「✕ 取消」＝退款；绿框可建、红框附原因（水上/重叠/离自己建筑太远）。见 `docs/v86_place.png`。
 - `--es gallery a,b,c` 按类型名把模型摆到地图中央，`--ez freeze true` 冻结自动巡逻，
-  `--ez noanim true` 直接画包里的绑定姿态（用来区分「蒙皮错」和「网格错」）。
+  `--ez noanim true` 直接画包里的绑定姿态（用来区分「蒙皮错」和「网格错」）；
+  `--ef gallerydist N` 覆盖画廊自己算的视距（画廊按 3 列 22 格的网格自取景，一座建筑
+  刚好、六座就装不下，拍整排时手动给一个更远的距离）。
 - `--es place <类型名>` 跳过建造计时直接进放置态；`--es buy a,b` 走付费生成路径，
   用来验证「单位从哪栋建筑的门出来」。
 - `--es base mcv` 在已有基地的地图上额外送一辆基地车（验证展开）；`--ez nobase true`

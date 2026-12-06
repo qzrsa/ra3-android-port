@@ -5817,3 +5817,137 @@ V91 重建模型包时顺手补了贴图回溯，先看一遍包里还缺图的�
 实测：`docs/v92_conyard.png`，盟军建造场从灰白块变成黄黑警示条纹 + 金属板。舱顶那只
 白色圆筒仍发白——那是同一张贴图上没有覆盖到的材质区（一个条目只能带一张图，多材质
 部件共用主图），属于已知限制，不是这次回溯的锅。
+
+---
+
+## V92 — 磁爆线圈在另一套静态库里（零售流本来就没有它）
+
+V91 收尾时登记的下一步是「去各 DLC 的 big 里搜 `SBBASEDEFENSEADVANCED_SKN`」。
+查下去发现，它不在任何 DLC 里，而在这台机器上另一套 WorldBuilder 静态库里。
+
+### 1. 零售流真的没有这条网格
+
+`StaticStream.big` 的 `static.manifest` 里，磁爆线圈只有三样东西：
+
+```
+Texture:SBBaseDefenseAdvanced            174916b
+W3DCollisionBox:SBBASEDEFENSEADVANCED_COL.OBBOX01   32b
+W3DHierarchy:SBBASEDEFENSEADVANCED_SKL      712b（7 骨）
+```
+
+`W3DMesh:SBBASEDEFENSEADVANCED*` 一条都没有——所以 V89 把它归成「全库只有 `_COL`」，
+走的是显式退款路径。这个结论对**零售流**是对的，对**资产全集**是错的。
+
+### 2. `WBStatic_12.big` 是同一套格式的另一份资产库
+
+`Data` 目录里除了 `WBData*.big`，还有 `WBStatic_12.big`（328 MB，2019-07 的时间戳）：
+
+```
+magic=BIG4 entries=4
+  data\static.bin       @128         320520312
+  data\static.manifest  @320520448     1566871   ← 未压缩，read_records 直接可读
+  data\static.relo / data\static.imp
+```
+
+里面的资产名和零售流同构（`W3DMesh:` / `Texture:` / `W3DHierarchy:` / `W3DAnimation:`），
+记录数 12122（零售流 12038），并且有
+
+```
+W3DMesh:SSBASEDEFENSEADVANCED_SKN.NEWSKIN   886880b
+W3DMesh:SSBASEDEFENSEADVANCED_SKN.FX_LIGHTNINGCHARGE  22596b
+W3DMesh:SSBASEDEFENSEADVANCED_SCAFFOLD.NEWSKIN_FENCE  27412b
+W3DHierarchy:SSBASEDEFENSEADVANCED_SKL      712b（7 骨）
+W3DAnimation:SSBASEDEFENSEADVANCED_BLD      3864b
+```
+
+WorldBuilder 必须能摆出战役里从没画过的建筑，所以它那一份是超集。
+
+装配验证（`skinmesh`）：
+
+```
+bones=7 skins=8682 remap=5
+baked=8682 of 8682
+rest_bbox  =(-14.240,-14.240,0.007)..(14.240,14.240,63.191)
+header_bbox=(-14.240,-14.240,0.007)..(14.240,14.240,63.191)   ← 逐位相等
+```
+
+63 单位高、28 宽的一根塔，就是磁爆线圈本体。注意艺术名是 `SS` 前缀（`SSBASEDEFENSE...`），
+而贴图跟建筑走 `SB` 拼法——这就是 V91.1 那条施工架别名坑的同源问题。
+
+### 3. 打包器改成「主库 + 后备库」
+
+`modelpack` 的第一个参数现在接受 `主库;后备库`：
+
+- 主库（`StaticStream.big`）的记录先入表，`static.bin` 原样保留（末尾 8 字节 trailer 截掉，
+  让累计偏移正好落回 `bin.size()`）；
+- 后备库只把**主库里不存在的记录名**追加到表尾，字节按顺序接到 bin 后面——累计偏移
+  是 `4 + 前面所有记录大小`，所以接在尾部就读得到；
+- 同名记录一律以主库为准，后备库**不能覆盖**零售美术。
+
+这样做的另一个好处是包不会因为后备库而膨胀：12038 条里绝大多数两边都有，只补差的。
+
+### 4. 顺手把 46 座可造建筑的账结了
+
+`gamedata.txt` 里 `constructible=1 & kind=structure` 一共 46 个类型，对着两套库审计：
+
+| 结果 | 数量 | 说明 |
+| --- | --- | --- |
+| 包内已有 | 33 | 地图自带 + V89/V90 补的 |
+| V92 补入 | 13 | 盟军 6（基地防御/船坞/前哨/超武/超武高级/科技中心）+ 日本 7（基地防御/船坞/精炼厂/超武/超武高级/两座超武卵） |
+| 有网格无贴图 | 1 | `AlliedOutpost` —— 两套库里都没有任何 `Outpost` 贴图 |
+
+日本卵不是独立模型：`JUEGG.*EGG` 全是 1608 字节的标记件，本体是共享的
+`JUEGG.EGGBASE01`（97016）+ `GLOWHOVER`（3504），所以两座超武卵按
+`juegg/SUPERWEAPONEGG+EGGBASE01+GLOWHOVER` 三件套打。
+
+设备日志逐条确认（`model pack N <类型> …`）：
+
+```
+71 SovietBaseDefenseAdvanced    verts=8682  tex=512x512  box=-14.24,0.00,-14.24..14.24,63.18,14.24
+73 AlliedNavalYard              verts=2989  tex=512x512  box=-77.80,0.00,-45.70..80.25,54.91,45.70
+75 AlliedTechStructure          verts=5847  tex=512x512  box=-60.29,0.00,-44.18..59.49,147.96,44.65
+80 JapanSuperweaponAdvanced     verts=7988  tex=512x512  box=-52.82,0.00,-57.83..52.82,74.87,57.83
+83 AlliedSuperweaponAdvanced    verts=7209  tex=512x512  box=-58.16,0.00,-44.18..46.01,73.04,44.48
+84 AlliedOutpost                verts=5656  tex=1x1      box=-20.05,0.00,-29.43..30.82,52.18,29.59
+```
+
+### 5. 新工具 `tools/pak_add_asset.py`
+
+按地图重打整包要重走 `modelpack` → `anim_pack` 两步，而补一两个资产不该动那 72 条。
+新脚本直接读任意一套静态库的 `manifest` + `bin`，按 `类型:stem` 追加/替换条目：
+
+```
+python tools/pak_add_asset.py \
+  --static-bin wb_static.bin.raw --manifest wb_static.manifest.raw \
+  --pack tutorial.pak --out tutorial_v92.pak \
+  --asset SovietBaseDefenseAdvanced:ssbasedefenseadvanced_skn \
+  --asset JapanSuperweaponEgg:juegg/SUPERWEAPONEGG+EGGBASE01+GLOWHOVER
+```
+
+贴图/骨架/剪辑的候选规则和探针一致，另外补了三条实测出来的：
+
+- `ab`↔`au` / `jb`↔`ju` 兄弟前缀（盟军前哨的网格是 `AUOUTPOST`，兄弟全是 `AB…`）；
+- `advanced` 回退到基础版贴图（盟军超武高级只带 `_CM`/`_NM`/`_SM` 三张通道图）；
+- `ss`→`sb` 拼法（磁爆线圈）。
+
+改条目的顺序：先删同类型旧条目，再 append，所以脚本可以反复跑。
+
+### 6. 调试开关：`--ef gallerydist`
+
+画廊按 3 列 × 22 格自算视距（`max(0.12, (rows+0.5)*22*unitsPerCell*0.75)`），一座建筑
+刚好装满一屏，拍整排就全糊在镜头前。新增 `gallerydist` 覆盖这个距离，页面布局不动。
+
+### 7. 实测
+
+- `docs/v92_coil_k1.png`（建造中：施工架围住塔基、绝缘子串露在架顶）、
+  `docs/v92_coil_k2.png`（建成：底座鼓形舱 + 三道环形绝缘子 + 塔顶球），
+  走的是真实建造流程（`build sovietbasedefenseadvanced: style 2, extra 52`）。
+- `docs/v92_row4.png`：六座新补建筑同框（盟军超武/科技中心、日本超武/精炼厂、两座基地防御），
+  都是完整几何 + 512×512 贴图，无塌陷、无贴图丢失。
+- 全程 60 fps、`skin 110 us`、`animated=71`、包 85 条 / 46 MB、无 FATAL。
+
+### 还没做的
+
+- `AlliedOutpost` 无漫反射图，资产本身缺；它只出现在战役「前哨」关卡，暂不放行。
+- `SovietAntiVehicleVehicleTech3` 依旧只有 `Tech1` 的图，全库没有 Tech3 的漫反射图。
+- 施工架仍是整体出现/撤除，没有「一根根立起来」（V91 已确认数据里没有这段动画）。

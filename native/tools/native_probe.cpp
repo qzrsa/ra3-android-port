@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1659,20 +1660,71 @@ int main(int argc, char** argv) {
         }
 
         if (cmd == "modelpack") {
-            // modelpack <staticbig> <manifest> <bin> <mapbig> <mapentry> <out.pak>
+            // modelpack <staticbig[;fallback...]> <manifest> <bin> <mapbig> <mapentry> <out.pak>
             if (argc < 8) return 2;
-            BigArchive sbig(argv[2]);
-            const BigEntry* man_entry = sbig.find(argv[3]);
-            const BigEntry* bin_entry = sbig.find(argv[4]);
-            if (!man_entry || !bin_entry) throw std::runtime_error("stream entry not found");
-            std::vector<uint8_t> man = sbig.read(*man_entry);
-            if (is_refpack(man)) man = refpack_decompress(man).data;
-            std::vector<uint8_t> bin = sbig.read(*bin_entry);
-            // static.bin uses the wide 90 FB RefPack header, so the record
-            // offsets only line up after decompression.
-            if (is_refpack(bin)) bin = refpack_decompress(bin).data;
-            const auto cat = catalog_manifest(man);
-            if (!cat.ok) throw std::runtime_error("manifest parse failed: " + cat.error);
+            // argv[2] may list several asset stores separated by ';'. The
+            // shipping StaticStream.big is authoritative for everything it
+            // carries, but a handful of meshes were only ever cut into the
+            // WorldBuilder store (WBStatic_12.big) - the Tesla coil being the
+            // loudest case: the retail archive ships its sheet, its collision
+            // box and its skeleton, and never its W3D mesh, so the type used to
+            // fall through to "no model, refunded". A fallback store only
+            // contributes records the first store does not already have, so it
+            // can add art but never shadow it.
+            std::vector<uint8_t> bin;
+            ManifestCatalog cat;
+            {
+                std::vector<std::string> stores;
+                for (size_t at = 0; at <= std::string(argv[2]).size();) {
+                    const std::string all = argv[2];
+                    const size_t sep = all.find(';', at);
+                    const size_t end = sep == std::string::npos ? all.size() : sep;
+                    if (end > at) stores.push_back(all.substr(at, end - at));
+                    if (sep == std::string::npos) break;
+                    at = sep + 1;
+                }
+                std::set<std::string> known;
+                for (size_t si = 0; si < stores.size(); ++si) {
+                    BigArchive store(stores[si]);
+                    const BigEntry* man_entry = store.find(argv[3]);
+                    const BigEntry* bin_entry = store.find(argv[4]);
+                    if (!man_entry || !bin_entry) throw std::runtime_error("stream entry not found");
+                    std::vector<uint8_t> man = store.read(*man_entry);
+                    if (is_refpack(man)) man = refpack_decompress(man).data;
+                    std::vector<uint8_t> sbin = store.read(*bin_entry);
+                    // static.bin uses the wide 90 FB RefPack header, so the
+                    // record offsets only line up after decompression.
+                    if (is_refpack(sbin)) sbin = refpack_decompress(sbin).data;
+                    const ManifestCatalog scat = catalog_manifest(man);
+                    if (!scat.ok) throw std::runtime_error("manifest parse failed: " + scat.error);
+                    if (si == 0) {
+                        cat = scat;
+                        bin = sbin;
+                        uint64_t body = 4;
+                        for (const auto& r : cat.records) body += r.size;
+                        // The shipping bin ends with an 8-byte trailer; drop it
+                        // so appended records land exactly where the cumulative
+                        // offsets expect them.
+                        if (bin.size() > body) bin.resize(static_cast<size_t>(body));
+                        for (const auto& r : cat.records) known.insert(lower(r.name));
+                        continue;
+                    }
+                    uint64_t at = 4;
+                    size_t added = 0;
+                    for (const auto& r : scat.records) {
+                        const std::string key = lower(r.name);
+                        if (!known.count(key) && at + r.size <= sbin.size()) {
+                            bin.insert(bin.end(), sbin.begin() + at, sbin.begin() + at + r.size);
+                            cat.records.push_back(r);
+                            known.insert(key);
+                            ++added;
+                        }
+                        at += r.size;
+                    }
+                    std::cout << "fallback " << stores[si] << ": +" << added
+                              << " records" << std::endl;
+                }
+            }
 
             std::vector<uint64_t> offsets(cat.records.size(), 0);
             {

@@ -1696,6 +1696,12 @@ public class TerrainViewerActivity extends Activity {
                 if (focusPitch >= 0f) renderer.requestPitch(focusPitch);
                 if (gallerySpec != null && !gallerySpec.isEmpty()) {
                     renderer.showModelGallery(gallerySpec.split(","));
+                    // The gallery frames itself from the grid it laid out, which
+                    // is a close-up tuned for one model. A six-building row needs
+                    // the camera to stand back much further, so let the caller
+                    // override the framing without touching the layout.
+                    final float galleryDistance = getIntent().getFloatExtra("gallerydist", 0f);
+                    if (galleryDistance > 0f) renderer.requestGalleryDistance(galleryDistance);
                 }
                 final String envText = environment == null
                         ? "\n环境: 无（使用默认光照）"
