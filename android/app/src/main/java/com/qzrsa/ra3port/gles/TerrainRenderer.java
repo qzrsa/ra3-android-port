@@ -6227,6 +6227,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             if (cage >= 0) {
                 unitBuildExtra[index] = cage;
                 modelPass.restartClip(cage);
+                // The cage clip is 500 frames of a crane hook at 24 fps - about
+                // twenty seconds of asset time for a three-and-a-bit second
+                // sequence. Stretch it over the window it is actually on screen
+                // for, so the hook lowers once and lifts once instead of
+                // standing still.
+                modelPass.stretchClip(cage, SOVIET_SCAFFOLD_SECONDS);
             }
         } else if (style == BUILD_JAPAN) {
             final int egg = modelIndexForIgnoreCase(type + "Egg");

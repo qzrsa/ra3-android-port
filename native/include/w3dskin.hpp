@@ -97,6 +97,19 @@ bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
                          const std::vector<uint8_t>& anim_payload,
                          W3dSkinnedModel& out);
 
+/**
+ * Same, but from a mesh that is already parsed and merged.
+ *
+ * A construction prop arrives as one record per material, and only the merged
+ * mesh has every vertex of it; skinning the first record alone animates a
+ * corner of the cage and leaves the rest behind.
+ */
+bool build_skinned_model(W3dMesh mesh,
+                         const std::vector<uint8_t>& hier_payload,
+                         const std::vector<std::vector<uint8_t>>& clip_payloads,
+                         const std::vector<std::string>& clip_names,
+                         W3dSkinnedModel& out);
+
 /** Applies `frame` of `clip` (clamped) and writes 8 floats per vertex. */
 bool skin_frame(const W3dSkinnedModel& model, size_t clip, uint32_t frame,
                 std::vector<float>& out);

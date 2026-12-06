@@ -715,7 +715,8 @@ std::vector<uint8_t> blob(const PackData& pack, uint32_t off, uint32_t size) {
 // no per-part matrix. Everything downstream then sees one mesh, which keeps the
 // single-mesh path untouched for units.
 ra3::W3dMesh parse_entry_mesh(const PackData& pack, const PackEntry& entry,
-                              const ra3::W3dHierarchy* hierarchy) {
+                              const ra3::W3dHierarchy* hierarchy,
+                              bool bake_rest = true) {
     ra3::W3dMesh merged;
     const size_t parts = entry.part_off.empty() ? 1 : entry.part_off.size();
     bool first_part = true;
@@ -724,7 +725,27 @@ ra3::W3dMesh parse_entry_mesh(const PackData& pack, const PackEntry& entry,
         const uint32_t size = entry.part_off.empty() ? entry.mesh_size : entry.part_size[p];
         ra3::W3dMesh part = ra3::parse_w3d_mesh(blob(pack, off, size));
         if (!part.ok) continue;
-        if (hierarchy != nullptr && !part.skins.empty()) ra3::bake_rest_pose(*hierarchy, part);
+        // Every part carries its own bone table (`i0` indexes that table, not
+        // the skeleton), and the parts of a container disagree: the cage body
+        // maps 37 slots onto bones 0 and 10..45, its walls map 8 onto 1..8.
+        // The merged mesh can only keep one table, so fold each part's table
+        // into the index right here and drop it - otherwise the first table
+        // gets applied to vertices that meant a different bone.
+        if (!part.bone_remap.empty()) {
+            for (auto& skin : part.skins) {
+                for (int k = 0; k < 4; ++k) {
+                    if (skin.weight[k] <= 0.0f) continue;
+                    const size_t bone = skin.bone[k];
+                    if (bone < part.bone_remap.size()) {
+                        skin.bone[k] = static_cast<uint8_t>(part.bone_remap[bone] & 0xff);
+                    }
+                }
+            }
+            part.bone_remap.clear();
+        }
+        if (bake_rest && hierarchy != nullptr && !part.skins.empty()) {
+            ra3::bake_rest_pose(*hierarchy, part);
+        }
         if (first_part) {
             merged.ok = true;
             merged.mesh_count = 0;
@@ -749,9 +770,15 @@ ra3::W3dMesh parse_entry_mesh(const PackData& pack, const PackEntry& entry,
         }
         const uint32_t base_vertex = static_cast<uint32_t>(merged.vertices.size());
         merged.vertices.insert(merged.vertices.end(), part.vertices.begin(), part.vertices.end());
+        // Keep the skin array aligned with the vertex array. A container does
+        // not have to start with a bound part: the barracks scaffold's first
+        // record is the crane boom (556 vertices, no bones) and the walls come
+        // second, so appending their skins at the front shifted every weight by
+        // 556 vertices.
+        merged.skins.resize(base_vertex);
         if (!part.skins.empty()) {
             merged.skins.insert(merged.skins.end(), part.skins.begin(), part.skins.end());
-        } else if (!merged.skins.empty()) {
+        } else {
             merged.skins.resize(merged.vertices.size());
         }
         for (uint32_t index : part.indices) merged.indices.push_back(index + base_vertex);
@@ -805,7 +832,7 @@ CachedModel* cached_model(const std::string& path, int index) {
         clip_payloads.push_back(blob(*pack, c.off, c.size));
         clip_names.push_back(c.name);
     }
-    if (!ra3::build_skinned_model(blob(*pack, entry.mesh_off, entry.mesh_size),
+    if (!ra3::build_skinned_model(parse_entry_mesh(*pack, entry, nullptr, false),
                                   blob(*pack, entry.hier_off, entry.hier_size),
                                   clip_payloads, clip_names, slot->model)) {
         __android_log_print(ANDROID_LOG_WARN, "ra3port", "skin model %d failed: %s", index,

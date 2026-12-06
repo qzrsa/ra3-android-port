@@ -1818,7 +1818,17 @@ int main(int argc, char** argv) {
                                                 stem + "_skl",
                                                 bare_a,
                                                 bare_b,
-                                                bare_c}) {
+                                                bare_c,
+                                                // The construction props are their own rig: a
+                                                // scaffold's skeleton is named exactly after
+                                                // the scaffold (`W3DHierarchy:SBBARRACKS_
+                                                // SCAFFOLD`), with no `_skl` tail. Every
+                                                // `replace_suffix` above returns empty for
+                                                // such a stem, so the cage used to pack
+                                                // without a skeleton and drew its vertices
+                                                // in bone-local space - a scattered cage
+                                                // twice the right size.
+                                                stem}) {
                     if (want.empty()) continue;
                     auto hi = hier_by_name.find(want);
                     if (hi != hier_by_name.end()) return static_cast<int>(hi->second);

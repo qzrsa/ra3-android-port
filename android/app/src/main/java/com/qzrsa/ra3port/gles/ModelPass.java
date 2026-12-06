@@ -213,6 +213,28 @@ public final class ModelPass {
         clipFrame[model] = -1;
     }
 
+    /**
+     * Makes a model's current clip run over {@code seconds} instead of its own
+     * length.
+     *
+     * <p>The Soviet cage clip is 500 frames at 24 fps - twenty seconds of a
+     * crane hook going down and coming back up - while the cage itself is only
+     * on screen for the three and a bit seconds a structure takes to go up. At
+     * the asset's own rate the hook would barely move; stretched over the
+     * sequence it lowers and lifts once, which is what the footage looks like.
+     */
+    public void stretchClip(int model, float seconds) {
+        if (clipRate == null || clipNames == null || model < 0 || model >= modelCount) return;
+        final int clip = clipCurrent[model];
+        if (clip < 0 || clipNames[model] == null || clip >= clipNames[model].length) return;
+        final int frames = clipFrames[model][clip];
+        final int fps = clipFps[model][clip];
+        if (frames <= 1 || fps <= 0 || seconds <= 0f) return;
+        clipRate[model] = frames / (seconds * fps);
+        Log.i(TAG, "stretch " + clipNames[model][clip] + " (" + frames + "f@" + fps
+                + ") over " + seconds + "s, rate x" + clipRate[model]);
+    }
+
     public void setAlphaTest(boolean on) {
         alphaTest = on;
     }
@@ -433,6 +455,7 @@ public final class ModelPass {
     private boolean[][] clipLoop;
     private int[] clipCurrent;         // which clip the model is playing
     private long[] clipStartNanos;     // when that clip started
+    private float[] clipRate;          // per-model playback multiplier (1 = asset fps)
     private int[] clipFrame;           // last frame uploaded
     private int[] moveClip;            // locomotion segment, -1 when there is none
     private int[] idleLoop;            // segment to fall back to when standing still
@@ -492,6 +515,8 @@ public final class ModelPass {
         clipLoop = new boolean[modelCount][];
         clipCurrent = new int[modelCount];
         clipStartNanos = new long[modelCount];
+        clipRate = new float[modelCount];
+        java.util.Arrays.fill(clipRate, 1f);
         clipFrame = new int[modelCount];
         moveClip = new int[modelCount];
         idleLoop = new int[modelCount];
@@ -840,7 +865,8 @@ public final class ModelPass {
 
             final int frames = clipFrames[i][clip];
             final int raw = fixedFrame >= 0 ? fixedFrame
-                    : (int) ((now - clipStartNanos[i]) / 1.0e9f / clipTimeScale * clipFps[i][clip]);
+                    : (int) ((now - clipStartNanos[i]) / 1.0e9f / clipTimeScale
+                             * clipFps[i][clip] * (clipRate != null ? clipRate[i] : 1f));
             int frame;
             if (clipLoop[i][clip]) {
                 frame = raw % frames;
@@ -1096,8 +1122,14 @@ public final class ModelPass {
 
     /**
      * Draws one construction extra (scaffold cage, egg pod) in an instance's
-     * transform. These meshes are rigid and carry no skeleton, so there is no
-     * skinned buffer to pick: the model's own buffer is already the right one.
+     * transform.
+     *
+     * <p>The cage is skinned like any other model: its entry carries the rig it
+     * was cut for (`W3DHierarchy:SBBARRACKS_SCAFFOLD`, 46 bones) and its own
+     * clip, so {@code updateAnimation} refreshes this buffer every frame and
+     * the crane hook travels while the structure goes up. The egg pod is rigid:
+     * its parts have no bone stream, and the pack gives it neither skeleton nor
+     * clip - the buffer is simply the model-space geometry.
      */
     private void drawExtraMesh(float[] projectionView, float[] inst, int o, int model,
                                float scale, float[] modelMatrix, float[] mvp) {

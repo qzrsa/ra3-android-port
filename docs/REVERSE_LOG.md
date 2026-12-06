@@ -5701,3 +5701,90 @@ JapanBarracksEgg          parts=3   bytes=102128   tex=JUEgg
 - 卵舱比建筑小一圈（`EGGBASE01` 只有 97 KB），零售版的舱体更接近建筑footprint；
   目前靠 0.55→1.0 的放大读成"展开"。
 - `AlliedConstructionYard` 依旧无贴图（V30 遗留的共享图未命中），与建造流程无关。
+
+---
+
+## V91 — 施工架自己的骨架：数据里没有"装配动画"，但围栏会站了
+
+V90 结尾登记的待办是「接上脚手架的自装配动画（`SB*_SCAFFOLD` 那 61 KB 剪辑驱动的是
+建筑那套骨架，需借建筑 `hier`）」。这一轮先验证这条假设，结论是**假设本身错了**：
+脚手架不是"没有骨架"，是**有一套自己的骨架**，而打包器从来没找到它。
+
+### 1. 名家不符：骨架名就是脚手架自己
+
+`static.manifest` 里 12 套苏联施工架各有自己的 `W3DHierarchy`：
+
+```
+W3DHierarchy:SBBARRACKS_SCAFFOLD            4612b   46 骨
+W3DHierarchy:SBWARFACTORY_SCAFFOLD          11812b  118 骨
+W3DHierarchy:SBSUPERWEAPON_SCAFFOLD         4912b   49 骨
+W3DHierarchy:SBREFINERY_SCAFFOLD            6212b   62 骨
+W3DHierarchy:SBAIRFIELD_SCAFFOLD            6012b   60 骨
+W3DHierarchy:SBNAVALYARD_SCAFFOLD_BLD       15912b  159 骨（唯一带 _BLD 的）
+```
+
+而 `hier_for()` 的候选只拼 `_skl`：对 `sbbarracks_scaffold` 这种没有 `_skn/_bld` 尾巴的
+stem，`replace_suffix` 全部返回空串，候选表里只剩 `_skl` 与空串，**裸 stem 从来没被
+试过**。补上 `stem` 作为最后一个候选即可命中。
+
+判据（`skinmesh`）：
+
+```
+bones=46 skins=1616 remap=37
+baked=1616 of 1616
+rest_bbox=(-63.301,-44.735,-6.821)..(50.728,45.121,40.542)
+header_bbox=(-63.301,-44.735,-6.821)..(50.728,45.121,40.542)   ← 逐位相等
+```
+
+三个部件各自的骨骼表还不一样（主体 37 项映射到 0、10..45；墙面 8 项映射到 1..8；
+吊臂部件 0 项），这也是下面第 2 条坑的来源。
+
+### 2. 多部件蒙皮的三个坑（V90 遗留，被这次骨架暴露）
+
+1. **只蒙第一批部件**。`cached_model()` 用 `entry.mesh_off/mesh_size` 建蒙皮模型，
+   那是包里的**第一个部件**。兵营脚手架的第一个部件恰好是吊臂（556 顶点），于是
+   `skin model 52 ... verts=556`，而绘制缓冲是合并后的 2924 顶点——三分之二永远静止。
+   改为用 `parse_entry_mesh(...)` 合并后交给 `build_skinned_model(W3dMesh, ...)` 新重载。
+2. **一张 remap 套所有部件**。`W3dMesh::bone_remap` 只有一份，合并时保留第一批的，
+   第二批的 `i0` 就会按错的表映射。改为逐部件把 `i0` 折成骨架下标后清空 remap。
+3. **skin 表错位**。`merged.skins.insert(end, part.skins)` 在「第一批无骨、第二批有骨」
+   时会把第二批的权重顶到第 0 个顶点上。改为先 `resize(base_vertex)` 补齐空 skin 再插入。
+
+修完日志：`skin model 52 SovietBarracksScaffold verts=2924 bones=46 remap=0 baseline=-6.8207`。
+
+### 3. 装配动画：数据里真没有
+
+把能拿到的剪辑都跑了一遍：
+
+| 剪辑 | 通道 | 打在谁身上 | 实测位移 |
+| --- | --- | --- | --- |
+| `SBBARRACKS_SCAFFOLD` | 3（骨 31/44/45） | 脚手架骨架 | 1616 顶点里 **16 个**在动，包围盒 z `56.33 → 40.54 → 56.33`：一只吊钩抬起、放下、回位 |
+| `SBBARRACKS_BLD` | 7（骨 1–5） | 脚手架骨架（墙面 752 顶点权重在骨 1–8） | **0 个顶点位移**，11 帧采样包围盒完全不变 |
+| `JUEGG_UNPACK` | **0** | 卵 | 空剪辑；`JUEGG.EGGBASE01/BARRACKSEGG/GLOWHOVER` 三块网格全无 `i0` |
+
+所以「围栏一根根立起来」不在资产里——零售版多半是引擎侧按建造进度做骨缩放或脚本拼装，
+W3D 这一层只有静态架体加一只吊钩。这一轮把能接的都接上：骨架、剪辑、按 3.4 秒窗口
+把 500 帧拉成一次完整起落（`ModelPass.stretchClip`，日志 `rate x6.1274505`）。
+
+### 4. 打包端的另外三处修正
+
+- `anim_pack.py` 的 stem 回溯原来只哈希**前 128 字节**，多部件条目里两个小部件字节相同
+  就会串味（苏联超级武器施工架被认成战争工厂的）。改成整条记录 CRC32。
+- 超级武器与超级武器·高级两套施工架各有一半部件共用，按「多数票」会打平。改为
+  「多数票优先、平票看 stem 与条目名的公共子串长度」，高级版这才拿到
+  `SBSUPERWEAPONADVANCED_SCAFFOLD`（而非普通版）。
+- 没有 `i0` 的条目不再硬塞骨架/剪辑：海军船坞施工架 158 个部件全是模型空间几何，
+  给它挂骨架只会白解析 15 KB。
+
+### 5. 实测
+
+- `docs/v91_scaffold_fix.png`：左 V90（格子条目散在建筑外、面积两倍），中 V91（围栏
+  围着建筑站住），右 V91 撤架后只剩建筑。
+- 全程 60 fps，`skin 113 us`，`animated=59`，无 FATAL。
+- `docs/v91_gallery2.png`：五座多部件/单部件建筑复查，无回归。
+
+### 还没做的
+
+- 围栏出现/撤走是瞬时的（3.4 秒窗口），没有"逐根立起"——数据里没有这段动画。
+- 卵舱仍靠 0.55→1.0 的放大读成"展开"，`JUEGG_UNPACK` 是 0 通道，没有别的可用信息。
+- `AlliedConstructionYard` 依旧无贴图（V30 遗留）。

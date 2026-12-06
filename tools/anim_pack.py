@@ -21,12 +21,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import struct
 import sys
+import zlib
 
 TAG_MESH = 0xC2B1A262
 TAG_ANIM = 0x2448AE30
+TAG_HIER = 0x61D7EA40
 
 # Clips worth attaching. Buildings only ever use the first two groups; units add
 # the locomotion and combat suffixes RA3 puts on infantry and vehicles.
@@ -245,6 +246,34 @@ def write_pack(path: str, entries) -> None:
                 fh.write(blob)
 
 
+def longest_common(a: str, b: str) -> int:
+    """Length of the longest substring shared by two lower-case names."""
+    best = 0
+    for i in range(len(a)):
+        for j in range(i + best + 1, len(a) + 1):
+            if a[i:j] in b:
+                best = j - i
+            else:
+                break
+    return best
+
+
+def pick_stem(names, kind: str) -> str | None:
+    """The stem a multi-part entry was cut from.
+
+    Most parts agree on it; the two Soviet superweapon scaffolds share half of
+    their parts, so a tie is broken by how much of the entry's own type name
+    the stem spells out (`sbsuperweaponadvanced_scaffold` beats
+    `sbsuperweapon_scaffold` for `SovietSuperweaponAdvancedScaffold`).
+    """
+    if not names:
+        return None
+    lowered = kind.lower().replace("_", "")
+    ranked = sorted(set(names), key=lambda s: (names.count(s), longest_common(s, lowered)),
+                    reverse=True)
+    return ranked[0]
+
+
 def strip_skin(stem: str) -> str:
     base = stem
     for tail in ("_bld_skn", "_skn", "_bld"):
@@ -253,12 +282,34 @@ def strip_skin(stem: str) -> str:
     return base
 
 
+def vertex_decl(mesh: bytes) -> str:
+    """The W3D vertex declaration (`p0:00:3f32 n0:0c:3f32 i0:5c:4u8 ...`).
+
+    A mesh that names an `i0` stream is bound to bones - either four bones and
+    four weights (smooth) or four bone slots with an implicit 1.0 (rigid). A
+    mesh without `i0` sits in model space and gains nothing from a skeleton.
+    """
+    if len(mesh) < 32:
+        return ""
+    vs = struct.unpack_from("<I", mesh, 4)[0]
+    if vs + 28 > len(mesh):
+        return ""
+    dlen, doff = struct.unpack_from("<II", mesh, vs + 12)
+    if dlen == 0 or doff + dlen > len(mesh):
+        return ""
+    return mesh[doff:doff + dlen].split(b"\0")[0].decode("latin1")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--static-bin", required=True, help="decompressed data\\static.bin")
     ap.add_argument("--manifest", required=True, help="decompressed data\\static.manifest")
     ap.add_argument("--pack", required=True, help="model pack to upgrade")
     ap.add_argument("--out", required=True, help="RA3MPK06 pack to write")
+    ap.add_argument("--repair-skeletons", action="store_true",
+                    help="give an entry the hierarchy of the stem its mesh came "
+                         "from when the pack arrived without one (a scaffold's "
+                         "rig is named after the scaffold, not after a *_skl)")
     args = ap.parse_args()
 
     print("reading manifest ...", flush=True)
@@ -267,18 +318,26 @@ def main() -> int:
 
     bin_data = open(args.static_bin, "rb").read()
 
-    # Content index: a mesh blob is a byte range of static.bin, so (size, digest
-    # of its first bytes) identifies the record it came from.
-    mesh_by_digest = {}
+    # Content index: a mesh blob is a byte range of static.bin, so (size, CRC)
+    # identifies the record it came from. Hashing only the first 128 bytes used
+    # to be enough for single-record entries; a multi-part container (scaffold,
+    # egg) can start with a tiny shared marker part, and two of those collide -
+    # the Soviet superweapon scaffold then came back as the war factory one.
+    view = memoryview(bin_data)
+    mesh_by_content = {}
     anim_by_name = {}
+    hier_by_name = {}
     for type_hash, name, offset, size in records:
         if type_hash == TAG_MESH and name.startswith("W3DMesh:"):
             stem = name[8:].split(".", 1)[0].lower()
-            digest = hashlib.blake2b(bin_data[offset:offset + 128], digest_size=16).digest()
-            mesh_by_digest[(size, digest)] = stem
+            key = (size, zlib.crc32(view[offset:offset + size]))
+            mesh_by_content.setdefault(key, stem)
         elif type_hash == TAG_ANIM and name.startswith("W3DAnimation:"):
             anim_by_name[name[13:].lower()] = (offset, size, name[13:])
-    print(f"  {len(mesh_by_digest)} meshes indexed, {len(anim_by_name)} clips named", flush=True)
+        elif type_hash == TAG_HIER and name.startswith("W3DHierarchy:"):
+            hier_by_name[name[13:].lower()] = (offset, size)
+    print(f"  {len(mesh_by_content)} meshes indexed, {len(anim_by_name)} clips named, "
+          f"{len(hier_by_name)} skeletons", flush=True)
 
     print("reading pack ...", flush=True)
     magic, entries = read_pack(args.pack)
@@ -286,6 +345,7 @@ def main() -> int:
 
     out = []
     attached = 0
+    repaired = 0
     missing = []
     for entry in entries:
         # A container arrives as several parts and must leave as several parts:
@@ -293,13 +353,39 @@ def main() -> int:
         # away the rest, which is exactly what a scaffold or an egg cannot
         # afford - the frame without its walls, the pod without its shell.
         mesh = entry.meshes[0] if entry.meshes else b""
-        digest = hashlib.blake2b(mesh[:128], digest_size=16).digest()
-        stem = mesh_by_digest.get((len(mesh), digest))
+        # Every part can name the stem; the biggest one is the body and the
+        # small ones are the shared material markers. Pick the stem that the
+        # most parts agree on, largest part first.
+        names = []
+        for part in entry.meshes:
+            hit = mesh_by_content.get((len(part), zlib.crc32(part)))
+            if hit:
+                names.append(hit)
+        stem = pick_stem(names, entry.kind)
+        base = strip_skin(stem) if stem else ""
+        hier = entry.hier
+        # A clip can only move vertices that are bound to bones. The imperial
+        # pod is a rigid mesh with no `i0` stream, so its `_unpack` clip (which
+        # carries 0 channels anyway) would be dead weight.
+        bound = any(" i0:" in " " + vertex_decl(part) for part in entry.meshes)
         clips = []
         if stem is None:
             missing.append(f"{entry.kind} (mesh {len(mesh)}b not in static.bin)")
         else:
-            base = strip_skin(stem)
+            if hier == b"" and args.repair_skeletons and bound:
+                # A construction prop is its own rig and its skeleton carries
+                # the prop's name (`W3DHierarchy:SBBARRACKS_SCAFFOLD`). The old
+                # lookup only ever tried `_skl` spellings, so every scaffold
+                # packed skeleton-less and drew in bone-local space - a cage
+                # scattered over twice its footprint instead of standing on it.
+                for want in (base + "_skl", base, stem + "_skl", stem):
+                    hit = hier_by_name.get(want)
+                    if hit:
+                        hier = bin_data[hit[0]:hit[0] + hit[1]]
+                        repaired += 1
+                        print(f"  skeleton: {entry.kind} <- W3DHierarchy:{want.upper()} "
+                              f"({len(hier)}b)", flush=True)
+                        break
             seen = set()
             for suffix, _role in CLIP_ROLES:
                 hit = anim_by_name.get(base + suffix)
@@ -310,11 +396,25 @@ def main() -> int:
                     continue
                 seen.add(clip_name)
                 clips.append((clip_name, bin_data[offset:offset + size]))
+            if not clips and bound:
+                # Not every clip is spelled `<stem>_<action>`: a scaffold's only
+                # clip is the scaffold itself, and the imperial pod's is
+                # `<stem>_unpack`. Try the bare name last, exactly like the
+                # probe's own candidate list does.
+                hit = anim_by_name.get(base)
+                if hit:
+                    offset, size, clip_name = hit
+                    clips.append((clip_name, bin_data[offset:offset + size]))
+                else:
+                    hit = anim_by_name.get(base + "_unpack")
+                    if hit:
+                        offset, size, clip_name = hit
+                        clips.append((clip_name, bin_data[offset:offset + size]))
             if clips:
                 attached += 1
             else:
                 missing.append(f"{entry.kind} <- {stem} (no clip)")
-        out.append(PackEntry(entry.kind, list(entry.meshes), entry.tex, entry.hier, clips))
+        out.append(PackEntry(entry.kind, list(entry.meshes), entry.tex, hier, clips))
 
     # RA3MPK06 carries a clip table per entry plus the part list: the runtime
     # needs both the blobs and their names to tell a one-shot build from a
@@ -323,7 +423,7 @@ def main() -> int:
 
     clips_total = sum(len(e.clips) for e in out)
     print(f"wrote {args.out}: {len(out)} entries, {attached} animated, "
-          f"{clips_total} clips", flush=True)
+          f"{repaired} skeleton(s) repaired, {clips_total} clips", flush=True)
     for line in missing[:10]:
         print(f"  no clip: {line}", flush=True)
     if len(missing) > 10:

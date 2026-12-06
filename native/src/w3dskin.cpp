@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace ra3 {
 namespace {
@@ -126,13 +127,13 @@ float bind_baseline(const W3dSkinnedModel& model) {
     return first ? 0.0f : lowest;
 }
 
-bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
+bool build_skinned_model(W3dMesh mesh,
                          const std::vector<uint8_t>& hier_payload,
                          const std::vector<std::vector<uint8_t>>& clip_payloads,
                          const std::vector<std::string>& clip_names,
                          W3dSkinnedModel& out) {
     out = W3dSkinnedModel{};
-    out.mesh = parse_w3d_mesh(mesh_payload);
+    out.mesh = std::move(mesh);
     if (!out.mesh.ok) {
         out.error = out.mesh.error.empty() ? "mesh parse failed" : out.mesh.error;
         return false;
@@ -178,6 +179,15 @@ bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
     out.baseline = bind_baseline(out);
     out.ok = true;
     return true;
+}
+
+bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
+                         const std::vector<uint8_t>& hier_payload,
+                         const std::vector<std::vector<uint8_t>>& clip_payloads,
+                         const std::vector<std::string>& clip_names,
+                         W3dSkinnedModel& out) {
+    return build_skinned_model(parse_w3d_mesh(mesh_payload), hier_payload, clip_payloads,
+                               clip_names, out);
 }
 
 bool build_skinned_model(const std::vector<uint8_t>& mesh_payload,
