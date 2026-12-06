@@ -59,6 +59,7 @@ public class TerrainViewerActivity extends Activity {
     private TextView deployChip;
     private BuildBar buildBar;
     private boolean debugHud;
+    private boolean drawOreMarkers = true;
     private String baseInfo = "";
     private String pickedInfo = "";
     /** Last selection line written to logcat, so it is logged once per change. */
@@ -550,6 +551,9 @@ public class TerrainViewerActivity extends Activity {
         // diagnostics; the game look is a single RA3-style hint line, so the
         // wall only shows behind --ez debug true.
         debugHud = getIntent().getBooleanExtra("debug", false);
+        // `--ez noore true` draws the minimap without the ore flecks: the only
+        // way to tell "the flecks cost frames" from "the map costs frames".
+        drawOreMarkers = !getIntent().getBooleanExtra("noore", false);
         title = new TextView(this);
         title.setText("RA3 原生地形 / GLES 场景（单击选中·双击选同类·拖动平移·双指旋转/缩放·长按拖动框选·点小地图跳转）");
         title.setTextColor(0xffc8a55a);
@@ -1980,6 +1984,8 @@ public class TerrainViewerActivity extends Activity {
         private final Paint selRing = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint spawnRing = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint spawnDot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint oreDot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint oreEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
         private android.graphics.Bitmap terrain;
         private int mapW;
         private int mapH;
@@ -1988,6 +1994,11 @@ public class TerrainViewerActivity extends Activity {
         private final android.graphics.RectF mapRect = new android.graphics.RectF();
         // Minimap rubber band, in view pixels.
         private boolean banding;
+        // One line whenever the ore list changes size: how many flecks the map
+        // asked for and where the first one landed. Without it, "the minimap
+        // has no ore" and "the ore is amber on sand" look exactly the same.
+        private int oreLoggedCount = -1;
+        private int blipsLogged = -1;
         private float bandX0, bandY0, bandX1, bandY1;
         private float downX, downY;
         private int downUnit = -1;
@@ -2024,6 +2035,8 @@ public class TerrainViewerActivity extends Activity {
             spawnRing.setStyle(Paint.Style.STROKE);
             spawnRing.setStrokeWidth(Math.max(1f, dp(1.4f)));
             spawnDot.setStyle(Paint.Style.FILL);
+            oreDot.setColor(0xFFFFDA70);
+            oreEdge.setColor(0xFF14160F);
             band.setColor(0xFFFFE08A);
             band.setStyle(Paint.Style.STROKE);
             band.setStrokeWidth(Math.max(1f, dp(1f)));
@@ -2181,10 +2194,52 @@ public class TerrainViewerActivity extends Activity {
             // The drawn rect is the single source of truth for the inverse
             // transform, so dots, the camera quad and touches cannot drift.
             mapRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH);
+            // Ore fields before the units, so a truck parked on a mine still
+            // reads as a truck. A pale square rather than a dot: ore is a
+            // patch of ground, and the alpha carries how much of it is left,
+            // which is the one thing a dot cannot say. The node list is the
+            // same one the harvesters walk to, so a marker on a corner of the
+            // map that no truck ever visits is a bug, not a decoration.
+            final float[] ore = drawOreMarkers ? renderer.oreMarkers() : new float[0];
+            // Log on every change of count, not once: the map is placed in more
+            // than one pass, so a latched "4 fields" line would be the truth
+            // about a half-built object list.
+            if (ore.length > 0 && ore.length != oreLoggedCount) {
+                oreLoggedCount = ore.length;
+                // Screen coordinates as well as view coordinates, so a
+                // screenshot can be checked pixel-for-pixel against the log.
+                final int[] at = new int[2];
+                getLocationOnScreen(at);
+                Log.i("ra3port", String.format(java.util.Locale.US,
+                        "minimap: %d ore fields, first at %.0f,%.0f, map rect %.0f,%.0f %.0fx%.0f, view at %d,%d",
+                        ore.length / 3, cx + ore[0] * halfW, cy + ore[1] * halfH,
+                        mapRect.left, mapRect.top, mapRect.width(), mapRect.height(),
+                        at[0], at[1]));
+            }
+            for (int i = 0; i + 2 < ore.length; i += 3) {
+                final float px = cx + ore[i] * halfW;
+                final float py = cy + ore[i + 1] * halfH;
+                final float frac = ore[i + 2];
+                final float side = dp(1.2f + 1.2f * frac);
+                // A dark halo first: cannes is sand on sand, and a bare gold
+                // tile measured 208,188,132 against a 215,195,136 plaza -
+                // invisible. The halo is what makes it a mark rather than a
+                // lighter patch of ground.
+                final float halo = dp(0.8f);
+                oreEdge.setAlpha(110);
+                canvas.drawRect(px - side - halo, py - side - halo,
+                        px + side + halo, py + side + halo, oreEdge);
+                oreDot.setAlpha((int) (150f + 105f * frac));
+                canvas.drawRect(px - side, py - side, px + side, py + side, oreDot);
+            }
             // One dot per live unit, coloured by faction; the group that is
             // currently selected gets a white ring so the minimap doubles as
             // a selection readout.
             final float[] units = renderer.minimapUnits();
+            if (units.length != blipsLogged) {
+                blipsLogged = units.length;
+                Log.i("ra3port", "minimap: " + (units.length / 4) + " blips");
+            }
             for (int i = 0; i + 3 < units.length; i += 4) {
                 final float px = cx + units[i] * halfW;
                 final float py = cy + units[i + 1] * halfH;

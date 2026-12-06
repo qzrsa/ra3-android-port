@@ -417,6 +417,33 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         return java.util.Arrays.copyOf(out, n * 3);
     }
 
+    /**
+     * Ore fields for the minimap, {x, z, fraction} triples: fraction is what
+     * is left of the node, 1 at full and 0 once stripped. The positions are
+     * the same scene coordinates the trucks drive to, so a fleck on the
+     * minimap and a harvester's destination are the same point by
+     * construction. A stripped node is left out rather than drawn faded - the
+     * map has to be able to say "there is nothing there any more".
+     */
+    public float[] oreMarkers() {
+        if (oreNodes.isEmpty()) return new float[0];
+        final float[] out = new float[oreNodes.size() * 3];
+        int n = 0;
+        for (int i = 0; i < oreNodes.size(); ++i) {
+            float frac = 1f;
+            if (oreReserve != null && i < oreReserve.length) {
+                frac = oreReserve[i] / ORE_NODE_VALUE;
+            }
+            if (frac <= 0.02f) continue;
+            final float[] p = oreNodes.get(i);
+            out[n * 3] = p[0];
+            out[n * 3 + 1] = p[1];
+            out[n * 3 + 2] = Math.min(1f, frac);
+            ++n;
+        }
+        return java.util.Arrays.copyOf(out, n * 3);
+    }
+
     /** The side the player is on; -1 until a unit has been asked about. */
     private int ownTeam() {
         if (unitTeam == null || unitDead == null) return -1;
@@ -823,18 +850,39 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * minimap dots. Allocated fresh each call - it runs on the UI thread at a
      * few Hz, against volatile arrays the GL thread mutates, so read-only is
      * safe.
+     *
+     * <p>Scenery is not a contact. Cannes carries 3553 instances and 3353 of
+     * them are trees, rocks and railings with no side; drawing a dot for each
+     * turned the whole map into a grey smear that hid the ore and the ground
+     * alike. Dropping them did not move the frame rate - the 3D pass is the
+     * cost there - but 3500 antialiased circles per invalidate was pure waste
+     * on the UI thread. A structure without an owner still earns a blip,
+     * because a neutral derrick is something a player can walk up to and a
+     * shrub is not.
      */
     public float[] minimapUnits() {
         if (instanceData == null || unitDead == null) return new float[0];
+        // The scratch buffer is sized for the whole map, the result for the
+        // blips: a 3553-instance map handed the UI thread a 56 KB array every
+        // invalidate when four fifths of it was scenery that never got drawn.
+        final int need = instanceCount * 4;
+        if (minimapScratch == null || minimapScratch.length < need) {
+            minimapScratch = new float[Math.max(64, need)];
+        }
+        final float[] out = minimapScratch;
         int n = 0;
-        final float[] out = new float[instanceCount * 4];
         for (int i = 0; i < instanceCount; ++i) {
             if (i >= unitDead.length || unitDead[i]) continue;
             final int o = i * 5;
             if (o + 3 >= instanceData.length) continue;
+            final int team = i < unitTeam.length ? unitTeam[i] : -1;
+            if (team < 0 && (unitStructure == null || i >= unitStructure.length
+                    || !unitStructure[i])) {
+                continue;
+            }
             out[n * 4] = instanceData[o + 1];
             out[n * 4 + 1] = instanceData[o + 3];
-            out[n * 4 + 2] = i < unitTeam.length ? unitTeam[i] : -1;
+            out[n * 4 + 2] = team;
             out[n * 4 + 3] = unitSelected != null && i < unitSelected.length
                     && unitSelected[i] ? 1f : 0f;
             ++n;
@@ -2312,6 +2360,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final java.util.List<float[]> oreNodes = new java.util.ArrayList<>();
     private final java.util.List<float[]> refineries = new java.util.ArrayList<>();
     private float[] oreReserve;        // remaining $ per ore node, parallel to oreNodes
+    private float[] minimapScratch;    // reused between minimap snapshots
     private int[] oreNodeInstance;     // static instance index of each ore node, -1 = no mesh
     private boolean[] oreSunk;         // a dry node's mesh is sunk below the terrain once
     private byte[] unitHarvState;      // HARV_* per miner instance, -1 = not a miner
