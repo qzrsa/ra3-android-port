@@ -2318,8 +2318,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Scratch handed to the model pass once per frame. */
     private float[] buildScaleBuf;
     private int[] buildExtraBuf;
+    /** How much of the body / of the extra mesh is standing, 0..1, -1 = all. */
+    private float[] buildCutBuf;
+    private float[] buildCutExtraBuf;
     /** Debug: stretches the sequence so each phase can be photographed. */
     private float buildTimeScale = 1f;
+    /** Debug: one line a second saying how far each build sequence has got. */
+    private boolean buildTrace;
+    private int buildTraceClock;
 
     /**
      * Room 颜色 as a per-side multiplier over the baked colour. Three floats
@@ -6203,6 +6209,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (modelPass != null) modelPass.setClipTimeScale(scale);
     }
 
+    /** Debug: logs each construction sequence's age and reveal once a second. */
+    public void setBuildTrace(boolean on) {
+        buildTrace = on;
+    }
+
     /** Debug: drops a type a little left or right of the camera target. */
     public void spawnAtCameraOffset(String type, float offset) {
         requestSpawnAt(type, com.qzrsa.ra3port.Player.team(),
@@ -6282,15 +6293,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
-     * Turns the per-instance build clock into the two numbers the model pass
-     * reads: a scale multiplier and an extra mesh.
+     * Turns the per-instance build clock into what the model pass draws: a
+     * scale multiplier, an extra mesh, and how much of each is standing.
      *
-     * <p>Allied structures need neither, because their `_BLD` clip already
-     * lifts the parts out of the ground - the animation is the sequence. A
-     * Soviet cage stands at full size around the building it is putting
-     * together. The imperial pod replaces the building while it stands, and
-     * then the structure grows out of it, which is the unpack the pack's
-     * `JUEGG_UNPACK` record was cut for.
+     * <p>Allied structures need only the clip - their `_BLD` body lifts its own
+     * parts out of the ground. The other two sides have no such clip in the
+     * data (V91 looked), so both are staged here instead of appearing whole:
+     *
+     * <ul>
+     * <li>Soviet - the cage goes up from the ground (0-1.2 s) as if being
+     * erected, the building assembles inside it (0.5-2.7 s), then the cage is
+     * taken down from the top (2.7-3.4 s).</li>
+     * <li>Imperial - the pod stands complete, then the building pushes out of
+     * it from the bottom up while the pod peels away from the top down.</li>
+     * </ul>
      */
     private void prepareBuildVisuals() {
         if (unitBuildStyle == null) return;
@@ -6298,28 +6314,65 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             final int n = Math.max(32, instanceCount);
             buildScaleBuf = new float[n];
             buildExtraBuf = new int[n];
+            buildCutBuf = new float[n];
+            buildCutExtraBuf = new float[n];
         }
         for (int i = 0; i < instanceCount; ++i) {
             float s = 1f;
             int extra = -1;
+            float cutBody = -1f;
+            float cutExtra = -1f;
             final byte style = unitBuildStyle[i];
+            final float age = unitBuildAge[i];
             if (style == BUILD_SOVIET) {
                 extra = unitBuildExtra[i];
+                // Erect the cage, then take it down again. The dismantle is
+                // subtracted from the top rather than the rise, so the net cut
+                // never goes back up through the middle of the sequence.
+                final float up = sweep(age, 0f, SOVIET_SCAFFOLD_SECONDS * 0.35f);
+                final float down = sweep(age, SOVIET_SCAFFOLD_SECONDS * 0.79f,
+                        SOVIET_SCAFFOLD_SECONDS);
+                cutExtra = down > 0f ? 1f - down : up;
+                cutBody = sweep(age, SOVIET_SCAFFOLD_SECONDS * 0.15f,
+                        SOVIET_SCAFFOLD_SECONDS * 0.79f);
             } else if (style == BUILD_JAPAN) {
-                final float age = unitBuildAge[i];
+                extra = unitBuildExtra[i];
                 if (age < JAPAN_EGG_SECONDS) {
                     s = 0.0006f;   // the pod is the structure until it opens
-                    extra = unitBuildExtra[i];
+                    cutExtra = 1f;
                 } else {
                     final float p = Math.min(1f,
                             (age - JAPAN_EGG_SECONDS) / JAPAN_UNPACK_SECONDS);
-                    s = 0.55f + 0.45f * p;
+                    // The building grows out of the pod; the pod shell is
+                    // removed from the top down as it does. Scaling the body up
+                    // from 0.55 read as a balloon inflating, not as unpacking.
+                    cutBody = p;
+                    cutExtra = 1f - p;
+                    if (p >= 1f) extra = -1;
                 }
             }
             buildScaleBuf[i] = s;
             buildExtraBuf[i] = extra;
+            buildCutBuf[i] = cutBody;
+            buildCutExtraBuf[i] = cutExtra;
+            if (buildTrace && style != BUILD_NONE
+                    && (buildTraceClock -= 1) <= 0) {
+                Log.i("ra3port", String.format(Locale.US,
+                        "build #%d style %d age %.2f cut body %.2f extra %.2f",
+                        i, style, age, cutBody, cutExtra));
+                buildTraceClock = 60;
+            }
         }
         modelPass.setBuildVisuals(buildScaleBuf, buildExtraBuf);
+        modelPass.setBuildCuts(buildCutBuf, buildCutExtraBuf);
+    }
+
+    /** Normalised position of {@code age} inside [from, to], clamped to 0..1. */
+    private static float sweep(float age, float from, float to) {
+        if (to <= from) return 1f;
+        if (age <= from) return 0f;
+        if (age >= to) return 1f;
+        return (age - from) / (to - from);
     }
 
     private void spawnUnit(String type, int team, float ox, float oz, boolean paid) {

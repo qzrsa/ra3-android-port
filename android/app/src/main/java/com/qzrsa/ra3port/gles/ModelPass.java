@@ -39,7 +39,12 @@ public final class ModelPass {
             + "attribute vec2 aUv;\n"
             + "varying vec3 vLight;\n"
             + "varying vec2 vUv;\n"
+            + "varying float vLocalY;\n"
             + "void main() {\n"
+            + "    // The reveal cut is applied in mesh space, so an instance can grow\n"
+            + "    // out of the ground regardless of where it stands or how big it is.\n"
+            + "    // Yaw and uniform scale do not reorder vertices along Y.\n"
+            + "    vLocalY = aPos.y;\n"
             + "    vUv = vec2(aUv.x, 1.0 - aUv.y);\n"
             + "    float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.15);\n"
             + "    vLight = uAmbient + uDiffuse * ndl;\n"
@@ -50,6 +55,7 @@ public final class ModelPass {
             "precision mediump float;\n"
             + "varying vec3 vLight;\n"
             + "varying vec2 vUv;\n"
+            + "varying float vLocalY;\n"
             + "uniform sampler2D uTexture;\n"
             + "uniform float uTextured;\n"
             + "uniform float uAlphaTest;\n"
@@ -57,7 +63,9 @@ public final class ModelPass {
             + "uniform vec3 uVoid;\n"
             + "uniform float uMono;\n"
             + "uniform vec3 uPass;\n"
+            + "uniform float uCut;\n"
             + "void main() {\n"
+            + "    if (uCut >= 0.0 && vLocalY > uCut) discard;\n"
             + "    vec3 base = vec3(0.62, 0.65, 0.70);\n"
             + "    if (uTextured > 0.5) {\n"
             + "        vec4 tex = texture2D(uTexture, vUv);\n"
@@ -107,6 +115,8 @@ public final class ModelPass {
     private int uVoid = -1;
     private int uMono = -1;
     private int uPass = -1;
+    /** Mesh-space height above which fragments are dropped, -1 for "no cut". */
+    private int uCut = -1;
     /**
      * Per-side colour ratio, three floats per side, indexed by the renderer's
      * allegiance (0 allied, 1 soviet, 2 japan): house colour divided by the
@@ -128,6 +138,20 @@ public final class ModelPass {
      */
     private float[] instanceScale;
     private int[] instanceExtra;
+    /**
+     * How much of a mesh is standing, as a fraction of its own height: 0 draws
+     * nothing, 1 draws all of it, negative means "no cut at all".
+     *
+     * <p>The pack has no assembly animation for the Soviet cage or the imperial
+     * pod - V91 established that by looking for one and finding nothing but a
+     * crane hook - so the reveal is done here instead: the fragment shader
+     * drops everything above a height that climbs from the ground up. That is
+     * what a scaffold being erected and a building being assembled inside it
+     * actually look like, and it costs one uniform.
+     */
+    private float[] instanceCut;
+    /** Same, for the extra mesh drawn alongside (a cage coming down again). */
+    private float[] instanceCutExtra;
     /** Debug: stretches clip playback by this factor, so a build can be caught. */
     private float clipTimeScale = 1f;
     /** Per-model stand-in colour for unpainted UV space. */
@@ -191,6 +215,12 @@ public final class ModelPass {
     public void setBuildVisuals(float[] scale, int[] extraMesh) {
         instanceScale = scale;
         instanceExtra = extraMesh;
+    }
+
+    /** Per-instance reveal fraction (0..1) for the body and the extra mesh. */
+    public void setBuildCuts(float[] cut, float[] cutExtra) {
+        instanceCut = cut;
+        instanceCutExtra = cutExtra;
     }
 
     /**
@@ -981,6 +1011,7 @@ public final class ModelPass {
         uVoid = GLES20.glGetUniformLocation(program, "uVoid");
         uMono = GLES20.glGetUniformLocation(program, "uMono");
         uPass = GLES20.glGetUniformLocation(program, "uPass");
+        uCut = GLES20.glGetUniformLocation(program, "uCut");
     }
 
     /**
@@ -1068,6 +1099,7 @@ public final class ModelPass {
             Matrix.scaleM(modelMatrix, 0, drawScale, drawScale, drawScale);
             Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
+            GLES20.glUniform1f(uCut, cutFor(i, model, instanceCut));
             applyPassTint(i);
 
             if (textureIds[model] != 0) {
@@ -1110,7 +1142,8 @@ public final class ModelPass {
             for (int i = 0; i < count; ++i) {
                 final int extra = i < instanceExtra.length ? instanceExtra[i] : -1;
                 if (extra < 0 || extra >= modelCount) continue;
-                drawExtraMesh(projectionView, inst, i * 5, extra, scale, modelMatrix, mvp);
+                drawExtraMesh(projectionView, inst, i * 5, extra, scale, modelMatrix, mvp,
+                        cutFor(i, extra, instanceCutExtra));
             }
         }
         GLES20.glDisableVertexAttribArray(aPos);
@@ -1118,6 +1151,27 @@ public final class ModelPass {
         GLES20.glDisableVertexAttribArray(aUv);
         if (cullMode > 0) GLES20.glDisable(GLES20.GL_CULL_FACE);
         if (logSlots) staggerLogged = true;
+    }
+
+    /**
+     * Turns a reveal fraction into a mesh-space cut height.
+     *
+     * <p>The caller passes how much of the model should be standing (0 at the
+     * ground, 1 at the top) and the pass scales it by the model's own rest-pose
+     * height. Doing the multiply here keeps the renderer from having to know
+     * how tall a cage or a pod is in mesh units, and it keeps the two draws of
+     * an instance (body and extra) consistent.
+     */
+    private float cutFor(int instance, int model, float[] fractions) {
+        if (fractions == null || instance >= fractions.length) return -1f;
+        final float f = fractions[instance];
+        if (f < 0f) return -1f;
+        if (f >= 1f) return -1f;
+        final float top = modelTop != null && model < modelTop.length ? modelTop[model] : 0f;
+        // A model with no measured height cannot be cut - drawing nothing would
+        // be a silent disappearance rather than a reveal.
+        if (top <= 0f) return -1f;
+        return f * top;
     }
 
     /**
@@ -1132,7 +1186,7 @@ public final class ModelPass {
      * clip - the buffer is simply the model-space geometry.
      */
     private void drawExtraMesh(float[] projectionView, float[] inst, int o, int model,
-                               float scale, float[] modelMatrix, float[] mvp) {
+                               float scale, float[] modelMatrix, float[] mvp, float cut) {
         final FloatBuffer vb = buffers[model];
         final ShortBuffer ib = indices[model];
         if (vb == null || ib == null || vb.capacity() == 0) return;
@@ -1142,6 +1196,7 @@ public final class ModelPass {
         Matrix.scaleM(modelMatrix, 0, scale, scale, scale);
         Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
         GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
+        GLES20.glUniform1f(uCut, cut);
         applyPassTint(o / 5);
         if (textureIds[model] != 0) {
             GLES20.glUniform1f(uTextured, 1f);

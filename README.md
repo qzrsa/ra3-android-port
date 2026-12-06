@@ -45,7 +45,7 @@
 | 施工架骨骼 | 苏联施工架**自带一套骨架**（`W3DHierarchy:SBBARRACKS_SCAFFOLD` 46 骨、`SBWARFACTORY_SCAFFOLD` 118 骨），名字就是脚手架本身、没有 `_skl` 尾巴，所以打包器按 `_skl` 找骨架时一个都找不到。V91 补上「裸 stem 也是骨架名」这条候选后，`skinmesh` 装配出来的 `rest_bbox` 与文件头 `header_bbox` 逐位相等（`-63.301,-44.735,-6.821` .. `50.728,45.121,40.542`），围栏从「散在地上的大号零件」变成立在建筑周围的一圈架体，见 `docs/v91_scaffold_fix.png`。同时修了多部件蒙皮的三个坑：格子条目只蒙第一批部件（`verts=556` → 2924）、各部件骨骼表不同却共用一张 remap（改为逐部件折进 `i0` 后清空）、首批无骨部件让 skin 表整体错位 556 个顶点 |
 | 盟军建造节奏 | 盟军的建造序列就是建筑本体上的 `_BLD` 剪辑，但**不是每座建筑都有「从地下升起」**：军营的帧 0 有 685 个顶点在地下，船坞的 45 帧只是吊臂从收起到甩出（包围盒只在 z 上挪 4 个单位、x 侧甩到 -88）。放置时统一 `restartClip` 并用 `stretchClip` 把剪辑拉伸到 `ALLIED_RISE_SECONDS`（2.4 秒），免得剪辑 1.9 秒跑完、剩下的时间建筑干站着等进度条，见 `docs/v92_allied_rise.png` |
 | 建造中的动作 | 施工架自己的剪辑（`SBBARRACKS_SCAFFOLD`，500 帧 / 3 通道）只驱动一套**吊钩**：1616 个顶点里 16 个在动，包围盒 z 从 56.33（举起）落到 40.54（放下）再回位；建筑那份 `SBBARRACKS_BLD`（7 通道）打在脚手架骨 1–5 上，实测 752 个墙面顶点**零位移**。帝国的 `JUEGG_UNPACK` 是 0 通道空剪辑，卵的三块网格也全无骨骼。结论：**数据里没有"围栏一根根立起来"的装配动画**，能接的只有吊钩；运行时按 3.4 秒窗口把 500 帧拉伸 6.13 倍播一次（`ModelPass.stretchClip`） |
-| 网格骨骼表 | 顶点区段头 `+0x14`/`+0x18` 直接给出骨骼表的项数与偏移（36 个条目全部成立，且 `偏移 == align4(声明偏移+声明长度)`），`i0` 是这张表的下标而不是骨架下标（机场 `0,5,6,…,27`，跳过四座 ±90° 偏航角楼；苏联反载具步兵 `0,1,3,…,21`，跳过骨头 2）。早前靠「声明串尾部 + 对齐 + 去尾 0」去猜，角色记录把声明串放在记录末尾，猜测直接跑出 payload，步兵蒙成一团碎片，见 `docs/unit-infantry.png` 与 `docs/W3D_MESH_FORMAT.md` §7.1–7.3 |
+| 建造显形 | 苏联施工架与帝国卵舱"整体出现 / 整体消失"的问题在 V93 解决：数据里没有装配动画（见「建造中的动作」），于是改在片元着色器里按**网格空间高度**丢弃片元——`ModelPass` 多一个 `uCut` uniform 与 `vLocalY` 插值，`TerrainRenderer` 每帧给出「立起来多少」（0~1，按模型自身高度换算），架体先自下而上立起、建筑在架内自下而上装好、架体再自上而下拆走；卵舱的"展开"也从整体缩放到 0.55→1.0 改成建筑自下而上顶出、舱壳自上而下褪掉。开关 `--ez buildtrace true` 每秒打一行 `age / cut body / cut extra`，实测数值与设计相位一致（age 0.35 → 架体 0.29、主体 0）、60 fps 不变，见 `docs/v93_soviet_rise.png`、`docs/v93_soviet_inside.png`、`docs/v93_japan_unpack.png` |
 | 动画播放 | `0x77f97305` 压缩四元数通道解出来的姿态已经进渲染循环：`w3dskin` 缓存「网格+骨架+多片段」，JNI 把每帧姿态直接写进绘制用的 DirectByteBuffer，`ModelPass` 用统一墙钟推进并按片段切换。模型包 v5 每条目带一张片段表，建造动画播一次后自动转 `_IDLA` / `_GAG`，见 `docs/anim-airfield-build.png` |
 | 单位 | 带移动片段的条目就是单位：载具 `_IDLA`/`_MOVA`，步兵 `_BIDA`/`_RUNA`。`ModelPass` 每帧比对实例位移来决定播移动还是待机，`TerrainRenderer` 给它一条演示巡逻航线。角色骨架的片段恒带 180° 基翻转，构建时整条拒收，步兵保留正确绑定姿态，见 `docs/unit-patrol.png` |
 | 指挥单位 | 点单位选中、选中后点地面下达移动命令：拾取把几何位置经同一 MVP 投影回屏幕（命中圈 44 px），地面点由相机轨道状态解射线求交（不反解 MVP）。文字面板改成浮在视口之上，视口尺寸恒定，触摸与画面 1:1，见 `docs/unit-command.png` |
@@ -267,13 +267,20 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 | 阵营 | 建造中资产 | 过程 |
 | --- | --- | --- |
 | 盟军 | `AB<名>_BLD_SKN` 网格 + `<网格>_BLD` 动画 | 零件从地面下方升起、拼装到位（45 帧 ≈ 1.9 s） |
-| 苏联 | `SB<名>_SCAFFOLD` 网格（围栏 / 管架 / 材料） | 建筑脚下围一圈施工架，3.4 s 后撤走 |
-| 帝国 | `JUEGG` 卵舱（`EGGBASE01` + 发光 + 型号件） | 先只放一个舱体，1.6 s 后展开成建筑 |
+| 苏联 | `SB<名>_SCAFFOLD` 网格（围栏 / 管架 / 材料） | 施工架自下而上立起（0–1.2 s）→ 建筑在架内自下而上装好（0.5–2.7 s）→ 架体自上而下拆走（2.7–3.4 s） |
+| 帝国 | `JUEGG` 卵舱（`EGGBASE01` + 发光 + 型号件） | 卵舱完整站 1.6 s → 建筑从舱里自下而上顶出，舱壳自上而下褪掉（0.8 s） |
 
 实现上，脚手架与卵不作为独立对象进游戏数组（不进选择、不受伤害、不用清理），
 而是挂在实例上的"第二层网格"：`TerrainRenderer` 每个实例记一份
 `unitBuildStyle / unitBuildAge / unitBuildExtra`，`ModelPass` 按需绘制，
 盟军则只重启建筑自己的 `_BLD`（`restartClip`）——它的动画本身就是整个升起过程。
+
+苏联与帝国的"装配"在数据里**不存在**：V91 翻遍 `W3DHierarchy` / `W3DAnimation`
+只找到施工架上那台吊车的 500 帧（钩子下放再抬起），没有任何"逐根立起"的轨道。
+所以 V93 改成在着色器里做**自下而上的显形**：`ModelPass` 把实例的网格空间高度
+交给片元着色器，高于阈值的片元直接丢弃，`TerrainRenderer` 每帧给出
+「立起来多少」（0 = 只有地面上的那一层，1 = 全部）。同一套阈值同时用于
+主体和附带的架体/卵壳，只是相位相反——架体先起来、后拆掉，越拆越低。
 
 拍照用的调试开关（`--ef buildslow N` 把整套建造流程拉长 N 倍）：
 
@@ -281,11 +288,15 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 --es buildrow "alliedbarracks,sovietbarracks,japanbarracks"   # 三座并排开建
 --ef buildslow 6                                              # 放慢 6 倍
 --ei frame 12                                                 # 冻在动画第 12 帧
+--ez buildtrace true                                          # 每秒打一行 age / 两路显形比例
 ```
 
 证据图：`docs/v90_allied_rise.png`（盟军四帧）、`docs/v90_soviet_scaffold.png`
 （苏联施工架进出）、`docs/v90_japan_egg.png`（卵 → 建筑）、`docs/v90_place.png`
-（真实放置流程）。
+（真实放置流程）；分阶段显形见 `docs/v93_soviet_rise.png`（架体刚起来、建筑只有脚下一截）、
+`docs/v93_soviet_inside.png`（建筑在架内升到八成、顶面被切平）、
+`docs/v93_soviet_done.png`（架体拆到只剩地面附近）、`docs/v93_japan_pod.png`
+（卵舱完整）、`docs/v93_japan_unpack.png`（建筑顶出到 89%）。
 
 ### 伤害与交战（打一炮掉多少血）
 

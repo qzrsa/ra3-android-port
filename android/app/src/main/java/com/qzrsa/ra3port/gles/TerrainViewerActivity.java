@@ -936,6 +936,7 @@ public class TerrainViewerActivity extends Activity {
         final String buildRow = getIntent().getStringExtra("buildrow");
         if (buildRow != null && !buildRow.isEmpty()) {
             renderer.setBuildTimeScale(getIntent().getFloatExtra("buildslow", 1f));
+            renderer.setBuildTrace(getIntent().getBooleanExtra("buildtrace", false));
             hud.postDelayed(() -> {
                 if (renderer == null) return;
                 final String[] types = buildRow.split(",");
