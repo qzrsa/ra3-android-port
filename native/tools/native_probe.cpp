@@ -1782,6 +1782,15 @@ int main(int argc, char** argv) {
                     {"jbconstructionyard", "gb_conyard01"},
                     {"abconstructionyard", "gb_conyard01"},
                     {"sbconstructionyard", "gb_conyard01"},
+                    // ... and the same three by their art stems. The construction
+                    // yard mesh is `ABCONYARD_SKN`, so the type-name spelling
+                    // above never matched and the yard packed without a sheet.
+                    {"abconyard", "gb_conyard01"},
+                    {"jbconyard", "gb_conyard01"},
+                    {"sbconyard", "gb_conyard01"},
+                    // The flak-cannon scaffold is `SS...` while its sheet follows
+                    // the building's `SB...` spelling.
+                    {"ssbasedefenseadvanced", "sbbasedefenseadvanced"},
                     // The ore node mesh is numbered, its sheet is not.
                     {"nborenode1", "nborenode"},
                 };

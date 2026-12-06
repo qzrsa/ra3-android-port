@@ -28,6 +28,7 @@ import zlib
 TAG_MESH = 0xC2B1A262
 TAG_ANIM = 0x2448AE30
 TAG_HIER = 0x61D7EA40
+TAG_TEX = 0x21E727DA
 
 # Clips worth attaching. Buildings only ever use the first two groups; units add
 # the locomotion and combat suffixes RA3 puts on infantry and vehicles.
@@ -274,6 +275,52 @@ def pick_stem(names, kind: str) -> str | None:
     return ranked[0]
 
 
+def is_colour_tex(name: str) -> bool:
+    """False for normal/spec/emissive/collision sheets - the diffuse only."""
+    return not name.endswith(("_nrm", "_spm", "_srm", "_elec", "_col"))
+
+
+# Meshes whose sheet is not named after them. Same list as the probe's
+# `tex_for`, which is where the pack was built.
+TEX_ALIASES = {
+    "jbconstructionyard": "gb_conyard01",
+    "abconstructionyard": "gb_conyard01",
+    "sbconstructionyard": "gb_conyard01",
+    "abconyard": "gb_conyard01",
+    "jbconyard": "gb_conyard01",
+    "sbconyard": "gb_conyard01",
+    "ssbasedefenseadvanced": "sbbasedefenseadvanced",
+    "nborenode1": "nborenode",
+}
+
+
+def find_texture(stem: str, tex_by_stem):
+    """Pick the diffuse sheet for a mesh stem, mirroring `tex_for` in the probe."""
+    base = stem
+    for tail in ("_scaffold_bld", "_scaffold", "_egg", "_bld_skn", "_bld", "_skn", "_col"):
+        if base.endswith(tail) and len(base) > len(tail):
+            base = base[: -len(tail)]
+            break
+    for want in (base, base + "_d", base + "01", base + "02", base + "_01", base + "_02"):
+        hit = tex_by_stem.get(want)
+        if hit and is_colour_tex(want):
+            return hit, want
+    alias = TEX_ALIASES.get(base)
+    if alias:
+        hit = tex_by_stem.get(alias)
+        if hit:
+            return hit, alias
+    for name, hit in tex_by_stem.items():
+        if not (len(base) < len(name) <= len(base) + 4) or not name.startswith(base):
+            continue
+        if not is_colour_tex(name):
+            continue
+        suffix = name[len(base):]
+        if suffix in ("_d", "_01", "_02") or (len(suffix) <= 2 and suffix.isdigit()):
+            return hit, name
+    return None, None
+
+
 def strip_skin(stem: str) -> str:
     base = stem
     for tail in ("_bld_skn", "_skn", "_bld"):
@@ -310,6 +357,10 @@ def main() -> int:
                     help="give an entry the hierarchy of the stem its mesh came "
                          "from when the pack arrived without one (a scaffold's "
                          "rig is named after the scaffold, not after a *_skl)")
+    ap.add_argument("--repair-textures", action="store_true",
+                    help="look the diffuse sheet up again for entries whose stem "
+                         "never matched it (the construction yard's `ABCONYARD_SKN` "
+                         "wants the shared `GB_Conyard01`)")
     args = ap.parse_args()
 
     print("reading manifest ...", flush=True)
@@ -327,6 +378,7 @@ def main() -> int:
     mesh_by_content = {}
     anim_by_name = {}
     hier_by_name = {}
+    tex_by_stem = {}
     for type_hash, name, offset, size in records:
         if type_hash == TAG_MESH and name.startswith("W3DMesh:"):
             stem = name[8:].split(".", 1)[0].lower()
@@ -336,8 +388,10 @@ def main() -> int:
             anim_by_name[name[13:].lower()] = (offset, size, name[13:])
         elif type_hash == TAG_HIER and name.startswith("W3DHierarchy:"):
             hier_by_name[name[13:].lower()] = (offset, size)
+        elif type_hash == TAG_TEX and name.startswith("Texture:"):
+            tex_by_stem[name[8:].lower()] = (offset, size)
     print(f"  {len(mesh_by_content)} meshes indexed, {len(anim_by_name)} clips named, "
-          f"{len(hier_by_name)} skeletons", flush=True)
+          f"{len(hier_by_name)} skeletons, {len(tex_by_stem)} sheets", flush=True)
 
     print("reading pack ...", flush=True)
     magic, entries = read_pack(args.pack)
@@ -346,6 +400,7 @@ def main() -> int:
     out = []
     attached = 0
     repaired = 0
+    sheets = 0
     missing = []
     for entry in entries:
         # A container arrives as several parts and must leave as several parts:
@@ -364,6 +419,16 @@ def main() -> int:
         stem = pick_stem(names, entry.kind)
         base = strip_skin(stem) if stem else ""
         hier = entry.hier
+        tex = entry.tex
+        if tex == b"" and args.repair_textures and stem:
+            found, sheet = find_texture(stem, tex_by_stem)
+            if found:
+                tex = bin_data[found[0]:found[0] + found[1]]
+                sheets += 1
+                print(f"  sheet: {entry.kind} <- Texture:{sheet.upper()} ({len(tex)}b)",
+                      flush=True)
+            else:
+                print(f"  sheet: {entry.kind} <- {stem} (none found)", flush=True)
         # A clip can only move vertices that are bound to bones. The imperial
         # pod is a rigid mesh with no `i0` stream, so its `_unpack` clip (which
         # carries 0 channels anyway) would be dead weight.
@@ -414,8 +479,7 @@ def main() -> int:
                 attached += 1
             else:
                 missing.append(f"{entry.kind} <- {stem} (no clip)")
-        out.append(PackEntry(entry.kind, list(entry.meshes), entry.tex, hier, clips))
-
+        out.append(PackEntry(entry.kind, list(entry.meshes), tex, hier, clips))
     # RA3MPK06 carries a clip table per entry plus the part list: the runtime
     # needs both the blobs and their names to tell a one-shot build from a
     # looping idle, and needs the parts to keep a container in one piece.
@@ -423,7 +487,8 @@ def main() -> int:
 
     clips_total = sum(len(e.clips) for e in out)
     print(f"wrote {args.out}: {len(out)} entries, {attached} animated, "
-          f"{repaired} skeleton(s) repaired, {clips_total} clips", flush=True)
+          f"{repaired} skeleton(s) repaired, {sheets} sheet(s) repaired, "
+          f"{clips_total} clips", flush=True)
     for line in missing[:10]:
         print(f"  no clip: {line}", flush=True)
     if len(missing) > 10:

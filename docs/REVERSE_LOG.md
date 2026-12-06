@@ -5788,3 +5788,30 @@ W3D 这一层只有静态架体加一只吊钩。这一轮把能接的都接上�
 - 围栏出现/撤走是瞬时的（3.4 秒窗口），没有"逐根立起"——数据里没有这段动画。
 - 卵舱仍靠 0.55→1.0 的放大读成"展开"，`JUEGG_UNPACK` 是 0 通道，没有别的可用信息。
 - `AlliedConstructionYard` 依旧无贴图（V30 遗留）。
+
+---
+
+## V91.1 — 两处「名字对不上」的贴图
+
+V91 重建模型包时顺手补了贴图回溯，先看一遍包里还缺图的条目：71 条里只剩 3 条没有
+漫反射图。逐条查下来，两条是别名表写错了名字，一条是真没有。
+
+| 条目 | 网格 | 应有的图 | 为什么没命中 |
+| --- | --- | --- | --- |
+| `AlliedConstructionYard` | `ABCONYARD_SKN` | `Texture:GB_Conyard01` | 别名表只写了类型名拼法 `abconstructionyard`，而 `tex_for` 拿到的是美术 stem `abconyard` |
+| `SovietBaseDefenseAdvancedScaffold` | `SSBASEDEFENSEADVANCED_SCAFFOLD` | `Texture:SBBaseDefenseAdvanced` | 施工架是 `SS` 前缀、建筑是 `SB` 前缀，前缀不同就再也追不上 |
+| `SovietAntiVehicleVehicleTech3` | `SUANTIVEHICLEVEHICLETECH3_SKN` | — | 全库 1001 张贴图里没有以 `SUAntiVehicle` 开头且带 VehicleTech3 的漫反射图，只有 `SUAntiVehicleVehicleTech1` 与 `SUAntiAirVehicleTech3`；这条是真缺资产 |
+
+改动：
+
+- `native_probe.cpp` 的 `tex_for` 别名表加 `abconyard`/`jbconyard`/`sbconyard`
+  → `gb_conyard01`，以及 `ssbasedefenseadvanced` → `sbbasedefenseadvanced`。
+- `tools/anim_pack.py --repair-textures`：对没有图的条目按同一套候选（`base`、`base_d`、
+  `base01/02`、`_01/_02`、别名、短后缀）重新查一次，并先剥掉 `_scaffold`/`_egg`
+  这类材质后缀——施工架的图本来就是建筑的图。
+- 包里 70 条有图条目用的是 70 张不同的图（174,916 字节那张被 32 条共用，那是尺寸相同，
+  内容各不相同，按 CRC 复核过），没有串图。
+
+实测：`docs/v92_conyard.png`，盟军建造场从灰白块变成黄黑警示条纹 + 金属板。舱顶那只
+白色圆筒仍发白——那是同一张贴图上没有覆盖到的材质区（一个条目只能带一张图，多材质
+部件共用主图），属于已知限制，不是这次回溯的锅。
