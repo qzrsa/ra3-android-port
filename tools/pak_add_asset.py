@@ -28,8 +28,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import struct
+import subprocess
 import sys
+import tempfile
 
 from anim_pack import (TAG_ANIM, TAG_HIER, TAG_MESH, TAG_TEX, PackEntry,
                        read_pack, read_records, write_pack)
@@ -119,11 +123,68 @@ def pick_skeleton(skeletons, stem, explicit):
             raise SystemExit(f"no skeleton named {explicit}")
         return hit
     base = strip_skin(stem)
-    for want in (stem + "_skl", base + "_skl", stem, base):
+    for want in (base + "_bld_skl", stem + "_skl", base + "_skl", base + "_bld", stem, base):
         hit = skeletons.get(want)
         if hit:
             return hit
     return None
+
+
+# The pairs worth trying, best first: a building's own `_BLD` mesh and `_BLD` rig
+# go together (`ABNAVALYARD_BLD.NEWSKIN` is 2182 vertices on a 29-bone rig),
+# while the bare stem is usually the yard's crane on a 10-bone rig. Names alone
+# cannot tell which is which, so the caller verifies the bake instead.
+def mesh_candidates(stem):
+    base = strip_skin(stem)
+    out = []
+    for name in (stem, base + "_bld_skn", base + "_skn", base + "_bld", base):
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def hier_candidates(stem):
+    base = strip_skin(stem)
+    out = []
+    for name in (base + "_bld_skl", base + "_skl", base + "_bld", stem, base):
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def bake_matches(probe, mesh_path, hier_path, header_box):
+    """True when this mesh and this rig put every vertex back on the header box.
+
+    The probe's `skinmesh` bakes the rest pose and prints both boxes; a rig that
+    belongs to another mesh lands somewhere else entirely. This is the same
+    criterion V89 used to tell a rigid binding from a skeleton-less mesh.
+    """
+    if not probe:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        m = os.path.join(tmp, "m.raw")
+        h = os.path.join(tmp, "h.raw")
+        open(m, "wb").write(open(mesh_path, "rb").read())
+        open(h, "wb").write(open(hier_path, "rb").read())
+        try:
+            res = subprocess.run([probe, "skinmesh", m, h], capture_output=True,
+                                 text=True, timeout=60)
+        except Exception:
+            return None
+    text = res.stdout
+    rest = re.search(r"rest_bbox=\(([^)]*)\)\.\.\(([^)]*)\)", text)
+    if not rest:
+        return None
+    rest_box = tuple(float(v) for v in rest.group(1).split(",")) + \
+               tuple(float(v) for v in rest.group(2).split(","))
+    return max(abs(a - b) for a, b in zip(rest_box, header_box)) < 1e-3
+
+
+def header_bbox(blob_bytes):
+    """The mesh header keeps the assembler's own idea of the model's extent."""
+    if len(blob_bytes) < 36:
+        return None
+    return struct.unpack_from("<6f", blob_bytes, 12)
 
 
 def pick_clip(clips, stem, explicit):
@@ -148,7 +209,14 @@ def main() -> int:
     ap.add_argument("--out", required=True, help="pack to write")
     ap.add_argument("--asset", action="append", required=True,
                     metavar="TYPE:STEM", help="add (or replace) this type")
+    ap.add_argument("--probe", default=os.path.join("native", "native_probe.exe"),
+                    help="host probe used to verify a mesh/rig pairing")
     args = ap.parse_args()
+
+    probe = args.probe if os.path.isfile(args.probe) else None
+    if not probe:
+        print("warning: no probe found, mesh/rig pairing cannot be verified",
+              flush=True)
 
     bin_data = open(args.static_bin, "rb").read()
     meshes, sheets, skeletons, clips = build_index(args.manifest)
@@ -172,28 +240,74 @@ def main() -> int:
         if stem not in meshes:
             raise SystemExit(f"no mesh for stem {stem} in this store")
 
-        parts = meshes[stem]
-        chosen = []
-        if want_parts in ("*", "all"):
-            chosen = [p for p in parts]
-        elif want_parts:
-            wanted = [w for w in want_parts.replace(",", "+").split("+") if w]
-            chosen = [p for p in parts if p[0] in wanted]
-            if not chosen:
-                raise SystemExit(f"stem {stem} has no part named {want_parts}")
-        else:
-            # Body first: the record spelled NEWSKIN (or, for single-record
-            # stems, the only record there is).
-            body = [p for p in parts if p[0] in ("newskin", "")]
-            chosen = body or [max(parts, key=lambda p: p[1][1])]
-
         def blob(entry):
             offset, size = entry
             return bin_data[offset:offset + size]
 
-        tex = pick_sheet(sheets, stem, None)
+        def body_of(name):
+            parts = meshes[name]
+            if want_parts in ("*", "all"):
+                return list(parts)
+            if want_parts:
+                wanted = [w for w in want_parts.replace(",", "+").split("+") if w]
+                keep = [p for p in parts if p[0] in wanted]
+                if not keep:
+                    raise SystemExit(f"stem {name} has no part named {want_parts}")
+                return keep
+            # Body only: the record spelled NEWSKIN, or the only record there is.
+            body = [p for p in parts if p[0] in ("newskin", "")]
+            return body or [max(parts, key=lambda p: p[1][1])]
+
+        # Pick the mesh and the rig *together*, by baking. A name such as
+        # `abnavalyard` matches two very different objects: the bare stem is the
+        # yard's crane on a 10-bone rig, while `ABNAVALYARD_BLD.NEWSKIN` is the
+        # 2182-vertex yard on its own 29-bone rig. Pairing them by name gave a
+        # baked box that no longer matched the mesh header, which is exactly the
+        # symptom V89 chased in the renderer. Here the header box decides.
+        used = stem
+        chosen = body_of(stem)
         hier = pick_skeleton(skeletons, stem, None)
-        clip = pick_clip(clips, stem, None)
+        if probe and not want_parts:
+            verified = None
+            for mesh_name in mesh_candidates(stem):
+                if mesh_name not in meshes:
+                    continue
+                parts = body_of(mesh_name)
+                box = header_bbox(blob(parts[0][1]))
+                if box is None:
+                    continue
+                for hier_name in hier_candidates(mesh_name):
+                    if hier_name not in skeletons:
+                        continue
+                    with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as fm:
+                        fm.write(blob(parts[0][1]))
+                        mesh_path = fm.name
+                    with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as fh:
+                        fh.write(blob(skeletons[hier_name]))
+                        hier_path = fh.name
+                    try:
+                        ok = bake_matches(probe, mesh_path, hier_path, box)
+                    finally:
+                        os.unlink(mesh_path)
+                        os.unlink(hier_path)
+                    if ok:
+                        verified = (mesh_name, parts, hier_name)
+                        break
+                if verified:
+                    break
+            if verified:
+                used, chosen, hier_name = verified
+                hier = skeletons[hier_name]
+                if used != stem:
+                    print(f"  paired {stem} -> {used} + {hier_name} "
+                          f"(bake reproduces {tuple(round(v, 2) for v in box)})",
+                          flush=True)
+            else:
+                print(f"  warning: no mesh/rig pair for {stem} reproduces its "
+                      f"header box; keeping {stem}", flush=True)
+
+        tex = pick_sheet(sheets, used, None)
+        clip = pick_clip(clips, used, None)
 
         new = PackEntry(
             kind,
@@ -204,7 +318,7 @@ def main() -> int:
         )
         entries = [e for e in entries if e.kind != kind]
         entries.append(new)
-        print(f"  {kind} <- {stem}: {len(chosen)} part(s) "
+        print(f"  {kind} <- {used}: {len(chosen)} part(s) "
               f"({new.mesh_bytes} b), sheet {tex and 'yes' or 'NO'}, "
               f"skeleton {hier and 'yes' or 'NO'}, clip {clip[0] if clip else 'NO'}",
               flush=True)

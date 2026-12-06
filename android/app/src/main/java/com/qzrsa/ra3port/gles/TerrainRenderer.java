@@ -6236,7 +6236,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // already run once against the pack's load clock - by the time the
             // player puts the structure down it was sitting on its last frame,
             // which is why every Allied building used to arrive finished.
-            modelPass.restartClip(modelIndexForIgnoreCase(type));
+            final int body = modelIndexForIgnoreCase(type);
+            modelPass.restartClip(body);
+            // ... and the clip is short: the naval yard's is 45 frames at 24 fps,
+            // 1.9 s, while the sequence is given 2.4 s. Left alone it reaches its
+            // last frame and the structure stands finished waiting out the rest.
+            modelPass.stretchClip(body, ALLIED_RISE_SECONDS);
         } else if (style == BUILD_SOVIET) {
             final int cage = modelIndexForIgnoreCase(type + "Scaffold");
             if (cage >= 0) {
