@@ -6385,3 +6385,53 @@ cannes   drawn=64/3555  frame 16.7 ms (60 fps)
 这一步没做，先记在这里。
 
 证据：`docs/v97_cull_cannes.png`（cannes 默认视角，60 fps，`drawn=73/3553`）。
+
+## V98 — 九张图逐张过一遍：全解析、全 60 fps，两处旧说法要改
+
+前面每一版都是在**一张**图上验的（教程图、cannes、对战图各一次），「其它图能不能
+跑」一直是靠推断。这一版把它变成可重复的：`tools/map_sweep.sh` 把设备上每个 `.big`
+里的地图**逐个起独立进程**跑一遍，等 N 秒后从日志里取三样东西——地形解析结果
+（`GLES terrain WxH … objects=N`）、矿点数（`economy: N ore nodes`）、帧率。
+一张图解析失败不会藏在上一张的日志里，因为每次都是 `am force-stop` + 新进程。
+
+### 结果
+
+| 地图 | 地形 | 实例数 | 矿点 | 帧率 |
+| --- | --- | --- | --- | --- |
+| `tutorial_controls_smith` | 235×310 | 2156 | 0 | 60 |
+| `tutorial_basebuilding_smith` | 360×510 | 1702 | **6** | 60 |
+| `tutorial_unitfunctions_smith` | 560×260 | 1164 | 0 | 60 |
+| `tutorial_advanced_smith` | 360×360 | 1963 | **1** | 60 |
+| `tutorial_protocols_smith` | 360×360 | 2085 | **1** | 60 |
+| `tutorial_aicommander_smith` | 360×285 | 2906 | **1** | 60 |
+| `camp_a02_cannes_smith` | 585×635 | 7729 | 8 | 60 |
+| `camp_s01_leningradcanals_rao` | 410×410 | 4605 | 0 | 60 |
+| `map_mp_2_black1b` | 592×460 | 3369 | 10 | 60 |
+
+九张图、三百到七千七百个实例、地图尺寸从 235×310 到 592×460，全部 60 fps、无 FATAL。
+V97 的视锥剔除在这里起作用：实例数不再是帧率的直接威胁。
+
+### 改两处旧说法
+
+1. **「教程图没有矿点」不成立。** V94 只查了 `tutorial_controls_smith` 和
+   `tutorial_unitfunctions_smith` 两张，就写成了「两张教程图都不打这行」。实际六张
+   教程图里有四张带矿点（`tutorial_basebuilding_smith` 6 个、`advanced` / `protocols` /
+   `aicommander` 各 1 个）——所以电脑的经济链在基础建造那一关就能跑起来，不必非去
+   cannes。s01 确实没有矿点（0），这一条没错。
+2. **s01 的地图条目名带一层同名目录。** 写成
+   `data/maps/official/camp_s01_leningradcanals/camp_s01_leningradcanals_rao.map`
+   会得到 `native terrain ERROR: parse failed`；正确的是
+   `data/maps/official/camp_s01_leningradcanals_rao/camp_s01_leningradcanals_rao.map`。
+   地图条目名必须以 BIG 索引里的原字符串为准，不能按「文件夹 = 关卡号」去拼。
+   （对战图 `v95_mp.big` 同理：反斜杠写法也会解析失败，用正斜杠。）
+
+### 脚本
+
+```bash
+tools/map_sweep.sh            # 默认每张图等 12 秒
+tools/map_sweep.sh 15         # 慢机型可以加长
+ADB=/path/to/adb tools/map_sweep.sh
+```
+
+地图清单写在脚本里的 `MAPS` 数组（`big|地图条目|模型包`），加图只需加一行。
+输出是一张四列表：地形尺寸、实例数、矿点数、帧率；解析失败会直接打成 `PARSE-FAIL`。

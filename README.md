@@ -260,6 +260,11 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   值和第一个被剔除的实例。帧率日志里的 `drawn=67/3554` 就是这轮剔除的结果：cannes
   有 3554 个实例，相机只看到 67 个，20 fps 因此回到 60（见 `docs/REVERSE_LOG.md` V97）。
 - 每张地图配自己的模型包：`tools/build_map_pack.sh <数据目录> StaticStream.big <地图包> '<地图条目>' <输出.pak>`。
+- 全图冒烟测试：`tools/map_sweep.sh [每张等几秒]` 把设备上每个 `.big` 里的地图逐个
+  起独立进程跑一遍，打印「地形尺寸 / 实例数 / 矿点数 / 帧率」四列，解析失败直接打
+  `PARSE-FAIL`。九张图（六张教程 + cannes + s01 + 对战图）实测全部 60 fps，
+  见 `docs/REVERSE_LOG.md` V98。地图条目名必须照抄 BIG 索引里的原字符串——s01 的
+  条目带一层同名目录（`camp_s01_leningradcanals_rao/camp_s01_leningradcanals_rao.map`）。
 
 ### 建造栏（可造、扣钱、出货）
 
