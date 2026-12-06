@@ -6066,3 +6066,70 @@ build #27 style 2 age 3.25 cut body 1.00 extra 0.21   ← 架体拆到只剩脚�
 另外两处的部件语义也确认了：`GLOWHOVER` 只有 18 面 / 36 顶点（一块扁光环，z 0.845–8.78），
 `BARRACKSEGG` 是 21.15×21.15 的地面片（2 面），所以卵舱的"发光"与"型号标记"都只是贴片，
 不是独立材质球。
+
+## V94 — 电脑开到第三处前哨
+
+V81 给电脑加了扩张：家里两座精炼厂之后，挑一片离每座精炼厂都远、还有矿的矿点，
+在那里盖一座前哨精炼厂。问题是一个侧只有一个前哨槽位（`aiOutpostX[team]` 单个
+`float`，`NaN` 表示还没开），所以整局最多两处矿源——家里的和远处的一处。矿点
+采空之后，剩下的车队只能越走越远，收入一路下滑，而玩家的分矿却在一座一座加。
+
+### 1. 三处槽位
+
+`aiOutpostX/Z` 改成 `float[3][AI_OUTPOST_MAX]`，每处前哨记自己的中心；
+`aiOutpostCount` / `aiOutpostFree` / `resetOutposts` 三个小工具读它。
+连带三处语义一起改：
+
+| 位置 | 原来是 | 现在是 |
+| --- | --- | --- |
+| 状态行 | `1` 或 `2` 处基地 | `1 + aiOutpostCount` |
+| 矿车配额 | `+ (有前哨 ? 1 : 0)` | `+ aiOutpostCount`（每处一辆） |
+| 前哨丢失 | 单槽判空后清空 | 逐槽判空，只清坏掉的那一处，日志带槽号 |
+
+### 2. 先架炮，再开下一处
+
+新的 `aiOutpostsUnderGunned`：任何一处已开的前哨炮塔不足两座，就不再批新的
+扩张订单。理由是钱：一处前哨精炼厂 $2000，两座基地防御 $800×2，前哨一开就
+同时排在队里的话，第二处比第一处的炮塔先落地——一辆突袭车停在空着的矿点边上
+就能把刚刚投下去的钱换成对方的战果。实测顺序也是这样：`expands: outpost 2`
+之后紧跟两条 `placed sovietbasedefenseground`，然后才是 `plans expansion 3`。
+
+### 3. 实测（cannes，8 个矿点）
+
+```
+ai 苏联 plans expansion 1 of 3: ore node 4 at -0.331,0.252 still holds 10000, no refinery within 0.22
+ai 苏联 expands: outpost 1 of 3 refinery stood at -0.309,0.306, 0.797 from the base ...
+ai 苏联 plans expansion 2 of 3: ore node 5 at -0.674,0.617 ...
+ai 苏联 expands: outpost 2 of 3 refinery stood at -0.707,0.599, 1.148 from the base ...
+ai 苏联 plans expansion 3 of 3: ore node 2 at -0.854,0.337 ...
+ai 苏联 expands: outpost 3 of 3 refinery stood at -0.823,0.293, 1.296 from the base ...
+```
+
+三处落在三个不同矿点（4 / 5 / 2 号），离基地 0.797 / 1.148 / 1.296；状态行从
+`1 base(s)` 一路报到 `4 base(s)`，之后再没有第四条 `plans expansion`——上限生效。
+`--ei startcredits 20000` + `--ef speed 2` 把这条链路压进两分钟，基地自带的那支
+部队与基地（地图自己的）让 `ai inherits a base` 分支也顺带跑了一遍。
+
+### 4. 顺带查清：矿点只在 ObjectsList 里有
+
+`economy: N ore nodes, M refineries` 这行只在两者之一非空时打印。战役图
+`camp_s01_leningradcanals` 与两张教程图都**不打这行**——它们的 `ObjectsList`
+全是道具（人行道、树、栅栏），没有 `OreNode` / `Refinery`：
+
+```
+camp_s01_leningradcanals_rao.map   objectlist | grep -i orenode  ->  空
+tutorial_controls_smith.map                                     ->  空
+camp_a02_cannes_smith.map          ->  8 OreNode, AlliedRefinery x2, SovietRefinery x1
+```
+
+所以在 s01 / 教程图上测「电脑扩张」是测不出来的：没有矿就没有精炼厂，没有精炼厂
+就没有前哨。真正能跑经济链的是 cannes 这类带矿点的图（`mp` 对战图更多，
+`map_mp_2_black1b` 有 10 个）。这条也解释了为什么 s01 上电脑会一直停在
+「建造基地 / 发电厂 / 兵营 + 无限出 $100 步兵」——它的 `aiCount(REFINERY) > 0`
+永远不成立，矿车那一条根本走不到。
+
+另：`cannes.pak` 是盟军战役包，里面没有苏联矿车的网格，日志明说
+`this pack ships no miner model, income stays a drip`，所以这轮 `mined 0`；
+收入链本身在 V81 就用带矿车的包验过了。
+
+证据：`docs/v94_outpost2.png`（前哨精炼厂 + 炮塔）、`docs/v94_cannes_top.png`（全景）。

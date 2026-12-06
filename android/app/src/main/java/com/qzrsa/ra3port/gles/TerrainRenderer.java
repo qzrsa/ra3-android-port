@@ -322,8 +322,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // buildings on the heightmap that just went away.
         this.aiHpSeen = null;
         java.util.Arrays.fill(aiAlarmSet, false);
-        java.util.Arrays.fill(aiOutpostX, Float.NaN);
-        java.util.Arrays.fill(aiOutpostZ, Float.NaN);
+        resetOutposts();
         java.util.Arrays.fill(aiOrderX, Float.NaN);
         java.util.Arrays.fill(aiOrderZ, Float.NaN);
         this.meshPending = true;
@@ -3742,9 +3741,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Where the next finished building should go; NaN means the base spiral. */
     private final float[] aiOrderX = {Float.NaN, Float.NaN, Float.NaN};
     private final float[] aiOrderZ = {Float.NaN, Float.NaN, Float.NaN};
-    /** Centre of the far ore field this side has expanded to; NaN = none yet. */
-    private final float[] aiOutpostX = {Float.NaN, Float.NaN, Float.NaN};
-    private final float[] aiOutpostZ = {Float.NaN, Float.NaN, Float.NaN};
+    /**
+     * Centres of the far ore fields this side has expanded to; NaN = empty
+     * slot. Three of them, because a side that stopped at one expansion spent
+     * the rest of the match with a single dump site while the player's economy
+     * grew - the home field runs down, the trucks walk further every trip, and
+     * nothing in the plan ever asked for a second forward refinery.
+     */
+    private static final int AI_OUTPOST_MAX = 3;
+    private final float[][] aiOutpostX = new float[3][AI_OUTPOST_MAX];
+    private final float[][] aiOutpostZ = new float[3][AI_OUTPOST_MAX];
     /** Edge detector for the raid log line: one entry per raid, not per second. */
     private final boolean[] aiRaidOn = new boolean[3];
     /** Once per side: which hostile was close enough to be called a raid. */
@@ -3777,8 +3783,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         aiRaidHeat[team] = 0f;
         aiRaidClock[team] = AI_RECALL_GAP;
         aiAlarmSet[team] = false;
-        aiOutpostX[team] = Float.NaN;
-        aiOutpostZ[team] = Float.NaN;
+        for (int s = 0; s < AI_OUTPOST_MAX; ++s) {
+            aiOutpostX[team][s] = Float.NaN;
+            aiOutpostZ[team][s] = Float.NaN;
+        }
         aiOrderX[team] = Float.NaN;
         aiOrderZ[team] = Float.NaN;
         aiRaidOn[team] = false;
@@ -4099,7 +4107,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                             + " bank %d, mined %d, %s, push clock %.0f/%.0f",
                     AI_SIDE_LABEL[team], aiFieldUnits(team), aiHomeCount(team),
                     aiMinerCount(team), buildings,
-                    Float.isNaN(aiOutpostX[team]) ? 1 : 2,
+                    1 + aiOutpostCount(team),
                     (int) aiBank[team], (int) aiMined[team],
                     raided ? "under attack"
                             : (aiRegroupClock[team] > 0f
@@ -4176,18 +4184,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                         AI_SIDE_LABEL[team], yard[0], yard[1]));
             }
         }
-        if (!Float.isNaN(aiOutpostX[team])
-                && aiCountNear(team, AI_REFINERY, aiOutpostX[team], aiOutpostZ[team],
-                        AI_OUTPOST_GUARD) == 0) {
-            // The far refinery is gone. Clearing the outpost does two things:
-            // the turret line stops sending buildings to a dead field, and the
-            // expansion is open again, so a base that loses its outpost rebuilds
-            // one instead of spending the rest of the match with one dump site.
+        for (int s = 0; s < AI_OUTPOST_MAX; ++s) {
+            if (Float.isNaN(aiOutpostX[team][s])) continue;
+            if (aiCountNear(team, AI_REFINERY, aiOutpostX[team][s], aiOutpostZ[team][s],
+                    AI_OUTPOST_GUARD) > 0) {
+                continue;
+            }
+            // That far refinery is gone. Clearing the slot does two things: the
+            // turret line stops sending buildings to a dead field, and the slot
+            // is open again, so a base that loses an outpost rebuilds one
+            // instead of spending the rest of the match a dump site short.
             Log.i("ra3port", String.format(Locale.US,
-                    "ai %s: the outpost at %.3f,%.3f is gone, expansion is open again",
-                    AI_SIDE_LABEL[team], aiOutpostX[team], aiOutpostZ[team]));
-            aiOutpostX[team] = Float.NaN;
-            aiOutpostZ[team] = Float.NaN;
+                    "ai %s: outpost %d at %.3f,%.3f is gone, that slot is open again",
+                    AI_SIDE_LABEL[team], s + 1, aiOutpostX[team][s], aiOutpostZ[team][s]));
+            aiOutpostX[team][s] = Float.NaN;
+            aiOutpostZ[team][s] = Float.NaN;
         }
         final String type = aiNextOrder(team);
         if (type == null) return;
@@ -4212,6 +4223,53 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * tutorial pack has no war factory, and a base that stops to sulk about it
      * never fields another unit.
      */
+    /** Clears every outpost slot, for a map reload or a fresh seat. */
+    private void resetOutposts() {
+        for (int t = 0; t < 3; ++t) {
+            for (int s = 0; s < AI_OUTPOST_MAX; ++s) {
+                aiOutpostX[t][s] = Float.NaN;
+                aiOutpostZ[t][s] = Float.NaN;
+            }
+        }
+    }
+
+    /** How many far fields this side is working, 0..{@link #AI_OUTPOST_MAX}. */
+    private int aiOutpostCount(int team) {
+        int n = 0;
+        for (int s = 0; s < AI_OUTPOST_MAX; ++s) {
+            if (!Float.isNaN(aiOutpostX[team][s])) ++n;
+        }
+        return n;
+    }
+
+    /** First unused outpost slot, or -1 when the side already runs all three. */
+    private int aiOutpostFree(int team) {
+        for (int s = 0; s < AI_OUTPOST_MAX; ++s) {
+            if (Float.isNaN(aiOutpostX[team][s])) return s;
+        }
+        return -1;
+    }
+
+    /**
+     * True while a field this side already took is still short of its pair of
+     * turrets.
+     *
+     * <p>Expansion waits on this. A forward refinery pays nothing while a
+     * raider parks next to it, and the second field would compete for the same
+     * credits as the guns that make the first one earn - so the side finishes
+     * arming what it has before it opens the next thing it cannot defend.
+     */
+    private boolean aiOutpostsUnderGunned(int team) {
+        for (int s = 0; s < AI_OUTPOST_MAX; ++s) {
+            if (Float.isNaN(aiOutpostX[team][s])) continue;
+            if (aiCountNear(team, AI_DEFENSE, aiOutpostX[team][s], aiOutpostZ[team][s],
+                    AI_OUTPOST_GUARD) < 2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private String aiNextOrder(int team) {
         // A new decision supersedes any spot the last one asked for. Without
         // this, a plan that was never paid for would leave its coordinates
@@ -4252,10 +4310,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // refinery into a real income - and the second once six men are up.
         // An outpost is worth one more truck than that: standing a refinery on
         // a far field and never sending a truck to it is a building, not an
-        // expansion (V81).
+        // expansion (V81). Three of them are worth three, which is also what
+        // keeps a wide base's ore moving instead of queueing at one dump.
         if (aiCount(team, AI_REFINERY) > 0) {
             final int want = (aiFieldUnits(team) >= AI_EARLY_ARMY ? 2 : 1)
-                    + (Float.isNaN(aiOutpostX[team]) ? 0 : 1);
+                    + aiOutpostCount(team);
             if (aiMinerCount(team) < want) {
                 final String m = aiMinerFor(team);
                 if (m != null) return m;
@@ -4297,7 +4356,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // this order sits in front of the unit line - a base that wanted a
         // refinery it could not afford would stop buying army entirely while it
         // saved, which is how a computer "stops playing" halfway through.
-        if (aiCount(team, AI_REFINERY) >= 2 && Float.isNaN(aiOutpostX[team])) {
+        //
+        // Up to three of these, one at a time and only while every field
+        // already taken is armed (V94). The home field runs dry and the trucks
+        // walk further every trip, so a side that stopped at one forward dump
+        // watched its income shrink for the rest of the match.
+        final int outpostSlot = aiOutpostFree(team);
+        if (aiCount(team, AI_REFINERY) >= 2 && outpostSlot >= 0
+                && !aiOutpostsUnderGunned(team)) {
             final String r = aiStructFor(team, "refinery");
             if (r != null && aiBank[team] >= GameData.cost(r) + 600f) {
                 final int field = aiExpandField(team);
@@ -4312,27 +4378,32 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     aiOrderX[team] = clampWorldX(p[0] + dx * 0.06f);
                     aiOrderZ[team] = clampWorldZ(p[1] + dz * 0.06f);
                     Log.i("ra3port", String.format(Locale.US,
-                            "ai %s plans an expansion: ore node %d at %.3f,%.3f still holds"
-                                    + " %.0f, no refinery within %.2f",
-                            AI_SIDE_LABEL[team], field, p[0], p[1], oreReserve[field],
-                            AI_FIELD_REACH));
+                            "ai %s plans expansion %d of %d: ore node %d at %.3f,%.3f still"
+                                    + " holds %.0f, no refinery within %.2f",
+                            AI_SIDE_LABEL[team], outpostSlot + 1, AI_OUTPOST_MAX, field,
+                            p[0], p[1], oreReserve[field], AI_FIELD_REACH));
                     return r;
                 }
             }
         }
-        // Guns for the outpost. It is a long way from the yard and gets no
+        // Guns for the outposts. Each is a long way from the yard and gets no
         // garrison, so the two turrets by the refinery are what it has; without
         // them a single raider parks next to the far field and the expansion
-        // pays the player back.
-        if (!Float.isNaN(aiOutpostX[team])
-                && aiCountNear(team, AI_DEFENSE, aiOutpostX[team], aiOutpostZ[team],
-                        AI_OUTPOST_GUARD) < 2) {
+        // pays the player back. Slots are served in order, so the first field
+        // taken is the first one armed.
+        for (int s = 0; s < AI_OUTPOST_MAX; ++s) {
+            if (Float.isNaN(aiOutpostX[team][s])) continue;
+            if (aiCountNear(team, AI_DEFENSE, aiOutpostX[team][s], aiOutpostZ[team][s],
+                    AI_OUTPOST_GUARD) >= 2) {
+                continue;
+            }
             final String d = aiStructFor(team, "basedefenseground");
             if (d != null && aiBank[team] >= GameData.cost(d) + 400f) {
-                aiOrderX[team] = clampWorldX(aiOutpostX[team] + 0.035f);
-                aiOrderZ[team] = clampWorldZ(aiOutpostZ[team] + 0.035f);
+                aiOrderX[team] = clampWorldX(aiOutpostX[team][s] + 0.035f);
+                aiOrderZ[team] = clampWorldZ(aiOutpostZ[team][s] + 0.035f);
                 return d;
             }
+            break;
         }
         return aiNextUnit(team);
     }
@@ -4546,17 +4617,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         aiReserved.add(new float[]{x, z});
         ++aiPlaced[team];
         requestSpawnAt(type, team, x, z);
-        // A refinery put down away from the base is the outpost: it is the dump
+        // A refinery put down away from the base is an outpost: it is the dump
         // that makes the far field a round trip instead of a march, and its
-        // position is what later turret orders and the alarm use.
+        // position is what later turret orders and the alarm use. It takes the
+        // lowest free slot, so a field that was lost is refilled by the next
+        // expansion rather than growing the list.
         if (forward && aiRole(type) == AI_REFINERY) {
-            aiOutpostX[team] = x;
-            aiOutpostZ[team] = z;
-            Log.i("ra3port", String.format(Locale.US,
-                    "ai %s expands: refinery stood at %.3f,%.3f, %.3f from the base,"
-                            + " to work the field out there",
-                    AI_SIDE_LABEL[team], x, z,
-                    (float) Math.hypot(x - aiBaseX[team], z - aiBaseZ[team])));
+            final int slot = aiOutpostFree(team);
+            if (slot >= 0) {
+                aiOutpostX[team][slot] = x;
+                aiOutpostZ[team][slot] = z;
+                Log.i("ra3port", String.format(Locale.US,
+                        "ai %s expands: outpost %d of %d refinery stood at %.3f,%.3f,"
+                                + " %.3f from the base, to work the field out there",
+                        AI_SIDE_LABEL[team], slot + 1, AI_OUTPOST_MAX, x, z,
+                        (float) Math.hypot(x - aiBaseX[team], z - aiBaseZ[team])));
+            }
         }
         Log.i("ra3port", String.format(Locale.US,
                 "ai %s placed %s at %.3f,%.3f (clearance %.3f, bank %d, spent %d)",
