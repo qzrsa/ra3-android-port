@@ -534,6 +534,42 @@ public final class ModelPass {
     private boolean staggerLogged;
 
     /**
+     * Merged static props: scenery has no owner, no clip and no build
+     * fraction, so its transform is fixed for the life of the map. Baking
+     * those transforms into one vertex buffer per model turns a few thousand
+     * draw calls into a few dozen, which is what a zoomed-out view needs:
+     * culling only helps while the camera is close.
+     */
+    private boolean propBatching = true;
+    private boolean[] batchSkip = new boolean[0];   // per instance: drawn already
+    private FloatBuffer[] batchVerts = new FloatBuffer[0];
+    private ShortBuffer[] batchIndices = new ShortBuffer[0];
+    private int[] batchIndexCount = new int[0];
+    private int[] batchModel = new int[0];
+    private int[] batchInstances = new int[0];      // props merged into the chunk
+    private float[] batchBounds = new float[0];     // cx, cy, cz, r per chunk
+    private int batchChunks;
+    private int batchedInstances;
+    private long batchBytes;
+    /** Short indices cap a single chunk at 65535 vertices. */
+    private static final int BATCH_VERTEX_LIMIT = 60000;
+    /** Below this many placements a model stays one chunk. */
+    private static final int CELL_SPLIT_MIN = 12;
+    /** Cells per side for the spatial split; 6 keeps a chunk near one cell. */
+    private static final int CELL_SPLIT_MAX = 6;
+    /**
+     * Ceiling for the merged buffers. The merge is a second copy of the
+     * scenery, so it takes half of whatever heap is left after the map and
+     * the model pack, never more than this.
+     */
+    private static final long BATCH_BYTE_BUDGET = 64L << 20;
+
+    /** Diagnostic switch: `--ez nopropbatch true` keeps the old per-instance path. */
+    public void setPropBatching(boolean on) {
+        propBatching = on;
+    }
+
+    /**
      * Diagnostic switch: drop every clip so the pack's own vertices are drawn
      * untouched. Comparing the two tells a broken skin from a broken mesh.
      */
@@ -1094,6 +1130,388 @@ public final class ModelPass {
         uCut = GLES20.glGetUniformLocation(program, "uCut");
     }
 
+    // ------------------------------------------------------- merged scenery
+
+    /**
+     * Rebuilds the merged scenery buffers for the current instance set.
+     *
+     * <p>Only props that can never change qualify: no owner, no clip, no build
+     * fraction, not a structure. Their transform is therefore fixed for the
+     * life of the map, and baking it into one buffer per model turns thousands
+     * of draw calls into dozens.
+     *
+     * @param inst      five floats per instance, in the order {@link #draw} takes
+     * @param mobile    per instance: travels (units are never scenery), may be null
+     * @param structure per instance: is a building, may be null
+     * @return one line for the log
+     */
+    public String buildStaticBatches(float[] inst, int count, float scale,
+                                     boolean[] mobile, boolean[] structure) {
+        clearBatches();
+        if (!propBatching) return "prop batches: off";
+        if (inst == null || count <= 0 || !ready()) return "prop batches: nothing to merge";
+        final int[] perModel = new int[modelCount];
+        int candidates = 0;
+        for (int i = 0; i < count; ++i) {
+            if (!batchable(inst, i, mobile, structure)) continue;
+            ++perModel[(int) inst[i * 5]];
+            ++candidates;
+        }
+        if (candidates == 0) return "prop batches: 0 props";
+        // Group members per model in one pass, then bake the biggest groups
+        // first: the budget has to buy the draw calls, and a model placed once
+        // is not worth a buffer.
+        final int[][] members = new int[modelCount][];
+        for (int m = 0; m < modelCount; ++m) {
+            if (perModel[m] > 0) members[m] = new int[perModel[m]];
+        }
+        final int[] fill = new int[modelCount];
+        for (int i = 0; i < count; ++i) {
+            if (!batchable(inst, i, mobile, structure)) continue;
+            final int m = (int) inst[i * 5];
+            members[m][fill[m]++] = i;
+        }
+        final int[] order = new int[modelCount];
+        int groups = 0;
+        for (int m = 0; m < modelCount; ++m) {
+            if (perModel[m] > 1) order[groups++] = m;   // a single prop saves nothing
+        }
+        for (int a = 1; a < groups; ++a) {
+            final int v = order[a];
+            int b = a - 1;
+            while (b >= 0 && perModel[order[b]] < perModel[v]) {
+                order[b + 1] = order[b];
+                --b;
+            }
+            order[b + 1] = v;
+        }
+        long budget = Math.min(BATCH_BYTE_BUDGET,
+                Math.max(4L << 20, headroomMb() * 1048576L / 2));
+        int skipped = 0;
+        final java.util.ArrayList<FloatBuffer> vertsOut = new java.util.ArrayList<>();
+        final java.util.ArrayList<ShortBuffer> idxOut = new java.util.ArrayList<>();
+        final java.util.ArrayList<Integer> idxCount = new java.util.ArrayList<>();
+        final java.util.ArrayList<Integer> modelOut = new java.util.ArrayList<>();
+        final java.util.ArrayList<Integer> instOut = new java.util.ArrayList<>();
+        final java.util.ArrayList<Float> boundsOut = new java.util.ArrayList<>();
+        final java.util.ArrayList<int[]> chunkMembers = new java.util.ArrayList<>();
+        try {
+            for (int g = 0; g < groups; ++g) {
+                final int m = order[g];
+                final int floats = buffers[m].capacity();
+                final int tris = indices[m].capacity();
+                if (floats < 8 || tris < 3) { ++skipped; continue; }
+                final long cost = (long) perModel[m] * (floats * 4L + tris * 2L);
+                if (cost > budget) { ++skipped; continue; }
+            budget -= cost;
+            // One buffer per model would draw every tree on the map as soon as
+            // a single one of them is on screen. Split the members into map
+            // cells first, so a chunk covers a patch of ground and the frustum
+            // test still throws the rest away.
+            for (int[] cell : splitByCell(inst, members[m])) {
+                bakeModel(inst, m, cell, scale, vertsOut, idxOut, idxCount, modelOut,
+                        instOut, boundsOut, chunkMembers);
+            }
+            }
+        } catch (OutOfMemoryError oom) {
+            // A second copy of the scenery is a luxury, not a requirement: keep
+            // the per-instance path rather than take the process down.
+            clearBatches();
+            return "prop batches: out of memory (" + oom.getMessage()
+                    + "), kept the per-instance path";
+        }
+        batchLogPending = true;
+        batchChunks = instOut.size();
+        batchVerts = vertsOut.toArray(new FloatBuffer[0]);
+        batchIndices = idxOut.toArray(new ShortBuffer[0]);
+        batchIndexCount = new int[batchChunks];
+        batchModel = new int[batchChunks];
+        batchInstances = new int[batchChunks];
+        batchBounds = new float[batchChunks * 4];
+        batchSkip = new boolean[count];
+        batchBytes = 0;
+        for (int b = 0; b < batchChunks; ++b) {
+            batchIndexCount[b] = idxCount.get(b);
+            batchModel[b] = modelOut.get(b);
+            batchInstances[b] = instOut.get(b);
+            batchedInstances += instOut.get(b);
+            batchBytes += batchVerts[b].capacity() * 4L + batchIndices[b].capacity() * 2L;
+            for (int k = 0; k < 4; ++k) batchBounds[b * 4 + k] = boundsOut.get(b * 4 + k);
+            // Mark the members of this chunk, so the per-instance loop can skip
+            // them without repeating the filter.
+            final int[] chunkMembersOf = chunkMembers.get(b);
+            for (int i : chunkMembersOf) if (i < batchSkip.length) batchSkip[i] = true;
+        }
+        if (skipped > 0) {
+            return String.format(java.util.Locale.US,
+                    "prop batches: %d props in %d draws, %.1f MB (budget cut %d large groups, %d MB headroom)",
+                    batchedInstances, batchChunks, batchBytes / 1048576.0, skipped, headroomMb());
+        }
+        return String.format(java.util.Locale.US,
+                "prop batches: %d props in %d draws, %.1f MB, %d MB headroom",
+                batchedInstances, batchChunks, batchBytes / 1048576.0, headroomMb());
+    }
+
+    /** Free heap after the merge, in whole MB - the number that decides the budget. */
+    private static long headroomMb() {
+        final Runtime rt = Runtime.getRuntime();
+        return (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())) / 1048576L;
+    }
+
+    /**
+     * Splits one model's props into map-cell groups.
+     *
+     * <p>The world box is -1..1, so a {@code CELLS x CELLS} grid puts a chunk
+     * within one cell of the props it holds and the culling sphere stays small.
+     * A model with few placements is left whole: a dozen trees in twelve
+     * buffers is more draw calls than it saves.
+     */
+    private static int[][] splitByCell(float[] inst, int[] members) {
+        if (members.length < CELL_SPLIT_MIN) return new int[][]{members};
+        // A fixed grid, not a count-derived one: a handful of props at opposite
+        // ends of the map still has to be two chunks, or its bounding sphere
+        // covers the whole map and every camera draws it.
+        final int n = CELL_SPLIT_MAX;
+        final int[] count = new int[n * n];
+        final int[] which = new int[members.length];
+        for (int k = 0; k < members.length; ++k) {
+            final int o = members[k] * 5;
+            final int gx = clampCell((inst[o + 1] + 1f) * 0.5f * n, n);
+            final int gz = clampCell((inst[o + 3] + 1f) * 0.5f * n, n);
+            which[k] = gz * n + gx;
+            ++count[which[k]];
+        }
+        final int[][] out = new int[n * n][];
+        for (int c = 0; c < n * n; ++c) out[c] = count[c] > 0 ? new int[count[c]] : null;
+        final int[] fill = new int[n * n];
+        for (int k = 0; k < members.length; ++k) {
+            final int c = which[k];
+            out[c][fill[c]++] = members[k];
+        }
+        int used = 0;
+        for (int c = 0; c < n * n; ++c) if (out[c] != null) ++used;
+        final int[][] kept = new int[used][];
+        used = 0;
+        for (int c = 0; c < n * n; ++c) if (out[c] != null) kept[used++] = out[c];
+        return kept;
+    }
+
+    private static int clampCell(float v, int n) {
+        final int c = (int) Math.floor(v);
+        return c < 0 ? 0 : c >= n ? n - 1 : c;
+    }
+
+    private void bakeModel(float[] inst, int model, int[] members, float scale,
+                           java.util.ArrayList<FloatBuffer> vertsOut,
+                           java.util.ArrayList<ShortBuffer> idxOut,
+                           java.util.ArrayList<Integer> idxCount,
+                           java.util.ArrayList<Integer> modelOut,
+                           java.util.ArrayList<Integer> instOut,
+                           java.util.ArrayList<Float> boundsOut,
+                           java.util.ArrayList<int[]> chunkMembersOut) {
+        final int floats = buffers[model].capacity();
+        final int tris = indices[model].capacity();
+        final int perInstance = Math.max(1, floats / 8);
+        final int chunkLimit = Math.max(1, BATCH_VERTEX_LIMIT / perInstance);
+        final FloatBuffer src = buffers[model];
+        final ShortBuffer srcIdx = indices[model];
+        for (int start = 0; start < members.length; start += chunkLimit) {
+            final int n = Math.min(chunkLimit, members.length - start);
+            final FloatBuffer vb = ByteBuffer.allocateDirect(n * floats * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            final ShortBuffer ib = ByteBuffer.allocateDirect(n * tris * 2)
+                    .order(ByteOrder.nativeOrder()).asShortBuffer();
+            double sx = 0, sy = 0, sz = 0;
+            float reach = 0f;
+            for (int j = 0; j < n; ++j) {
+                final int i = members[start + j];
+                final int o = i * 5;
+                final float x = inst[o + 1], y = inst[o + 2], z = inst[o + 3];
+                final float yaw = inst[o + 4];
+                final float ca = (float) Math.cos(-yaw), sa = (float) Math.sin(-yaw);
+                sx += x;
+                sy += y;
+                sz += z;
+                for (int v = 0; v < floats; v += 8) {
+                    final float px = src.get(v), py = src.get(v + 1), pz = src.get(v + 2);
+                    vb.put(x + (ca * px + sa * pz) * scale);
+                    vb.put(y + py * scale);
+                    vb.put(z + (-sa * px + ca * pz) * scale);
+                    // Normals are left in mesh space on purpose: that is what the
+                    // live path feeds the shader, so the two draw the same
+                    // picture and an A/B screenshot means something.
+                    vb.put(src.get(v + 3));
+                    vb.put(src.get(v + 4));
+                    vb.put(src.get(v + 5));
+                    vb.put(src.get(v + 6));
+                    vb.put(src.get(v + 7));
+                }
+                final int base = j * perInstance;
+                for (int t = 0; t < tris; ++t) {
+                    ib.put((short) (srcIdx.get(t) + base));
+                }
+            }
+            vb.position(0);
+            ib.position(0);
+            final float cx = (float) (sx / n), cy = (float) (sy / n), cz = (float) (sz / n);
+            for (int j = 0; j < n; ++j) {
+                final int o = members[start + j] * 5;
+                final float dx = inst[o + 1] - cx, dy = inst[o + 2] - cy, dz = inst[o + 3] - cz;
+                final float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+                reach = Math.max(reach, d);
+            }
+            reach += (radiusOf(model) + topOf(model) * 0.5f) * scale * 1.15f;
+            vertsOut.add(vb);
+            idxOut.add(ib);
+            idxCount.add(tris * n);
+            modelOut.add(model);
+            instOut.add(n);
+            boundsOut.add(cx);
+            boundsOut.add(cy + topOf(model) * scale * 0.5f);
+            boundsOut.add(cz);
+            boundsOut.add(reach);
+            final int[] slice = java.util.Arrays.copyOfRange(members, start, start + n);
+            chunkMembersOut.add(slice);
+        }
+    }
+
+    /** A prop is scenery only if nothing about it can change while the map stands. */
+    private boolean batchable(float[] inst, int i, boolean[] mobile, boolean[] structure) {
+        if (mobile != null && i < mobile.length && mobile[i]) return false;
+        if (structure != null && i < structure.length && structure[i]) return false;
+        if (instanceTeam != null && i < instanceTeam.length && instanceTeam[i] >= 0) return false;
+        if (instanceScale != null && i < instanceScale.length && instanceScale[i] < 0.999f) return false;
+        if (instanceCut != null && i < instanceCut.length && instanceCut[i] >= 0f) return false;
+        if (instanceExtra != null && i < instanceExtra.length && instanceExtra[i] >= 0) return false;
+        final int model = (int) inst[i * 5];
+        if (model < 0 || model >= modelCount) return false;
+        if (clipCurrent[model] >= 0) return false;
+        if (buffers[model] == null || indices[model] == null) return false;
+        // Untextured entries are a handful of box-like props; leaving them on
+        // the old path keeps the batching honest about what it saves.
+        return textureIds[model] != 0;
+    }
+
+    private void clearBatches() {
+        batchSkip = new boolean[0];
+        batchVerts = new FloatBuffer[0];
+        batchIndices = new ShortBuffer[0];
+        batchIndexCount = new int[0];
+        batchModel = new int[0];
+        batchInstances = new int[0];
+        batchBounds = new float[0];
+        batchChunks = 0;
+        batchedInstances = 0;
+        batchBytes = 0;
+    }
+
+    /** Log fragment: how much of the map ended up merged. */
+    public String batchReport() {
+        return String.format(java.util.Locale.US, " draws=%d+%d merged=%d",
+                batchDraws, liveDraws, batchedInstances);
+    }
+
+    public int batchChunkCount() {
+        return batchChunks;
+    }
+
+    private boolean sphereVisible(float cx, float cy, float cz, float r) {
+        for (int p = 0; p < 24; p += 4) {
+            if (frustum[p] * cx + frustum[p + 1] * cy + frustum[p + 2] * cz
+                    + frustum[p + 3] < -r) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Draws the merged scenery. The vertices already stand in world space, so
+     * the model matrix is the identity and every chunk costs one uniform set
+     * plus one draw call.
+     */
+    private void drawBatches(float[] projectionView) {
+        boolean mvpSet = false;
+        int drawn = 0;
+        final boolean logThis = batchLogPending;
+        int tested = 0;
+        int passed = 0;
+        for (int b = 0; b < batchChunks; ++b) {
+            final int k = b * 4;
+            ++tested;
+            if (cullInstances && !sphereVisible(batchBounds[k], batchBounds[k + 1],
+                    batchBounds[k + 2], batchBounds[k + 3])) {
+                continue;
+            }
+            ++passed;
+            final int model = batchModel[b];
+            if (!mvpSet) {
+                GLES20.glUniformMatrix4fv(uMvp, 1, false, projectionView, 0);
+                mvpSet = true;
+            }
+            GLES20.glUniform1f(uCut, -1f);
+            GLES20.glUniform3f(uPass, 0f, 0f, 0f);
+            GLES20.glUniform1f(uTextured, 1f);
+            GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null && model < modelAlphaTest.length
+                    ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
+            if (modelTint != null) {
+                GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
+                        modelTint[model * 3 + 2]);
+            }
+            if (modelVoid != null) {
+                GLES20.glUniform3f(uVoid, modelVoid[model * 3], modelVoid[model * 3 + 1],
+                        modelVoid[model * 3 + 2]);
+                GLES20.glUniform1f(uMono, modelMono[model]);
+            }
+            final FloatBuffer vb = batchVerts[b];
+            final ShortBuffer ib = batchIndices[b];
+            vb.position(0);
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+            GLES20.glEnableVertexAttribArray(aPos);
+            vb.position(3);
+            GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+            GLES20.glEnableVertexAttribArray(aNormal);
+            vb.position(6);
+            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+            GLES20.glEnableVertexAttribArray(aUv);
+            ib.position(0);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, batchIndexCount[b],
+                    GLES20.GL_UNSIGNED_SHORT, ib);
+            drawnInstances += batchInstances[b];
+            ++drawn;
+        }
+        batchDraws = drawn;
+        if (logThis) {
+            batchLogPending = false;
+            int big = 0, bigAt = -1, visibleProps = 0;
+            float maxR = 0f;
+            for (int b = 0; b < batchChunks; ++b) {
+                if (batchInstances[b] > big) { big = batchInstances[b]; bigAt = b; }
+                maxR = Math.max(maxR, batchBounds[b * 4 + 3]);
+                if (sphereVisible(batchBounds[b * 4], batchBounds[b * 4 + 1],
+                        batchBounds[b * 4 + 2], batchBounds[b * 4 + 3])) {
+                    visibleProps += batchInstances[b];
+                }
+            }
+            Log.i(TAG, String.format(java.util.Locale.US,
+                    "batch cull: %d/%d chunks visible holding %d props; biggest chunk %d props"
+                            + " at model %d, max radius %.2f, %d chunk draws this frame",
+                    passed, tested, visibleProps, big, bigAt >= 0 ? batchModel[bigAt] : -1,
+                    maxR, drawn));
+        }
+    }
+
+    private boolean batchLogPending;
+
+    private int batchDraws;
+    /** Per-instance draws this frame - the number the merge is supposed to cut. */
+    private int liveDraws;
+
+    public int batchDrawCount() {
+        return batchDraws;
+    }
+
     /**
      * @param inst     five floats per instance: model index, x, y, z, yaw
      * @param scale    mesh units to normalized scene units
@@ -1119,6 +1537,8 @@ public final class ModelPass {
         }
 
         drawnInstances = 0;
+        liveDraws = 0;
+        batchDraws = 0;
         if (cullInstances) buildFrustum(projectionView);
         final boolean logSlots = staggerLog && !staggerLogged;
         updateMovingState(inst, count);
@@ -1127,6 +1547,9 @@ public final class ModelPass {
             final int o = i * 5;
             final int model = (int) inst[o];
             if (model < 0 || model >= modelCount) continue;
+            // Scenery already baked into a merged buffer is drawn once, below;
+            // drawing it here as well would paint it twice for nothing.
+            if (i < batchSkip.length && batchSkip[i]) continue;
             FloatBuffer vb = buffers[model];
             final ShortBuffer ib = indices[model];
             if (vb == null || ib == null || ib.capacity() == 0) continue;
@@ -1220,6 +1643,7 @@ public final class ModelPass {
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
                     GLES20.GL_UNSIGNED_SHORT, ib);
             ++drawnInstances;
+            ++liveDraws;
         }
         // Scaffolding and egg pods share the building's transform for as long
         // as its build sequence runs, so they are drawn here rather than as
@@ -1240,6 +1664,9 @@ public final class ModelPass {
                         cutFor(i, extra, instanceCutExtra));
             }
         }
+        // Merged scenery last: it shares the depth buffer, so the order only
+        // decides who wins a tie on the same pixel, and props are behind units.
+        if (batchChunks > 0) drawBatches(projectionView);
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aNormal);
         GLES20.glDisableVertexAttribArray(aUv);

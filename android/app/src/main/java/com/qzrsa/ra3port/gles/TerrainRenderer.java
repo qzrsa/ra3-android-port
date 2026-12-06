@@ -169,6 +169,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile boolean packPending;
     private volatile float[] instanceData = new float[0];
     private volatile int instanceCount;
+    /**
+     * Scenery is merged into world-space buffers because its transform never
+     * changes; a new map, a new model pack or a rebuilt instance list all
+     * invalidate that merge, and nothing else does.
+     */
+    private boolean propBatchesDirty;
     private volatile float modelScale = 0.001f;
     private volatile String pendingFocus;
     /** Which placement of {@link #pendingFocus} to frame, counting from zero. */
@@ -1527,6 +1533,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
         instanceData = java.util.Arrays.copyOf(instData, instCount * 5);
         instanceCount = instCount;
+        propBatchesDirty = true;
         modelScale = cell / WORLD_SCALE;
         // Every node starts full; a rebuilt map resets the reserves with it.
         oreReserve = new float[oreNodes.size()];
@@ -2548,6 +2555,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Debug: `--ez culldebug true` prints the planes and the first rejection. */
     public void setCullDebug(boolean on) {
         modelPass.setCullDebug(on);
+    }
+
+    /**
+     * Debug: `--ez nopropbatch true` keeps the per-instance path, which is the
+     * only way to tell a batching bug from a batching win on the device.
+     */
+    public void setPropBatching(boolean on) {
+        modelPass.setPropBatching(on);
+        propBatchesDirty = true;
     }
 
     /**
@@ -8340,6 +8356,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             checkVictory(dt);
             ageTracers(dt);
             modelPass.setTeamTint(teamTint, unitTeam);
+            // Merge the scenery once per map, here: the teams are known by now
+            // and nothing below changes an unsided prop's transform.
+            if (propBatchesDirty) {
+                propBatchesDirty = false;
+                Log.i("ra3port", modelPass.buildStaticBatches(
+                        instanceData, instanceCount, modelScale, unitMove, unitStructure));
+            }
             // Pads go down before the models they carry, so the depth buffer
             // lets a building stand on its deck rather than through it.
             drawDecks();
@@ -8356,10 +8379,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         if (frameCount >= 120) {
             Log.i("ra3port", String.format(Locale.US,
-                    "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d",
+                    "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d%s",
                     frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
                     modelPass.animatedCount(), modelPass.skinMicros(),
-                    modelPass.animationFrames(), modelPass.instanceCount(), instanceCount));
+                    modelPass.animationFrames(), modelPass.instanceCount(), instanceCount,
+                    modelPass.batchReport()));
             frameNanos = 0;
             frameCount = 0;
         }

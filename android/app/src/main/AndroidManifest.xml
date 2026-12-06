@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- largeHeap: a full-size map carries thousands of decoded props and the
+         merged scenery buffers are a second copy of that geometry. Without it
+         the 256 MB growth limit is reached while the map is still loading. -->
     <application
         android:allowBackup="true"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- The app opens on match setup: the faction is a decision made here,

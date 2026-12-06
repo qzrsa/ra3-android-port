@@ -251,7 +251,9 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   `--ez water false` 关掉水面、`--ez boxes true` 打开占位盒，用来判断画面异常来自哪里。
 - 拍照用三件套：`--ez nobase true`（不立开局基地，画心不被起重机占住）、
   `--ei victory -1`（永不判胜负，否则六秒后"胜利"面板盖住画面）、
-  `--ef camdist 0.11`（adb 做不到的双指缩放）；配合 `--es gallery` 逐个类型近景。
+  `--es lookat <x,z>` 配合 `--ef camdist`（adb 做不到的双指缩放）；配合
+  `--es gallery` 逐个类型近景。注意 `camdist` 只在带 `lookat` 时才被读取，
+  单写 `--ef camdist` 是空操作（V99 实测踩到：相机仍是默认 0.16）。
 - `--ez noore true` 让缩略图不画矿点：用来分辨"这一帧慢是缩略图画的"还是
   "这一帧慢是三维场景画的"。缩略图自己每换一次贴图数就打一行
   `minimap: N ore fields …` / `minimap: N blips`，屏幕坐标也在里面，截图可以按
@@ -259,6 +261,12 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 - `--ez nocull true` 关掉逐实例的视锥剔除（默认开），`--ez culldebug true` 打六平面
   值和第一个被剔除的实例。帧率日志里的 `drawn=67/3554` 就是这轮剔除的结果：cannes
   有 3554 个实例，相机只看到 67 个，20 fps 因此回到 60（见 `docs/REVERSE_LOG.md` V97）。
+- `--ez nopropbatch true` 关掉静态道具合批（默认开）：没有主人的树、石头、栏杆在
+  建图时按「模型 × 地图格子」烘到世界坐标里，一格里一次 `glDrawElements`。帧率日志
+  末尾的 `draws=115+12 merged=3328` 是「合批绘制数 + 逐实例绘制数 / 已合并的道具数」，
+  合批本身会在建图时打一行 `prop batches: … props in … draws, … MB`，
+  再打一行 `batch cull: … chunks visible holding … props`。关掉它是为了 A/B 截图
+  （见 `docs/REVERSE_LOG.md` V99）。
 - 每张地图配自己的模型包：`tools/build_map_pack.sh <数据目录> StaticStream.big <地图包> '<地图条目>' <输出.pak>`。
 - 全图冒烟测试：`tools/map_sweep.sh [每张等几秒]` 把设备上每个 `.big` 里的地图逐个
   起独立进程跑一遍，打印「地形尺寸 / 实例数 / 矿点数 / 帧率」四列，解析失败直接打
