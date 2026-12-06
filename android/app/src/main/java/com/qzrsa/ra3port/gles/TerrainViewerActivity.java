@@ -631,6 +631,9 @@ public class TerrainViewerActivity extends Activity {
         // `--ez nolod true` drops the far prop boxes, so the whole-map view can
         // be captured with and without them and the two compared pixel by pixel.
         renderer.setPropLod(!getIntent().getBooleanExtra("nolod", false));
+        // `--ez nolightyaw true` puts the sun back to ignoring an instance's yaw
+        // (how every prop was lit before V101), for the A/B screenshot.
+        renderer.setLightWithYaw(!getIntent().getBooleanExtra("nolightyaw", false));
         // Frame-time forensics: `--ez finish true` waits for the GPU so the
         // number is real work rather than the next refresh, and `--ef res 0.5`
         // shades a quarter of the pixels so the fill cost and the submission

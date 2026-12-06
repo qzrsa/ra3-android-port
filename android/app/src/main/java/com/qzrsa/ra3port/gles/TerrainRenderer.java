@@ -2607,6 +2607,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
+     * `--ez nolightyaw true` restores the old lighting, where the sun ignored an
+     * instance's yaw. The merge is rebuilt either way: the baked normals carry
+     * the choice.
+     */
+    public void setLightWithYaw(boolean on) {
+        modelPass.setLightWithYaw(on);
+        propBatchesDirty = true;
+    }
+
+    /**
      * Turns the wandering demo on or off. An explicit order still moves the unit:
      * this only decides what a unit does when nobody has told it anything.
      */

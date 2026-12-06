@@ -524,6 +524,9 @@ public final class ModelPass {
      * `--ez nocull true` turns it off for A/B.
      */
     private boolean cullInstances = true;
+    private boolean lightWithYaw = true;
+    /** World-space sun for this frame, so an instance can rotate it into mesh space. */
+    private float lightX, lightY, lightZ;
     private final float[] frustum = new float[24];
     private boolean cullDebug;          // one line on the first culled instance
     private boolean cullLogged;
@@ -1110,6 +1113,18 @@ public final class ModelPass {
         cullInstances = on;
     }
 
+    /**
+     * Sun follows the instance's yaw.
+     *
+     * <p>Normals arrive in mesh space and the light is in world space, so until
+     * now every prop was lit as if it faced north - a palm rotated 90° kept its
+     * highlights on the old side. Turning this off (`--ez nolightyaw true`)
+     * restores exactly that, which is what the A/B was shot against.
+     */
+    public void setLightWithYaw(boolean on) {
+        lightWithYaw = on;
+    }
+
     /** Debug switch: explain the first culled instance on each run. */
     public void setCullDebug(boolean on) {
         cullDebug = on;
@@ -1523,12 +1538,20 @@ public final class ModelPass {
                     vb.put(x + (ca * px + sa * pz) * scale);
                     vb.put(y + py * scale);
                     vb.put(z + (-sa * px + ca * pz) * scale);
-                    // Normals are left in mesh space on purpose: that is what the
-                    // live path feeds the shader, so the two draw the same
-                    // picture and an A/B screenshot means something.
-                    vb.put(src.get(v + 3));
-                    vb.put(src.get(v + 4));
-                    vb.put(src.get(v + 5));
+                    // Normals turn with the mesh, so a baked prop is lit the
+                    // same way the live path lights it: the sun stays in world
+                    // space and each instance rotates it, which comes to the
+                    // same thing as rotating the normals once here.
+                    if (lightWithYaw) {
+                        final float nx = src.get(v + 3), ny = src.get(v + 4), nz = src.get(v + 5);
+                        vb.put(ca * nx + sa * nz);
+                        vb.put(ny);
+                        vb.put(-sa * nx + ca * nz);
+                    } else {
+                        vb.put(src.get(v + 3));
+                        vb.put(src.get(v + 4));
+                        vb.put(src.get(v + 5));
+                    }
                     vb.put(src.get(v + 6));
                     vb.put(src.get(v + 7));
                 }
@@ -1660,6 +1683,10 @@ public final class ModelPass {
             final int model = batchModel[b];
             if (!mvpSet) {
                 GLES20.glUniformMatrix4fv(uMvp, 1, false, projectionView, 0);
+                // Baked geometry already carries world-space normals, so the sun
+                // goes back to world space here - the live path may have left it
+                // rotated into the last instance's mesh.
+                GLES20.glUniform3f(uLightDir, lightX, lightY, lightZ);
                 mvpSet = true;
             }
             GLES20.glUniform1f(uCut, -1f);
@@ -1768,6 +1795,9 @@ public final class ModelPass {
         if (program == 0) return;
         GLES20.glUseProgram(program);
         GLES20.glUniform3f(uLightDir, lightDir[0], lightDir[1], lightDir[2]);
+        lightX = lightDir[0];
+        lightY = lightDir[1];
+        lightZ = lightDir[2];
         GLES20.glUniform3f(uAmbient, ambient[0], ambient[1], ambient[2]);
         GLES20.glUniform3f(uDiffuse, diffuse[0], diffuse[1], diffuse[2]);
         GLES20.glUniform1i(uTexture, 0);
@@ -1858,6 +1888,15 @@ public final class ModelPass {
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
             GLES20.glUniform1f(uCut, cutFor(i, model, instanceCut));
             applyPassTint(i);
+            // The model matrix turns the mesh by -yaw, so the sun has to turn by
+            // +yaw to stay put in the world: the dot product below is then the
+            // one the artist lit the mesh for.
+            if (lightWithYaw) {
+                final float ca = (float) Math.cos(-inst[o + 4]);
+                final float sa = (float) Math.sin(-inst[o + 4]);
+                GLES20.glUniform3f(uLightDir, ca * lightX - sa * lightZ, lightY,
+                        sa * lightX + ca * lightZ);
+            }
 
             if (textureIds[model] != 0) {
                 GLES20.glUniform1f(uTextured, 1f);
@@ -1968,6 +2007,12 @@ public final class ModelPass {
         GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
         GLES20.glUniform1f(uCut, cut);
         applyPassTint(o / 5);
+        if (lightWithYaw) {
+            final float ca = (float) Math.cos(-inst[o + 4]);
+            final float sa = (float) Math.sin(-inst[o + 4]);
+            GLES20.glUniform3f(uLightDir, ca * lightX - sa * lightZ, lightY,
+                    sa * lightX + ca * lightZ);
+        }
         if (textureIds[model] != 0) {
             GLES20.glUniform1f(uTextured, 1f);
             GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null && modelAlphaTest.length > model
