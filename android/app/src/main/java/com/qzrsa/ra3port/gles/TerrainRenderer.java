@@ -309,6 +309,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int[] rowCount;
     private int viewportWidth = 1;
     private int viewportHeight = 1;
+    /** See {@link #setRenderScale}: 1 is the full surface. */
+    private float renderScale = 1f;
+    private boolean gpuFinish;
     private volatile float[] lastMvp;
     /** Two-float scratch for {@link #projectUnitFootprint}; touch thread only. */
     private final float[] viewScratch = new float[2];
@@ -2235,7 +2238,34 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public void onSurfaceChanged(GL10 gl, int width, int height) {
         viewportWidth = Math.max(1, width);
         viewportHeight = Math.max(1, height);
-        GLES20.glViewport(0, 0, width, height);
+        applyViewport();
+    }
+
+    /**
+     * Render scale: the scene is rasterised into the bottom-left corner of the
+     * surface at {@code width*scale x height*scale}, with the projection aspect
+     * left alone. A diagnostic, not a feature - shading a quarter of the pixels
+     * tells the fill cost apart from the submission cost, which frame time on
+     * its own cannot, because a vsync-locked frame is rounded up to the next
+     * refresh and 17 ms and 33 ms both read as 33.3.
+     */
+    public void setRenderScale(float scale) {
+        renderScale = scale <= 0f ? 1f : Math.min(1f, scale);
+        applyViewport();
+        Log.i("ra3port", String.format(Locale.US, "render scale: %.2f -> %dx%d of %dx%d",
+                renderScale, (int) (viewportWidth * renderScale),
+                (int) (viewportHeight * renderScale), viewportWidth, viewportHeight));
+    }
+
+    /** Diagnostic: wait for the GPU before the frame is timed. */
+    public void setGpuFinish(boolean on) {
+        gpuFinish = on;
+        if (on) Log.i("ra3port", "gpu finish: frame time now includes the GPU");
+    }
+
+    private void applyViewport() {
+        GLES20.glViewport(0, 0, Math.max(1, (int) (viewportWidth * renderScale)),
+                Math.max(1, (int) (viewportHeight * renderScale)));
     }
 
     // Units. An instance whose model carries a locomotion clip is allowed to
@@ -2563,6 +2593,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public void setPropBatching(boolean on) {
         modelPass.setPropBatching(on);
+        propBatchesDirty = true;
+    }
+
+    /**
+     * Far prop boxes. Off means every prop keeps its mesh, which is what the
+     * A/B against the default needs; the merge has to be rebuilt because the
+     * boxes are baked alongside it.
+     */
+    public void setPropLod(boolean on) {
+        modelPass.setLodEnabled(on);
         propBatchesDirty = true;
     }
 
@@ -8301,6 +8341,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
         final float[] inv = invertAffine(view);
         GLES20.glUniform3f(camPosHandle, inv[12], inv[13], inv[14]);
+        // How many pixels one world unit spans at unit distance: that is all
+        // ModelPass needs to decide whether a prop is a few pixels wide, and so
+        // whether its mesh or its box is the honest thing to draw.
+        modelPass.setViewParams(inv[12], inv[13], inv[14],
+                viewportHeight * renderScale / (2f * (float) Math.tan(FOV_Y * 0.5f)));
         GLES20.glUniform3f(lightDirHandle, lightDir[0], lightDir[1], lightDir[2]);
         GLES20.glUniform3f(ambientHandle, ambient[0], ambient[1], ambient[2]);
         GLES20.glUniform3f(diffuseHandle, diffuse[0], diffuse[1], diffuse[2]);
@@ -8379,10 +8424,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         if (frameCount >= 120) {
             Log.i("ra3port", String.format(Locale.US,
-                    "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d%s",
+                    "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d"
+                            + " verts=%d+%d (@%.2f res)%s",
                     frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
                     modelPass.animatedCount(), modelPass.skinMicros(),
                     modelPass.animationFrames(), modelPass.instanceCount(), instanceCount,
+                    modelPass.drawnVerts(), rowCount != null ? rowCount[0] : 0, renderScale,
                     modelPass.batchReport()));
             frameNanos = 0;
             frameCount = 0;
@@ -8412,6 +8459,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, BOX_VERTS);
         }
 
+        // Diagnostic only: wait for the GPU here, so the interval the next
+        // frame measures is real work rather than the next vsync.
+        if (gpuFinish) GLES20.glFinish();
     }
 
     private void bindVertexLayout(FloatBuffer buffer, int offsetFloats) {

@@ -494,6 +494,13 @@ public final class ModelPass {
     private boolean[] modelMoved;
     private float[] modelRadius;       // half extent per model, mesh units      // scratch: did any instance of it travel
     private float[] modelTop;          // rest-pose top above the origin, mesh units
+    /**
+     * Six floats per model: min x, max x, min y, max y, min z, max z of the rest
+     * pose. The far box is built from this rather than from the radius, because
+     * a rock that is twice as long as it is wide would otherwise become a
+     * square twice as big as the rock.
+     */
+    private float[] modelBox;
     private int animatedModels;
     private int animFrameCounter;
     private long skinNanos;
@@ -502,6 +509,12 @@ public final class ModelPass {
     private final float[] modelMatrix = new float[16];
     private final float[] mvp = new float[16];
     private int drawnInstances;
+    /**
+     * Vertices handed to the driver this frame, merged chunks and per-instance
+     * draws together. Frame time alone cannot say whether a view is limited by
+     * what is submitted or by how many pixels it covers; this can.
+     */
+    private long vertsDrawn;
     /**
      * Per-instance frustum culling. A big map carries thousands of static
      * props and the camera shows a fraction of it; before this, cannes drew
@@ -551,6 +564,43 @@ public final class ModelPass {
     private int batchChunks;
     private int batchedInstances;
     private long batchBytes;
+
+    /**
+     * Far stand-ins, one per merged chunk: a box per prop, sized to the model's
+     * own bounds and coloured with the model's mean texture colour. Only drawn
+     * when the chunk is small on screen, where the real mesh is a few pixels
+     * and its detail cannot survive anyway.
+     */
+    private FloatBuffer[] farVerts = new FloatBuffer[0];
+    private ShortBuffer[] farIndices = new ShortBuffer[0];
+    private int[] farIndexCount = new int[0];
+    private int[] farInstances = new int[0];
+    private long farBytes;
+    private float[] farPropRadius = new float[0];   // per chunk: one prop's half width, world units
+    private int farDraws;               // chunks drawn as boxes this frame
+    private int farVertsDrawn;          // props that were boxes this frame
+
+    /** Camera, so a chunk's on-screen size can be measured without a matrix. */
+    private float eyeX, eyeY, eyeZ;
+    /** Pixels per world unit at one unit of distance: h / (2 tan(fov/2)). */
+    private float pxPerUnit = 800f;
+    /** Diameter in pixels below which a prop becomes a box. */
+    private static final float LOD_PX = 10f;
+    private boolean lodEnabled = true;
+    /** Set by the renderer once per frame; a map cell is drawn whole or as boxes. */
+    private int whiteTexture;
+
+    public void setViewParams(float x, float y, float z, float pxPerUnitAtOne) {
+        eyeX = x;
+        eyeY = y;
+        eyeZ = z;
+        pxPerUnit = pxPerUnitAtOne;
+    }
+
+    /** Diagnostic: `--ez nolod true` keeps every prop at full detail. */
+    public void setLodEnabled(boolean on) {
+        lodEnabled = on;
+    }
     /** Short indices cap a single chunk at 65535 vertices. */
     private static final int BATCH_VERTEX_LIMIT = 60000;
     /** Below this many placements a model stays one chunk. */
@@ -603,6 +653,7 @@ public final class ModelPass {
         modelMoved = new boolean[modelCount];
         modelRadius = new float[modelCount];
         modelTop = new float[modelCount];
+        modelBox = new float[modelCount * 6];
         modelTint = new float[modelCount * 3];
         java.util.Arrays.fill(modelTint, 1f);
         modelMono = new float[modelCount];
@@ -627,8 +678,15 @@ public final class ModelPass {
             // Horizontal half-extent of the rest pose: the selection ring has to
             // fit around a tank as well as around a soldier.
             float rx = 0f, rz = 0f, top = 0f;
+            float minX = 0f, maxX = 0f, minY = 0f, maxY = 0f, minZ = 0f, maxZ = 0f;
             float uMin = 1e9f, uMax = -1e9f, vMin = 1e9f, vMax = -1e9f;
             for (int v = 0; v + 7 < verts[i].length; v += 8) {
+                minX = Math.min(minX, verts[i][v]);
+                maxX = Math.max(maxX, verts[i][v]);
+                minY = Math.min(minY, verts[i][v + 1]);
+                maxY = Math.max(maxY, verts[i][v + 1]);
+                minZ = Math.min(minZ, verts[i][v + 2]);
+                maxZ = Math.max(maxZ, verts[i][v + 2]);
                 rx = Math.max(rx, Math.abs(verts[i][v]));
                 rz = Math.max(rz, Math.abs(verts[i][v + 2]));
                 top = Math.max(top, verts[i][v + 1]);
@@ -649,6 +707,15 @@ public final class ModelPass {
                         i, modelNames[i], uMin, uMax, vMin, vMax));
             }
             modelRadius[i] = Math.max(rx, rz);
+            {
+                final int o = i * 6;
+                modelBox[o] = minX;
+                modelBox[o + 1] = maxX;
+                modelBox[o + 2] = minY;
+                modelBox[o + 3] = maxY;
+                modelBox[o + 4] = minZ;
+                modelBox[o + 5] = maxZ;
+            }
             // Rest-pose height above the instance origin. Picking needs it: a
             // soldier's body is drawn a model-height above the ground point
             // the renderer instances him at, so a tap on his chest is tens of
@@ -1242,18 +1309,137 @@ public final class ModelPass {
             final int[] chunkMembersOf = chunkMembers.get(b);
             for (int i : chunkMembersOf) if (i < batchSkip.length) batchSkip[i] = true;
         }
+        // Far stand-ins last: they are small (256 bytes a prop), so a budget
+        // that only just paid for the merge still gets the whole merge, and a
+        // failure here just means every chunk keeps its detail.
+        farPropRadius = new float[batchChunks];
+        farVerts = new FloatBuffer[batchChunks];
+        farIndices = new ShortBuffer[batchChunks];
+        farIndexCount = new int[batchChunks];
+        farInstances = new int[batchChunks];
+        farBytes = 0;
+        if (lodEnabled) {
+            try {
+                for (int b = 0; b < batchChunks; ++b) {
+                    final int mo = batchModel[b] * 6;
+                    final int m = batchModel[b];
+                    farPropRadius[b] = m < 0 || m >= modelCount || modelBox == null ? 0f
+                            : Math.max(Math.max(Math.abs(modelBox[mo]), Math.abs(modelBox[mo + 1])),
+                                    Math.max(Math.abs(modelBox[mo + 4]), Math.abs(modelBox[mo + 5])))
+                                    * scale;
+                    bakeFarBoxes(inst, chunkMembers.get(b), m, scale, b);
+                }
+            } catch (OutOfMemoryError oom) {
+                farVerts = new FloatBuffer[batchChunks];
+                farIndices = new ShortBuffer[batchChunks];
+                farIndexCount = new int[batchChunks];
+                farInstances = new int[batchChunks];
+                farBytes = 0;
+            }
+        }
         if (skipped > 0) {
             return String.format(java.util.Locale.US,
-                    "prop batches: %d props in %d draws, %.1f MB (budget cut %d large groups, %d MB headroom)",
-                    batchedInstances, batchChunks, batchBytes / 1048576.0, skipped, headroomMb());
+                    "prop batches: %d props in %d draws, %.1f MB + %.1f MB far"
+                            + " (budget cut %d large groups, %d MB headroom)",
+                    batchedInstances, batchChunks, batchBytes / 1048576.0,
+                    farBytes / 1048576.0, skipped, headroomMb());
         }
         return String.format(java.util.Locale.US,
-                "prop batches: %d props in %d draws, %.1f MB, %d MB headroom",
-                batchedInstances, batchChunks, batchBytes / 1048576.0, headroomMb());
+                "prop batches: %d props in %d draws, %.1f MB + %.1f MB far, %d MB headroom",
+                batchedInstances, batchChunks, batchBytes / 1048576.0,
+                farBytes / 1048576.0, headroomMb());
     }
 
-    /** Free heap after the merge, in whole MB - the number that decides the budget. */
-    private static long headroomMb() {
+    /**
+     * Bakes one box per prop into a chunk's far buffer.
+     *
+     * <p>The box is the model's own measured bounds - a square tube of half
+     * width {@link #modelRadius} and height {@link #modelTop} - so it is the
+     * smallest shape that cannot be wrong about where a prop is or how big it
+     * is. Yaw is dropped because a square tube rotated about Y is the same
+     * tube; that is the only place this stands in for the real transform, and
+     * it is used at a size where a prop is a dozen pixels wide.
+     *
+     * <p>Eight vertices and thirty-six indices a prop against a few hundred
+     * vertices for the mesh: this is where the whole-map view gets its frame
+     * back, because the cost there turned out to be submission, not fill.
+     */
+    private void bakeFarBoxes(float[] inst, int[] members, int model, float scale, int slot) {
+        if (members == null || members.length == 0) return;
+        if (model < 0 || model >= modelCount || modelBox == null) return;
+        final int mo = model * 6;
+        final float hx = Math.max(Math.abs(modelBox[mo]), Math.abs(modelBox[mo + 1])) * scale;
+        final float hz = Math.max(Math.abs(modelBox[mo + 4]), Math.abs(modelBox[mo + 5])) * scale;
+        final float y0 = modelBox[mo + 2] * scale;
+        final float y1 = modelBox[mo + 3] * scale;
+        // No measured bounds means no box: inventing a silhouette is worse than
+        // paying for the mesh.
+        if (hx <= 1e-6f || hz <= 1e-6f || y1 - y0 <= 1e-6f) return;
+        final int n = members.length;
+        final FloatBuffer vb = ByteBuffer.allocateDirect(n * 8 * FPV * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        final ShortBuffer ib = ByteBuffer.allocateDirect(n * 36 * 2)
+                .order(ByteOrder.nativeOrder()).asShortBuffer();
+        for (int k = 0; k < n; ++k) {
+            final int o = members[k] * 5;
+            final float x = inst[o + 1], y = inst[o + 2], z = inst[o + 3];
+            final int base = k * 8;
+            for (int c = 0; c < 8; ++c) {
+                final float sx = (c & 1) == 0 ? -hx : hx;
+                final float sz = (c & 2) == 0 ? -hz : hz;
+                final float sy = (c & 4) == 0 ? y0 : y1;
+                // Normals lean outwards and up, so the tube shades like a lump
+                // rather than a cube: nearer to what a canopy does with light.
+                final float ny = Math.max(hx, hz);
+                final float len = (float) Math.sqrt(sx * sx + ny * ny + sz * sz);
+                final float inv = len > 1e-5f ? 1f / len : 0f;
+                vb.put(x + sx).put(y + sy).put(z + sz);
+                vb.put(sx * inv).put(ny * inv).put(sz * inv);
+                vb.put(0.5f).put(0.5f);
+            }
+            // Sides, then top, then bottom. Winding only matters for drivers
+            // that cull; the pass draws both faces by default.
+            final short[] quads = {
+                    0, 1, 5, 0, 5, 4,
+                    1, 2, 6, 1, 6, 5,
+                    2, 3, 7, 2, 7, 6,
+                    3, 0, 4, 3, 4, 7,
+                    4, 5, 6, 4, 6, 7,
+                    0, 3, 2, 0, 2, 1,
+            };
+            for (short q : quads) ib.put((short) (base + q));
+        }
+        vb.position(0);
+        ib.position(0);
+        farVerts[slot] = vb;
+        farIndices[slot] = ib;
+        farIndexCount[slot] = n * 36;
+        farInstances[slot] = n;
+        farBytes += (long) n * 8 * FPV * 4 + (long) n * 36 * 2;
+    }
+
+    /**
+     * Is this chunk far enough out to be drawn as boxes?
+     *
+     * <p>Measured as a prop's diameter in pixels - the model's own half width,
+     * not the chunk's - against the distance to the chunk's centre. A chunk is
+     * all or nothing, which is what keeps it at one draw call; the switch lands
+     * at {@link #LOD_PX}, where a prop is barely wider than a fingertip.
+     */
+    private boolean useFarProxy(int b) {
+        if (!lodEnabled) return false;
+        if (b >= farVerts.length || farVerts[b] == null) return false;
+        if (b >= farPropRadius.length || farPropRadius[b] <= 0f) return false;
+        final int k = b * 4;
+        final float dx = batchBounds[k] - eyeX;
+        final float dy = batchBounds[k + 1] - eyeY;
+        final float dz = batchBounds[k + 2] - eyeZ;
+        final float dist = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        final float px = 2f * farPropRadius[b] * pxPerUnit / Math.max(dist, 1e-3f);
+        return px < LOD_PX;
+    }
+
+    /** Free heap after the merge, in whole MB - the number that decides the budget. */    private static long headroomMb() {
         final Runtime rt = Runtime.getRuntime();
         return (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())) / 1048576L;
     }
@@ -1400,6 +1586,12 @@ public final class ModelPass {
         batchModel = new int[0];
         batchInstances = new int[0];
         batchBounds = new float[0];
+        farVerts = new FloatBuffer[0];
+        farIndices = new ShortBuffer[0];
+        farIndexCount = new int[0];
+        farInstances = new int[0];
+        farBytes = 0;
+        farPropRadius = new float[0];
         batchChunks = 0;
         batchedInstances = 0;
         batchBytes = 0;
@@ -1407,8 +1599,29 @@ public final class ModelPass {
 
     /** Log fragment: how much of the map ended up merged. */
     public String batchReport() {
-        return String.format(java.util.Locale.US, " draws=%d+%d merged=%d",
-                batchDraws, liveDraws, batchedInstances);
+        return String.format(java.util.Locale.US, " draws=%d+%d merged=%d far=%d/%d",
+                batchDraws, liveDraws, batchedInstances, farDraws, farVertsDrawn);
+    }
+
+    /** A single white texel, so a flat colour can be drawn through uTint. */
+    private int makeWhiteTexture() {
+        final int[] one = new int[1];
+        GLES20.glGenTextures(1, one, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, one[0]);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                GLES20.GL_NEAREST);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                GLES20.GL_NEAREST);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                GLES20.GL_CLAMP_TO_EDGE);
+        ByteBuffer px = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder());
+        px.put((byte) 255).put((byte) 255).put((byte) 255).put((byte) 255);
+        px.position(0);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
+        return one[0];
     }
 
     public int batchChunkCount() {
@@ -1451,21 +1664,47 @@ public final class ModelPass {
             }
             GLES20.glUniform1f(uCut, -1f);
             GLES20.glUniform3f(uPass, 0f, 0f, 0f);
-            GLES20.glUniform1f(uTextured, 1f);
-            GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null && model < modelAlphaTest.length
-                    ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
-            if (modelTint != null) {
-                GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
-                        modelTint[model * 3 + 2]);
+            final boolean far = useFarProxy(b);
+            FloatBuffer vb;
+            ShortBuffer ib;
+            int indexCount;
+            if (far) {
+                // Mean colour of the model's own sheet, on a white texel: the
+                // box then carries the tone a tree or a rock has at that size,
+                // which is all that survives anyway.
+                if (whiteTexture == 0) whiteTexture = makeWhiteTexture();
+                GLES20.glUniform1f(uTextured, 1f);
+                GLES20.glUniform1f(uAlphaTest, 0f);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTexture);
+                final float r = modelVoid != null ? modelVoid[model * 3] : 0.6f;
+                final float g = modelVoid != null ? modelVoid[model * 3 + 1] : 0.62f;
+                final float bl = modelVoid != null ? modelVoid[model * 3 + 2] : 0.65f;
+                GLES20.glUniform3f(uTint, r, g, bl);
+                GLES20.glUniform3f(uVoid, r, g, bl);
+                GLES20.glUniform1f(uMono, 0f);
+                vb = farVerts[b];
+                ib = farIndices[b];
+                indexCount = farIndexCount[b];
+                ++farDraws;
+                farVertsDrawn += farInstances[b];
+            } else {
+                GLES20.glUniform1f(uTextured, 1f);
+                GLES20.glUniform1f(uAlphaTest, modelAlphaTest != null && model < modelAlphaTest.length
+                        ? modelAlphaTest[model] : (alphaTest ? 1f : 0f));
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureIds[model]);
+                if (modelTint != null) {
+                    GLES20.glUniform3f(uTint, modelTint[model * 3], modelTint[model * 3 + 1],
+                            modelTint[model * 3 + 2]);
+                }
+                if (modelVoid != null) {
+                    GLES20.glUniform3f(uVoid, modelVoid[model * 3], modelVoid[model * 3 + 1],
+                            modelVoid[model * 3 + 2]);
+                    GLES20.glUniform1f(uMono, modelMono[model]);
+                }
+                vb = batchVerts[b];
+                ib = batchIndices[b];
+                indexCount = batchIndexCount[b];
             }
-            if (modelVoid != null) {
-                GLES20.glUniform3f(uVoid, modelVoid[model * 3], modelVoid[model * 3 + 1],
-                        modelVoid[model * 3 + 2]);
-                GLES20.glUniform1f(uMono, modelMono[model]);
-            }
-            final FloatBuffer vb = batchVerts[b];
-            final ShortBuffer ib = batchIndices[b];
             vb.position(0);
             GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
             GLES20.glEnableVertexAttribArray(aPos);
@@ -1476,8 +1715,9 @@ public final class ModelPass {
             GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
             GLES20.glEnableVertexAttribArray(aUv);
             ib.position(0);
-            GLES20.glDrawElements(GLES20.GL_TRIANGLES, batchIndexCount[b],
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount,
                     GLES20.GL_UNSIGNED_SHORT, ib);
+            vertsDrawn += vb.capacity() / FPV;
             drawnInstances += batchInstances[b];
             ++drawn;
         }
@@ -1512,6 +1752,11 @@ public final class ModelPass {
         return batchDraws;
     }
 
+    /** Vertices submitted this frame, both paths. See {@link #vertsDrawn}. */
+    public long drawnVerts() {
+        return vertsDrawn;
+    }
+
     /**
      * @param inst     five floats per instance: model index, x, y, z, yaw
      * @param scale    mesh units to normalized scene units
@@ -1537,6 +1782,9 @@ public final class ModelPass {
         }
 
         drawnInstances = 0;
+        vertsDrawn = 0;
+        farDraws = 0;
+        farVertsDrawn = 0;
         liveDraws = 0;
         batchDraws = 0;
         if (cullInstances) buildFrustum(projectionView);
@@ -1642,6 +1890,7 @@ public final class ModelPass {
             ib.position(0);
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
                     GLES20.GL_UNSIGNED_SHORT, ib);
+            vertsDrawn += buffers[model].capacity() / FPV;
             ++drawnInstances;
             ++liveDraws;
         }
@@ -1746,6 +1995,7 @@ public final class ModelPass {
         ib.position(0);
         GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
                 GLES20.GL_UNSIGNED_SHORT, ib);
+        vertsDrawn += vb.capacity() / FPV;
     }
 
     /** Stores this instance's house colour; black when the side has none. */

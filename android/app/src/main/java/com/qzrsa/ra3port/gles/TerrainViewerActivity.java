@@ -628,6 +628,16 @@ public class TerrainViewerActivity extends Activity {
         renderer.setCullInstances(!getIntent().getBooleanExtra("nocull", false));
         renderer.setCullDebug(getIntent().getBooleanExtra("culldebug", false));
         renderer.setPropBatching(!getIntent().getBooleanExtra("nopropbatch", false));
+        // `--ez nolod true` drops the far prop boxes, so the whole-map view can
+        // be captured with and without them and the two compared pixel by pixel.
+        renderer.setPropLod(!getIntent().getBooleanExtra("nolod", false));
+        // Frame-time forensics: `--ez finish true` waits for the GPU so the
+        // number is real work rather than the next refresh, and `--ef res 0.5`
+        // shades a quarter of the pixels so the fill cost and the submission
+        // cost can be told apart. Neither one changes the scene.
+        renderer.setGpuFinish(getIntent().getBooleanExtra("finish", false));
+        final float renderScale = getIntent().getFloatExtra("res", 1f);
+        if (renderScale != 1f) renderer.setRenderScale(renderScale);
         // Units stand where the map put them until they are given an order, as
         // in retail. The old default was a patrol demo - every unit circling
         // its spawn point - which read as units wandering off on their own and

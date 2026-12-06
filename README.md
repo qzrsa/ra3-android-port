@@ -268,6 +268,13 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   再打一行 `batch cull: … chunks visible holding … props`。关掉它是为了 A/B 截图
   （见 `docs/REVERSE_LOG.md` V99）。
 - 每张地图配自己的模型包：`tools/build_map_pack.sh <数据目录> StaticStream.big <地图包> '<地图条目>' <输出.pak>`。
+- `--ez nolod true` 关掉远景道具的盒子替身（默认开）：一格道具在屏幕上不足
+  10 像素宽时，用模型自己的包围盒画一个八顶点的盒子、颜色取贴图均值，省下来的
+  是顶点提交而不是填充。帧率日志的 `far=369/2955` 是「画成盒子的格子数 / 这些格子
+  里的道具数」。整图视角 30 fps → 46 fps，逐像素对比见 `docs/REVERSE_LOG.md` V100。
+- 帧时间取证两件套：`--ez finish true` 在帧末 `glFinish`，测出来的才是真渲染耗时
+  （不带它时帧时间被垂直同步量化，17 ms 和 33 ms 都打印成 33.3）；`--ef res 0.5`
+  只画四分之一像素，用来分辨「瓶颈在填充还是在提交」。两个都只影响测量，不改画面。
 - 全图冒烟测试：`tools/map_sweep.sh [每张等几秒]` 把设备上每个 `.big` 里的地图逐个
   起独立进程跑一遍，打印「地形尺寸 / 实例数 / 矿点数 / 帧率」四列，解析失败直接打
   `PARSE-FAIL`。九张图（六张教程 + cannes + s01 + 对战图）实测全部 60 fps，
