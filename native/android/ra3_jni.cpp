@@ -426,6 +426,31 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeMapObjects(
     }
 }
 
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeMapWaypoints(
+        JNIEnv* env, jclass, jstring path, jstring name) {
+    try {
+        ra3::BigArchive big(to_string(env, path));
+        const ra3::BigEntry* entry = big.find(to_string(env, name));
+        if (!entry) return nullptr;
+        const auto waypoints = ra3::parse_waypoints(big.read(*entry));
+        jclass string_class = env->FindClass("java/lang/String");
+        jobjectArray result = env->NewObjectArray(
+            static_cast<jsize>(waypoints.size()), string_class, nullptr);
+        for (size_t i = 0; i < waypoints.size(); ++i) {
+            const auto& wp = waypoints[i];
+            if (wp.name.empty()) continue;
+            std::ostringstream oss;
+            oss << wp.name << '|' << wp.x << '|' << wp.y << '|' << wp.angle;
+            env->SetObjectArrayElement(result, static_cast<jsize>(i),
+                                       from_string(env, oss.str()));
+        }
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 namespace {
 
 std::vector<uint8_t> read_file(const std::string& path) {

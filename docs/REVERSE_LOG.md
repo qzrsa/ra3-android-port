@@ -6133,3 +6133,105 @@ camp_a02_cannes_smith.map          ->  8 OreNode, AlliedRefinery x2, SovietRefin
 收入链本身在 V81 就用带矿车的包验过了。
 
 证据：`docs/v94_outpost2.png`（前哨精炼厂 + 炮塔）、`docs/v94_cannes_top.png`（全景）。
+
+## V95 — 出生点：`MPPositionList` 是幌子，真货是航路点对象
+
+上一版结尾记的待办是「把 `MPPositionList`（cannes 里 126 字节，正好是出生点表）解开」。
+这一版先把这句话推翻了，然后才把出生点接上。
+
+### 1. `MPPositionList` 没有坐标
+
+六条记录，每条 21 字节，**在 cannes、2 人图、教程图上逐字节相同**：
+
+```
+0e 00 00 00 | 01 00 | 0b 00 00 00 | 01 01 01 ff ff ff ff 00 00 00 00
+assetIndex=MPPositionInfo  v=1  size=11   start? human? team?  playerId=-1   ?
+```
+
+`playerId = -1` 表示这一席没人，其余字节是席位标记。这是**大厅槽位**表，不是地图坐标——
+六条全空的时候它也是 126 字节，所以「126 字节正好」只是巧合。
+
+### 2. 真正的出生点
+
+在整张图里搜 `Player_` 字符串，命中都落在 `ObjectsList` 末尾附近：
+
+```
+29 00 00 00 | 03 00 | ad 00 00 00 |        <- Object, v3, 173 字节
+x y z angle (4×f32 = 4404.12, 2016.02, 0, 0)
+13 00 "*Waypoints/Waypoint"
+10 00 01 2a 00 00 64 00 ... 03 34 00 00 05 00 "/team"
+                             03 35 00 00 0e 00 "Player_2_Start"
+                             01 38 00 00 01 00 00 00
+                             03 39 00 00 0e 00 "Player_2_Start"
+```
+
+即：出生点是 `*Waypoints/Waypoint` 类型的普通对象，**世界 x/y 就是落点**，名字存在属性
+字典里。字典字段的 key 是**地图自己资产名表的下标**（2 人图里是 0x35，cannes 里是 206），
+所以不能写死；能写死的是值的形状——字符串字段为
+`0x03 <key> 0x00 0x00 <u16 长度> <ASCII>`。`parse_waypoints` 按这个形状逐字段走，
+只收 `Player_` 加一位数字再 `_Start` 的名字，其余全丢：
+
+| 地图 | 航路点总数 | 出生点 |
+| --- | --- | --- |
+| `map_mp_2_black1b`（2 人夜战图） | 2 | `Player_1_Start` @857.5,2015.4；`Player_2_Start` @4404.1,2016.0 |
+| `camp_a02_cannes_smith` | 131 | `Player_1_Start` @564.4,3058.9；`Player_2_Start` @702.8,4251.6 |
+| `tutorial_controls_smith` | 52 | 无 |
+
+cannes 那 129 个别的航路点叫 `WP - Intro - Cam A - Start`、`Waypoint 91`、
+`WPP - Soviet 02 Patrol 01 - Path 01`——都是脚本拐点，在那里落一个基地就是把院子盖在
+巡逻线上。所以过滤必须窄。
+
+### 3. 接进场景
+
+- `parse_waypoints` → JNI `nativeMapWaypoints` → `TerrainRenderer.setStartPositions`，
+  在 `setTerrain` 之后、`ensureStartingBase` 之前，世界坐标一次性换算成场景坐标
+  （与摆位同一套 `WORLD_SCALE = 10`）。
+- **玩家**：`baseAnchor` 在一方没有任何单位时改成读 `Player_1_Start`。以前这种情况返回
+  相机目标，也就是地图正中——2 人图上等于把基地车送到两家中间。
+- **电脑**：`startAi` 里第一台电脑开 `Player_2_Start`、第二台 `Player_3_Start`。
+  只有两种情况退回原来的几何环搜索：这一席图上没写（2 人图上两台电脑），或者出生点
+  离玩家基地不到 `AI_SPAWN_MIN_APART = 0.22`。后一条是实测逼出来的：cannes 把
+  `Player_1` 与 `Player_2` 写在同一座岛上、相距 0.13——那是战役脚本里的友军位，
+  照着摆等于在玩家院子里盖房子。
+- 出生点本身落水或被建筑压住时，先在半径 0.025 / 0.06 的八个方向上挪，仍不行才用原坐标；
+  日志写清楚挪了多少。
+- 缩略图每个出生点画一个本阵营色空心圈加中心点，没人用的席位画土色。
+
+### 4. 实测
+
+`tools/bigpack.py` 是新加的小工具（BIG4 写入），把单张 `.map` 包成 `v95_mp.big`
+才能让 App 加载对战图——`MapsMultiplayer.big` 没传到设备上。
+
+```
+spawn points: Player_2_Start@0.49,-0.10, Player_1_Start@-0.71,-0.10
+base: no MCV mesh - standing alliedconstructionyard at -0.710,-0.096     <- 玩家，正是 Player_1
+ai 苏联 base at 0.488,-0.096 on the map's Player_2_Start (player base -0.710,-0.096)
+ai 苏联 inherits a base on the map, yard at 0.518,-0.096
+ai 苏联 placed sovietpowerplant at 0.523,-0.158
+```
+
+两台基地各占一头，相距 1.20；电脑在自己那头正常开工（起重机 → 电厂 → 精炼厂）。
+第二台电脑（帝国）没有 `Player_3_Start`：
+
+```
+ai 帝国 base at 0.572,0.256 (... ; this map has no Player_3_Start), bank 8000
+```
+
+cannes 上两个出生点都在同一岛角，于是按新规则退回几何：
+
+```
+ai 苏联 base at 0.527,-0.330 (1.373 from player base -0.734,0.216; 2 wet, 2 crowded,
+        map 0.92x1.00; Player_2_Start is only 0.13 from the player's base), bank 12000
+```
+
+教程图（52 个航路点，没有出生点）照旧：
+
+```
+spawn points: none in this map - bases fall back to geometry
+ai 苏联 base at -0.250,0.572 (0.889 from player base 0.223,-0.181; 4 wet, 0 crowded ...)
+```
+
+60 fps（16.7 ms）、`skin 118 us`、`animated=71`、无 FATAL。
+证据：`docs/v95_spawn_west.png`（玩家基地车落在西侧出生点，缩略图左蓝右红两个圈）、
+`docs/v95_spawn_ai_east.png`（电脑基地在东侧出生点，提亮后的夜景）、
+`docs/v95_minimap_spawns.png`（缩略图放大：蓝圈=玩家席，红圈=苏联席）。

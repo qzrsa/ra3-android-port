@@ -31,6 +31,7 @@
 | 真实模型渲染 | Android 上用 GLES2 渲染真实建筑与载具：盟军机场 5,817 面 / 9,624 顶点 / 步长 100，盟军 IFV 1,864 面 / 步长 92，均带正确 UV 与 Lambert 光照，见 `docs/MODEL_RENDER.md` |
 | 模型包 | `modelpack` 探针把 `ObjectsList` 类型名经阵营前缀换算出资产 stem，从 `static.bin` 取出网格、贴图与骨架打包成 `RA3MPK06`；可选尾参 `TypeOverride:stem` 按 stem 直接加资产（地图没摆的建筑靠它补）。教程包现在 85 条 / 46 MB（地图对象 + 三阵营矿车/矿点 + 14 座苏联建筑 + 12 套施工架 + 10 个帝国卵 + 三阵营其余会缺的建筑）；`tools/anim_pack.py --repair-skeletons` 能给「骨架名就是 stem」的条目补骨架并挂上同名剪辑，`tools/pak_add_asset.py` 能按 `类型:stem` 往已建好的包里追加资产，见下方「施工架骨骼」与「后备资产库」 |
 | 地图物体 | `ObjectsList` 的 1,963 个摆位按世界坐标实例化，模型包 36 个类型全部命中（105,979 面）；阵营前缀 `allied` 长度写错曾让整个盟军无模型，候选记录改为「蒙皮优先 + 取最大」，未识别类型不再画占位盒，见 `docs/MODEL_RENDER.md` §8、`docs/map-allied-base.png` |
+| 出生点 | `MPPositionList` 是**幌子**：六条记录在全库每张图上都是同一份 11 字节（`01 01 01 ff ff ff ff 00 00 00 00`），没有坐标。真正的出生点是 `ObjectsList` 里 `*Waypoints/Waypoint` 对象——世界 x/y 就是落点，名字藏在属性字典的字符串字段里（`Player_1_Start`）。`parse_waypoints` 只认 `Player_N_Start`，其余航路点（cannes 有 131 个，全是巡逻拐点与镜头位）一律拒绝；两台电脑的第二席没有出生点时退回几何，见 `docs/v95_spawn_west.png`、`docs/v95_minimap_spawns.png` |
 | 场景内真实建筑 | 地形场景里按 `modelScale = 格宽/10` 与地形高度实例化真实网格，替换先前的启发式盒体；顶点在 JNI 侧做 Z-up→Y-up 与最低点基线归零，实测 6 栋建筑正确站立在地形上，见 `docs/model-scene.png` |
 | 地形高度编码 | u16 高度图是世界高度的 1/32 定点（`6,400 / 200 = 32`，两个锚点来自陆地平台与 `GlobalWaterSettings`）；1 格 = 8 世界单位，港池台坎 1,024 u16 = 4 格，先前的「幕墙」是值域归一化把它放大成 34 格所致，见 `docs/ASSET_STREAM_FORMAT.md` 第 13 节 |
 | 水面 | `GlobalWaterSettings` 的 200 换算成 u16 6,400 后落在陆地平台高度，水面平面略低于地面靠深度测试遮挡；原先把世界高度和 u16 直接比较导致水面永远不生成，见 `docs/terrain-water.png` |
@@ -183,8 +184,15 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.MatchSetupA
   都得先架满两座炮塔（空着的前哨只会让一辆突袭车停在矿点边上白拿），每处前哨
   多配一辆矿车。丢掉的前哨会把槽位空出来，可以重建。日志里写
   `plans expansion 2 of 3` / `expands: outpost 2 of 3` / `outpost 2 … is gone`。
+- 出生点来自地图本身，不是猜的：`Player_N_Start` 航路点（`*Waypoints/Waypoint`
+  对象，坐标就是它的世界 x/y）。玩家开在 `Player_1_Start`，第一台电脑开在
+  `Player_2_Start`、第二台 `Player_3_Start`；地图没写这一席（比如只有两个出生点的
+  图上了两台电脑），或者那一点离玩家基地不到 0.22（战役图里第二席常常是同岛的
+  友军位），才退回按几何挑。地图自带基地时仍以"给玩家发基地车 / 直接摆基地"那套
+  为准，出生点只是没有基地可依时的落点。缩略图上每个出生点画一个本阵营色的空心圈，
+  没人用的席位画成土色——不用侦察也能知道对面从哪边来。
 - 暂缺：逐座位颜色（本引擎一个阵营就是一支军队，所以颜色属于玩家自己一方）、
-  缩略图上的出生点/资源点（出生点还没从 `.map` 解出来）、
+  缩略图上的资源点（矿点在 ObjectsList 里，但缩略图还没画）、
   电脑侦察（没有战争迷雾，暂时没有信息价值）。
 
 把一个小归档放进应用私有外部目录后可直接让 App 解析：

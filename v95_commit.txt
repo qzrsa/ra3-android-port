@@ -1,0 +1,31 @@
+V95: take the spawn point from the map's waypoint objects
+
+The last version closed with a plan to decode MPPositionList as the spawn
+table. That plan was wrong, and this version says so before wiring anything:
+all six records are twenty-one bytes and identical on every map in the game,
+six empty lobby seats with a playerId of -1 and no coordinates anywhere.
+
+The real spawn table is the waypoint objects in the ObjectsList. A
+*Waypoints/Waypoint object's world x/y is the spawn point and its property
+dictionary carries the name (Player_1_Start, Player_2_Start); the dictionary
+key is an index into that map's own asset-name table, so parse_waypoints
+matches the value shape and accepts only Player_<digit>_Start. Cannes carries
+131 waypoints and exactly two of them are spawns; the rest are patrol corners
+and camera dolly points, and a base on one of those would sit in a patrol
+lane.
+
+The player opens on Player_1_Start, which replaces the camera target as the
+anchor when a side has no units: on a two-player map that anchor was the
+middle of the map, i.e. the contested ground. The first computer opens on
+Player_2_Start and the second on Player_3_Start, falling back to the ring
+search when the map has no such seat, or when the spawn sits closer than 0.22
+to the player's base (Cannes writes both seats onto the same island thirteen
+hundredths apart, because the second one is a scripted ally).
+
+The minimap marks every spawn with a hollow ring in the owner's colour.
+
+Verified on map_mp_2_black1b wrapped in a BIG4 by the new tools/bigpack.py:
+player yard at -0.710,-0.096 (Player_1_Start), Soviet base at 0.488,-0.096
+(Player_2_Start), 1.20 apart, the computer then building power plant and
+refinery at its own end. Cannes falls back with the reason logged, the
+tutorial map logs no spawn points and behaves as before. 60 fps, no FATAL.

@@ -487,6 +487,99 @@ std::vector<MapObject> parse_objects(const std::vector<uint8_t>& packed) {
     return objects;
 }
 
+namespace {
+
+/**
+ * True for the names retail uses for a multiplayer spawn: `Player_1_Start`.
+ *
+ * <p>Every other waypoint in a map is a script marker (patrol corners, camera
+ * dolly points, cinematic faces) and has no business placing a base, so the
+ * filter is deliberately narrow: a wrong match would drop a yard in the middle
+ * of a patrol route.
+ */
+bool is_spawn_name(const std::string& s) {
+    if (s.size() < 14) return false;
+    if (s.compare(0, 7, "Player_") != 0) return false;
+    if (s.compare(s.size() - 6, 6, "_Start") != 0) return false;
+    for (size_t i = 7; i + 6 < s.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(s[i]))) return false;
+    }
+    return true;
+}
+
+/**
+ * The name out of a waypoint's property dictionary.
+ *
+ * <p>The blob is a `count` then a run of typed fields, and only the string
+ * fields carry a shape this port reads: `0x03 <key byte> 0x00 0x00 <u16 len>
+ * <ascii>`. The key byte is an index into the map's own asset-name table, so it
+ * differs from map to map and cannot be compared to a constant - what can be
+ * compared is the value, and the value is what we want. Fields are walked
+ * front to back so a name that matches wins outright instead of being guessed
+ * from position.
+ */
+std::string waypoint_name(const uint8_t* p, size_t n) {
+    for (size_t i = 0; i + 6 <= n;) {
+        if (p[i] != 0x03 || p[i + 2] != 0x00 || p[i + 3] != 0x00) {
+            ++i;
+            continue;
+        }
+        const size_t len = size_t(p[i + 4]) | (size_t(p[i + 5]) << 8);
+        if (len == 0 || len > 63 || i + 6 + len > n) {
+            ++i;
+            continue;
+        }
+        bool printable = true;
+        for (size_t k = 0; k < len; ++k) {
+            const unsigned char c = p[i + 6 + k];
+            if (c < 32 || c > 126) { printable = false; break; }
+        }
+        if (!printable) {
+            ++i;
+            continue;
+        }
+        const std::string s(reinterpret_cast<const char*>(p + i + 6), len);
+        if (is_spawn_name(s)) return s;
+        i += 6 + len;
+    }
+    return {};
+}
+
+}  // namespace
+
+std::vector<MapWaypoint> parse_waypoints(const std::vector<uint8_t>& packed) {
+    std::vector<MapWaypoint> out;
+    const auto inner = map_inner_stream(packed);
+    const auto chunks = split_chunks(inner);
+    const auto hit = chunks.find("ObjectsList");
+    if (hit == chunks.end()) return out;
+    const auto& data = hit->second.data;
+    size_t pos = 0;
+    while (pos + 10 <= data.size()) {
+        pos += 4;  // asset index, always "Object" here
+        pos += 2;  // version
+        const uint32_t size = le32(data.data() + pos);
+        pos += 4;
+        if (size < 22 || size > data.size() - pos) break;
+        const size_t end = pos + size;
+        const uint8_t* body = data.data() + pos;
+        const uint16_t name_len = static_cast<uint16_t>(body[20] | (body[21] << 8));
+        if (name_len > 0 && size_t(22) + name_len <= size) {
+            const std::string type(reinterpret_cast<const char*>(body + 22), name_len);
+            if (type.find("Waypoint") != std::string::npos) {
+                MapWaypoint wp;
+                wp.x = lf32(body);
+                wp.y = lf32(body + 4);
+                wp.angle = lf32(body + 12);
+                wp.name = waypoint_name(body + 22 + name_len, size - 22 - name_len);
+                out.push_back(std::move(wp));
+            }
+        }
+        pos = end;
+    }
+    return out;
+}
+
 MapEnvironment parse_environment(const std::vector<uint8_t>& packed) {
     MapEnvironment env;
     try {

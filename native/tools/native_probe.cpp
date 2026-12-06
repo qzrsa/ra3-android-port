@@ -667,6 +667,20 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "waypoints") {
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto waypoints = parse_waypoints(big.read(*entry));
+            std::cout << "waypoints count=" << waypoints.size() << "\n";
+            for (const auto& wp : waypoints) {
+                if (wp.name.empty()) continue;
+                std::cout << "  " << wp.name << " @" << wp.x << "," << wp.y
+                          << " angle=" << wp.angle << '\n';
+            }
+            return 0;
+        }
         if (cmd == "types") {
             if (argc < 4) return 2;
             BigArchive big(argv[2]);

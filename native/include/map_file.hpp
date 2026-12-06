@@ -20,6 +20,25 @@ struct MapObject {
 /** Parse all "Object" child assets from a packed .map. */
 std::vector<MapObject> parse_objects(const std::vector<uint8_t>& packed);
 
+/**
+ * One named waypoint: the multiplayer spawn table lives here.
+ *
+ * <p>`MPPositionList` is a red herring - it carries six lobby slots whose
+ * payload is the same eleven bytes on every map in the game, with no
+ * coordinates at all. The real start positions are `*Waypoints/Waypoint`
+ * objects inside the ObjectsList, whose world x/y is the spawn point and whose
+ * property dictionary carries the name (`Player_1_Start`, `Player_2_Start`, ...).
+ */
+struct MapWaypoint {
+    std::string name;
+    float x = 0.0f;
+    float y = 0.0f;
+    float angle = 0.0f;
+};
+
+/** Parse every waypoint object, whether or not it is a spawn point. */
+std::vector<MapWaypoint> parse_waypoints(const std::vector<uint8_t>& packed);
+
 /** Parsed header of a RA3 .map (double RefPack + EAR/CkMp chunk stream). */
 struct MapInfo {
     bool ok = false;

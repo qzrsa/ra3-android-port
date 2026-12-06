@@ -51,6 +51,13 @@ public final class NativeBridge {
 
     public static native String[] nativeMapObjects(String mapBig, String mapName);
 
+    /**
+     * Waypoints from the map's ObjectsList, one {@code "name|x|y|angle"} per
+     * named marker; the spawn points are the ones called {@code Player_1_Start}.
+     * Coordinates are world units, the same space as {@link #nativeMapObjects}.
+     */
+    public static native String[] nativeMapWaypoints(String mapBig, String mapName);
+
     /** ambient rgb, diffuse rgb, sun xyz, water flag, water height, fog flag, fog far. */
     public static native float[] nativeTerrainEnvironment(String mapBig, String mapName);
 

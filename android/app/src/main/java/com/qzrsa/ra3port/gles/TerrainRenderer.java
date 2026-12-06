@@ -113,6 +113,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile byte[] atlas;
     private volatile float[] tileUv;
     private volatile String[] objects;
+    /**
+     * Spawn table from the map's waypoint objects, indexed by seat: entry 0 is
+     * {@code Player_1_Start}, the seat the player opens on. Scene coordinates,
+     * so the minimap and the base anchors read the same numbers.
+     */
+    private final String[] startName = new String[6];
+    private final float[] startX = new float[6];
+    private final float[] startZ = new float[6];
+    /** Seat each computer was given (1-based, 0 = it fell back to geometry). */
+    private final int[] aiStartSeat = new int[3];
     private volatile int atlasWidth;
     private volatile int atlasHeight;
     private volatile int gridWidth;
@@ -326,6 +336,94 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         java.util.Arrays.fill(aiOrderX, Float.NaN);
         java.util.Arrays.fill(aiOrderZ, Float.NaN);
         this.meshPending = true;
+    }
+
+    /**
+     * Hands over the map's spawn points.
+     *
+     * <p>These are `*Waypoints/Waypoint` objects named {@code Player_N_Start}.
+     * The obvious-looking source, {@code MPPositionList}, turned out to be six
+     * lobby slots carrying the same eleven bytes on every map in the game - no
+     * coordinates at all - so this is the only place a spawn is really written
+     * down. Coordinates arrive in world units, the same space the object list
+     * uses, and are converted here once so nothing downstream has to know.
+     */
+    public void setStartPositions(String[] list) {
+        java.util.Arrays.fill(startName, null);
+        java.util.Arrays.fill(aiStartSeat, 0);
+        if (list == null || gridWidth <= 0 || gridHeight <= 0) return;
+        final int w = gridWidth, ht = gridHeight;
+        final StringBuilder found = new StringBuilder();
+        for (String record : list) {
+            if (record == null) continue;
+            final String[] parts = record.split("\\|");
+            if (parts.length < 3) continue;
+            final int seat = seatNumber(parts[0].trim());
+            if (seat < 0) continue;
+            float ox, oy;
+            try {
+                ox = Float.parseFloat(parts[1]);
+                oy = Float.parseFloat(parts[2]);
+            } catch (NumberFormatException ignored) {
+                continue;
+            }
+            // ObjectsList coordinates are per cell, cell centre included: the
+            // same conversion measurePlacements uses for every prop on the map.
+            final float gx = ox / WORLD_SCALE;
+            final float gy = oy / WORLD_SCALE;
+            startName[seat] = parts[0].trim();
+            startX[seat] = mapX(gx, w, ht);
+            startZ[seat] = mapZ(gy, w, ht);
+            if (found.length() > 0) found.append(", ");
+            found.append(startName[seat]).append('@')
+                 .append(String.format(Locale.US, "%.2f,%.2f", startX[seat], startZ[seat]));
+        }
+        Log.i("ra3port", "spawn points: " + (found.length() == 0
+                ? "none in this map - bases fall back to geometry" : found));
+    }
+
+    /** Seat index (0-based) for a {@code Player_N_Start} name, or -1. */
+    private static int seatNumber(String name) {
+        if (name == null || !name.startsWith("Player_") || !name.endsWith("_Start")) return -1;
+        final String digits = name.substring(7, name.length() - 6);
+        if (digits.isEmpty() || digits.length() > 1) return -1;
+        final char c = digits.charAt(0);
+        if (c < '1' || c > '6') return -1;
+        return c - '1';
+    }
+
+    /**
+     * Spawn points for the minimap, {x, z, side} triples; side is -1 for a seat
+     * nobody is using, so the room can mark a spawn without claiming it.
+     */
+    public float[] spawnMarkers() {
+        int n = 0;
+        final float[] out = new float[startX.length * 3];
+        for (int i = 0; i < startName.length; ++i) {
+            if (startName[i] == null) continue;
+            int side = -1;
+            if (i == 0) {
+                side = ownTeam();
+            } else {
+                for (int t = 0; t < 3; ++t) {
+                    if (aiStartSeat[t] == i + 1) { side = t; break; }
+                }
+            }
+            out[n * 3] = startX[i];
+            out[n * 3 + 1] = startZ[i];
+            out[n * 3 + 2] = side;
+            ++n;
+        }
+        return java.util.Arrays.copyOf(out, n * 3);
+    }
+
+    /** The side the player is on; -1 until a unit has been asked about. */
+    private int ownTeam() {
+        if (unitTeam == null || unitDead == null) return -1;
+        for (int i = 0; i < instanceCount && i < unitTeam.length; ++i) {
+            if (!unitDead[i] && unitHp[i] > 0f) return unitTeam[i];
+        }
+        return -1;
     }
 
     /** Hands over the decoded model pack (one entry per resolved object type). */
@@ -3749,6 +3847,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * nothing in the plan ever asked for a second forward refinery.
      */
     private static final int AI_OUTPOST_MAX = 3;
+    /**
+     * How far a map spawn must sit from the player's base to be used as one.
+     * Below this the spawn and the base share a courtyard - true on campaign
+     * levels whose second seat is a scripted ally - and a computer placed there
+     * would build its yard inside the player's.
+     */
+    private static final float AI_SPAWN_MIN_APART = 0.22f;
     private final float[][] aiOutpostX = new float[3][AI_OUTPOST_MAX];
     private final float[][] aiOutpostZ = new float[3][AI_OUTPOST_MAX];
     /** Edge detector for the raid log line: one entry per raid, not per second. */
@@ -3766,11 +3871,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /**
      * Starts a base for one lobby seat.
      *
-     * <p>The spot is chosen the way a person would: as far from the player's
-     * base as the map allows, on dry ground, with room around it. Nothing here
-     * reads a spawn point from the {@code .map} - that field is still not
-     * decoded - so the base is placed by geometry instead, and the log says
-     * where it landed.
+     * <p>The spot is the spawn the map names for this seat ({@code
+     * Player_2_Start} for the first computer, {@code Player_3_Start} for the
+     * second). Only a map without spawn points, or a spawn standing in water or
+     * inside a building, falls back to geometry: as far from the player's base
+     * as the map allows, on dry ground, with room around it. The log says which
+     * of the two happened and where it landed.
      */
     private void startAi(int team, int ownTeam, int credits) {
         if (aiOn[team]) return;
@@ -3824,6 +3930,56 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
 
+        // A seat the map wrote down beats a ring the code invented. The player
+        // opens on Player_1_Start, so the first computer opens on Player_2 and
+        // the second on Player_3 - the same order the level itself expects.
+        // The point is only rejected when it is under water or inside a
+        // building, and then it is nudged rather than thrown away: a spawn a
+        // few units off is still the right corner of the map, while the ring
+        // search can land on the wrong side of a river.
+        final int seat = aiSeatsOpened();
+        aiStartSeat[team] = Math.min(seat + 1, startName.length);
+        // A campaign map can put both spawns in the same corner: Cannes writes
+        // Player_1 and Player_2 forty cells apart, because the level's second
+        // seat is a scripted ally. Taking that spawn would drop a computer's
+        // yard inside the player's base, so a spawn this close to the player
+        // is refused and the ring search decides instead.
+        final boolean tooClose = seat < startName.length
+                && startName[seat] != null
+                && Math.hypot(startX[seat] - px, startZ[seat] - pz) < AI_SPAWN_MIN_APART;
+        if (seat < startName.length && startName[seat] != null && !tooClose) {
+            float sx = startX[seat], sz = startZ[seat];
+            if (aiWet(sx, sz) || aiClearance(sx, sz) < 0.02f) {
+                final float ox = sx, oz = sz;
+                float bestClear = aiClearance(ox, oz);
+                for (int k = 0; k < 8; ++k) {
+                    final double a = k * (6.2832 / 8.0);
+                    final float r = (k < 4) ? 0.025f : 0.06f;
+                    final float tx = clampWorldX(ox + (float) Math.cos(a) * r);
+                    final float tz = clampWorldZ(oz + (float) Math.sin(a) * r);
+                    if (aiWet(tx, tz)) continue;
+                    final float c = aiClearance(tx, tz);
+                    if (c > bestClear) { bestClear = c; sx = tx; sz = tz; }
+                }
+                Log.i("ra3port", String.format(Locale.US,
+                        "ai %s: %s is wet or built on, moved %.3f,%.3f to %.3f,%.3f",
+                        AI_SIDE_LABEL[team], startName[seat], ox, oz, sx, sz));
+            }
+            aiBaseX[team] = clampWorldX(sx);
+            aiBaseZ[team] = clampWorldZ(sz);
+            Log.i("ra3port", String.format(Locale.US,
+                    "ai %s base at %.3f,%.3f on the map's %s (player base %.3f,%.3f), bank %d",
+                    AI_SIDE_LABEL[team], aiBaseX[team], aiBaseZ[team], startName[seat],
+                    px, pz, (int) aiBank[team]));
+            return;
+        }
+        final String why = seat >= startName.length || startName[seat] == null
+                ? "this map has no Player_" + (seat + 1) + "_Start"
+                : startName[seat] + " is only "
+                        + String.format(Locale.US, "%.2f",
+                                (float) Math.hypot(startX[seat] - px, startZ[seat] - pz))
+                        + " from the player's base";
+
         // How far the map actually reaches. The scene is not a fixed square:
         // one cell is 2/max(w, h) render units, so a 585x635 map spans
         // -0.92..0.92 in x and -1..1 in z. Placing a base on a guessed 0.42 ring
@@ -3862,10 +4018,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         aiBaseX[team] = bestX;
         aiBaseZ[team] = bestZ;
         Log.i("ra3port", String.format(Locale.US,
-                "ai %s base at %.3f,%.3f (%s from player base %.3f,%.3f; %d wet, %d crowded, map %.2fx%.2f), bank %d",
+                "ai %s base at %.3f,%.3f (%s from player base %.3f,%.3f; %d wet, %d crowded,"
+                        + " map %.2fx%.2f; %s), bank %d",
                 AI_SIDE_LABEL[team], bestX, bestZ,
                 String.format(Locale.US, "%.3f", bestScore), px, pz,
-                wet, crowded, hx, hz, (int) aiBank[team]));
+                wet, crowded, hx, hz, why, (int) aiBank[team]));
+    }
+
+    /** How many computer seats are open, i.e. the seat number of the last one. */
+    private int aiSeatsOpened() {
+        int n = 0;
+        for (int t = 0; t < 3; ++t) if (aiOn[t]) ++n;
+        return n;
     }
 
     /** Half-extent of the drawn map on x: one cell is 2/max(w, h) render units. */
@@ -5727,7 +5891,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
         if (n > 0) return new float[]{(float) (sx / n), (float) (sz / n)};
+        // A side the map gave nothing still has a place to open: its spawn.
+        // Without this the first yard on a skirmish map was delivered to the
+        // map centre, which on a two-player map is the contested middle.
+        final int seat = startSeatFor(team);
+        if (seat >= 0 && seat < startName.length && startName[seat] != null) {
+            return new float[]{startX[seat], startZ[seat]};
+        }
         return new float[]{targetX, targetZ};
+    }
+
+    /** Seat a side opens on, 0-based; -1 when the map names none for it. */
+    private int startSeatFor(int team) {
+        if (team < 0 || team >= 3) return -1;
+        if (aiStartSeat[team] > 0) return aiStartSeat[team] - 1;
+        return aiOn[team] ? -1 : 0;
     }
 
     /**

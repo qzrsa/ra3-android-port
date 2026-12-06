@@ -1638,6 +1638,7 @@ public class TerrainViewerActivity extends Activity {
                 final byte[] atlas;
                 final float[] tileUv;
                 final String[] objects;
+                final String[] waypoints;
                 synchronized (NativeBridge.TERRAIN_LOCK) {
                     summary = NativeBridge.nativeTerrainInfo(bigPath, finalMapName, finalTerrainBig);
                     Log.i(TAG, summary);
@@ -1657,6 +1658,7 @@ public class TerrainViewerActivity extends Activity {
                     tileUv = NativeBridge.nativeTerrainTileUV(
                             bigPath, finalMapName, finalTerrainBig);
                     objects = NativeBridge.nativeMapObjects(bigPath, finalMapName);
+                    waypoints = NativeBridge.nativeMapWaypoints(bigPath, finalMapName);
                     NativeBridge.nativeTerrainRelease();
                 }
                 if (size == null || heights == null || pixels == null || tiles == null ||
@@ -1680,6 +1682,11 @@ public class TerrainViewerActivity extends Activity {
                 final String packText = loadModelPack(finalModelPack);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
+                // Spawn points are map data, not a guess: the waypoint objects
+                // named Player_N_Start say where each seat opens. Handing them
+                // over before the first base is delivered is what lets the
+                // player's yard land on the spawn instead of the map centre.
+                renderer.setStartPositions(waypoints);
                 // The minimap paints the same decoded terrain pixels; build
                 // the bitmap off the UI thread and hand it over.
                 if (minimap != null) {
@@ -1971,6 +1978,8 @@ public class TerrainViewerActivity extends Activity {
         private final Paint band = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bandFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint selRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint spawnRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint spawnDot = new Paint(Paint.ANTI_ALIAS_FLAG);
         private android.graphics.Bitmap terrain;
         private int mapW;
         private int mapH;
@@ -2012,6 +2021,9 @@ public class TerrainViewerActivity extends Activity {
             selRing.setColor(0xFFFFFFFF);
             selRing.setStyle(Paint.Style.STROKE);
             selRing.setStrokeWidth(Math.max(1f, dp(1.2f)));
+            spawnRing.setStyle(Paint.Style.STROKE);
+            spawnRing.setStrokeWidth(Math.max(1f, dp(1.4f)));
+            spawnDot.setStyle(Paint.Style.FILL);
             band.setColor(0xFFFFE08A);
             band.setStyle(Paint.Style.STROKE);
             band.setStrokeWidth(Math.max(1f, dp(1f)));
@@ -2183,6 +2195,22 @@ public class TerrainViewerActivity extends Activity {
                 if (units[i + 3] > 0f) {
                     canvas.drawCircle(px, py, dp(3.6f), selRing);
                 }
+            }
+            // Spawn points the map itself writes down, one per seat: a hollow
+            // ring in the owner's colour so it stays readable under a yard.
+            // This is also the only minimap answer to "where does the enemy
+            // come from" that does not require scouting the whole map.
+            final float[] spawns = renderer.spawnMarkers();
+            for (int i = 0; i + 2 < spawns.length; i += 3) {
+                final float px = cx + spawns[i] * halfW;
+                final float py = cy + spawns[i + 1] * halfH;
+                final int t = (int) spawns[i + 2];
+                final int colour = t == 0 ? 0xFF4F88C8 : t == 1 ? 0xFFC43B3B
+                        : t == 2 ? 0xFFE0A030 : 0xFFB9B39A;
+                spawnRing.setColor(colour);
+                canvas.drawCircle(px, py, dp(4.4f), spawnRing);
+                spawnDot.setColor(colour);
+                canvas.drawCircle(px, py, dp(1.1f), spawnDot);
             }
             // Camera footprint: a square of side ~distance, rotated by yaw.
             final float yaw = renderer.camYaw();
