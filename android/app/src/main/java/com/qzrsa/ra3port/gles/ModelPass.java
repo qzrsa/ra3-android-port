@@ -641,9 +641,16 @@ public final class ModelPass {
     /** Cells per side for the spatial split; 6 keeps a chunk near one cell. */
     private static final int CELL_SPLIT_MAX = 6;
     /**
-     * Ceiling for the merged buffers. The merge is a second copy of the
-     * scenery, so it takes half of whatever heap is left after the map and
-     * the model pack, never more than this.
+     * Ceiling for the merged buffers.
+     *
+     * <p>Since V103 the merge is not a second permanent copy - each chunk is
+     * uploaded the first time it is drawn and its Java array dropped - so this
+     * only has to cover the one-off peak while the bake still holds all of
+     * them. That peak is real (the first attempt took the process out on a
+     * 256 MB heap), so the ceiling stays. Raising it to 128 MB on cannes
+     * produced the same 470 chunk draws and the same 3328 merged props: the
+     * props still drawn one at a time are one-off placements and sided or
+     * moving objects, which never qualified, not groups the budget refused.
      */
     private static final long BATCH_BYTE_BUDGET = 64L << 20;
 
