@@ -297,6 +297,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int fogOnHandle;
     private int textureId;
     private FloatBuffer mesh;
+    /**
+     * The terrain as a buffer object, and the array it was made from.
+     *
+     * <p>{@link #mesh} is 22 MB on the largest map and was handed to the driver
+     * as client memory, so every frame it had to be copied into the GPU before
+     * the draw could start. Uploaded once, the frame only binds it. Rebuilt
+     * meshes (a new map) are detected by array identity, not by a flag.
+     */
+    private int terrainVbo;
+    private FloatBuffer terrainVboSrc;
+    private boolean useVbo = true;
+    private String terrainVboReport = "";
     private FloatBuffer boxes;
     private ShortBuffer boxIndices;
     private FloatBuffer waterQuad;
@@ -1070,6 +1082,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     @Override
     public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        // Buffer objects do not survive a new context: the names the last one
+        // handed out mean nothing here, so forget them and let the draw path
+        // upload again.
+        terrainVbo = 0;
+        terrainVboSrc = null;
         GLES20.glClearColor(0.05f, 0.07f, 0.10f, 1.0f);
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
         int vs = compile(GLES20.GL_VERTEX_SHADER, VERTEX_SHADER);
@@ -2604,6 +2621,24 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public void setPropLod(boolean on) {
         modelPass.setLodEnabled(on);
         propBatchesDirty = true;
+    }
+
+    /**
+     * `--ez novbo true` puts static geometry back on client-side arrays.
+     *
+     * <p>Off is the only honest control: it draws the same vertices through the
+     * path that existed before, so a screenshot difference would be a bug and a
+     * frame-time difference is the whole claim.
+     */
+    public void setUseVbo(boolean on) {
+        useVbo = on;
+        modelPass.setUseVbo(on);
+        propBatchesDirty = true;
+        if (!on && terrainVbo != 0) {
+            GLES20.glDeleteBuffers(1, new int[]{terrainVbo}, 0);
+            terrainVbo = 0;
+            terrainVboSrc = null;
+        }
     }
 
     /**
@@ -8370,8 +8405,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId);
         GLES20.glUniform1f(texturedHandle, textureId != 0 ? 1f : 0f);
         // --- terrain -------------------------------------------------------
-        bindVertexLayout(mesh, 0);
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
+        if (useVbo) {
+            if (terrainVboSrc != mesh) uploadTerrain();
+            if (terrainVbo != 0) {
+                bindVertexLayoutVbo(terrainVbo);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
+                // The passes below hand the driver client memory again, and a
+                // bound buffer would turn those pointers into offsets.
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+            } else {
+                bindVertexLayout(mesh, 0);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
+            }
+        } else {
+            bindVertexLayout(mesh, 0);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, rowCount[0]);
+        }
 
         // --- objects -------------------------------------------------------
         if (boxes != null && boxIndexCount > 0) {
@@ -8487,5 +8536,50 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         buffer.position(offsetFloats + 9);
         GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE, buffer);
         GLES20.glEnableVertexAttribArray(normalHandle);
+    }
+
+    /**
+     * The same layout, read out of a buffer object.
+     *
+     * <p>With a buffer bound the last argument is a byte offset, so the field
+     * positions are spelled out here rather than taken from a FloatBuffer's
+     * current position - mixing the two forms is how a mesh silently turns into
+     * garbage.
+     */
+    private void bindVertexLayoutVbo(int vbo) {
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
+        GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, STRIDE, 0);
+        GLES20.glEnableVertexAttribArray(posHandle);
+        GLES20.glVertexAttribPointer(colorHandle, 4, GLES20.GL_FLOAT, false, STRIDE, 3 * 4);
+        GLES20.glEnableVertexAttribArray(colorHandle);
+        GLES20.glVertexAttribPointer(uvHandle, 2, GLES20.GL_FLOAT, false, STRIDE, 7 * 4);
+        GLES20.glEnableVertexAttribArray(uvHandle);
+        GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE, 9 * 4);
+        GLES20.glEnableVertexAttribArray(normalHandle);
+    }
+
+    /** Copies the current mesh into a buffer object, replacing the last one. */
+    private void uploadTerrain() {
+        if (terrainVbo != 0) {
+            GLES20.glDeleteBuffers(1, new int[]{terrainVbo}, 0);
+            terrainVbo = 0;
+        }
+        final int[] id = new int[1];
+        GLES20.glGenBuffers(1, id, 0);
+        if (id[0] == 0) {
+            terrainVboSrc = null;
+            terrainVboReport = "terrain VBO: driver refused, drawing from client memory";
+            return;
+        }
+        mesh.position(0);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, id[0]);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, mesh.capacity() * 4, mesh,
+                GLES20.GL_STATIC_DRAW);
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        terrainVbo = id[0];
+        terrainVboSrc = mesh;
+        terrainVboReport = String.format(Locale.US, "terrain VBO: %.1f MB on the GPU (%d verts)",
+                mesh.capacity() * 4 / 1048576.0, rowCount != null ? rowCount[0] : 0);
+        Log.i("ra3port", terrainVboReport);
     }
 }

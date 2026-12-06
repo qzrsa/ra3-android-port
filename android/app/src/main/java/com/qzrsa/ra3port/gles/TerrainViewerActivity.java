@@ -634,6 +634,10 @@ public class TerrainViewerActivity extends Activity {
         // `--ez nolightyaw true` puts the sun back to ignoring an instance's yaw
         // (how every prop was lit before V101), for the A/B screenshot.
         renderer.setLightWithYaw(!getIntent().getBooleanExtra("nolightyaw", false));
+        // `--ez novbo true` keeps static geometry in client-side arrays instead
+        // of buffer objects. Same vertices, same picture, one per-frame copy
+        // more - the A/B for every frame-time claim about uploads.
+        renderer.setUseVbo(!getIntent().getBooleanExtra("novbo", false));
         // Frame-time forensics: `--ez finish true` waits for the GPU so the
         // number is real work rather than the next refresh, and `--ef res 0.5`
         // shades a quarter of the pixels so the fill cost and the submission

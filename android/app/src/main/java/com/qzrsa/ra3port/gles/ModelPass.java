@@ -583,6 +583,36 @@ public final class ModelPass {
     private int farDraws;               // chunks drawn as boxes this frame
     private int farVertsDrawn;          // props that were boxes this frame
 
+    /**
+     * Geometry that never changes, kept on the GPU instead of in a Java array.
+     *
+     * <p>A client-side float array is not a buffer the driver keeps: every draw
+     * that points at one makes the GL implementation copy the whole array into
+     * the GPU first. The merged scenery is tens of MB and the terrain 22 MB, so
+     * that copy was happening once a frame - which is exactly the "it is the
+     * vertex submission, not the fill" V100 measured without explaining.
+     *
+     * <p>Uploaded once into real buffer objects the per-frame cost is a bind,
+     * and the Java copy can be dropped afterwards, so the merge stops spending
+     * heap on something the GPU already owns. Animating models are excluded:
+     * their vertices are rewritten in place every pose.
+     *
+     * <p>{@code --ez novbo true} keeps the old client-array path, which is what
+     * the A/B was shot against.
+     */
+    private boolean useVbo = true;
+    private int[] batchVbo = new int[0];
+    private int[] batchIbo = new int[0];
+    private int[] batchVertexCount = new int[0];   // per chunk, for the vertex count
+    private int[] farVbo = new int[0];
+    private int[] farIbo = new int[0];
+    private int[] modelVbo = new int[0];
+    private int[] modelIbo = new int[0];
+    /** The buffer each model's GPU copy was made from; identity says when to redo it. */
+    private FloatBuffer[] modelVboSrc = new FloatBuffer[0];
+    private long modelGpuBytes;
+    private int vboUploads;
+
     /** Camera, so a chunk's on-screen size can be measured without a matrix. */
     private float eyeX, eyeY, eyeZ;
     /** Pixels per world unit at one unit of distance: h / (2 tan(fov/2)). */
@@ -634,8 +664,16 @@ public final class ModelPass {
     public void setModels(String packPath, float[][] verts, short[][] tris, int[][] texSize,
                           byte[][] texPixels) {
         releaseTextures();
+        // A new pack means the old meshes mean nothing: their GPU copies have to
+        // go with them, or the next map would draw the previous one's trees.
+        deleteBuffers(modelVbo);
+        deleteBuffers(modelIbo);
+        modelGpuBytes = 0;
         this.packPath = packPath;
         modelCount = verts == null ? 0 : verts.length;
+        modelVbo = new int[modelCount];
+        modelIbo = new int[modelCount];
+        modelVboSrc = new FloatBuffer[modelCount];
         buffers = new FloatBuffer[modelCount];
         rawBuffers = new ByteBuffer[modelCount];
         indices = new ShortBuffer[modelCount];
@@ -1114,6 +1152,16 @@ public final class ModelPass {
     }
 
     /**
+     * Keep static geometry in buffer objects (`--ez novbo true` turns it off).
+     *
+     * <p>Off, everything goes back to client-side arrays, which is the only
+     * way to prove the change drew the same picture and saved what it claims.
+     */
+    public void setUseVbo(boolean on) {
+        useVbo = on;
+    }
+
+    /**
      * Sun follows the instance's yaw.
      *
      * <p>Normals arrive in mesh space and the light is in world space, so until
@@ -1307,12 +1355,16 @@ public final class ModelPass {
         batchVerts = vertsOut.toArray(new FloatBuffer[0]);
         batchIndices = idxOut.toArray(new ShortBuffer[0]);
         batchIndexCount = new int[batchChunks];
+        batchVertexCount = new int[batchChunks];
+        batchVbo = new int[batchChunks];
+        batchIbo = new int[batchChunks];
         batchModel = new int[batchChunks];
         batchInstances = new int[batchChunks];
         batchBounds = new float[batchChunks * 4];
         batchSkip = new boolean[count];
         batchBytes = 0;
         for (int b = 0; b < batchChunks; ++b) {
+            batchVertexCount[b] = batchVerts[b].capacity() / FPV;
             batchIndexCount[b] = idxCount.get(b);
             batchModel[b] = modelOut.get(b);
             batchInstances[b] = instOut.get(b);
@@ -1332,6 +1384,8 @@ public final class ModelPass {
         farIndices = new ShortBuffer[batchChunks];
         farIndexCount = new int[batchChunks];
         farInstances = new int[batchChunks];
+        farVbo = new int[batchChunks];
+        farIbo = new int[batchChunks];
         farBytes = 0;
         if (lodEnabled) {
             try {
@@ -1345,10 +1399,14 @@ public final class ModelPass {
                     bakeFarBoxes(inst, chunkMembers.get(b), m, scale, b);
                 }
             } catch (OutOfMemoryError oom) {
+                deleteBuffers(farVbo);
+                deleteBuffers(farIbo);
                 farVerts = new FloatBuffer[batchChunks];
                 farIndices = new ShortBuffer[batchChunks];
                 farIndexCount = new int[batchChunks];
                 farInstances = new int[batchChunks];
+                farVbo = new int[batchChunks];
+                farIbo = new int[batchChunks];
                 farBytes = 0;
             }
         }
@@ -1443,7 +1501,10 @@ public final class ModelPass {
      */
     private boolean useFarProxy(int b) {
         if (!lodEnabled) return false;
-        if (b >= farVerts.length || farVerts[b] == null) return false;
+        // Asked of the index count, not of the Java array: once the box buffer
+        // has been uploaded the array is null on purpose, and testing it would
+        // quietly turn the whole stand-in off.
+        if (b >= farIndexCount.length || farIndexCount[b] <= 0) return false;
         if (b >= farPropRadius.length || farPropRadius[b] <= 0f) return false;
         final int k = b * 4;
         final float dx = batchBounds[k] - eyeX;
@@ -1602,6 +1663,17 @@ public final class ModelPass {
     }
 
     private void clearBatches() {
+        // The GPU copies belong to the chunks being cleared: delete them before
+        // the bookkeeping goes, or a rebuild leaks a frame's worth of buffers.
+        deleteBuffers(batchVbo);
+        deleteBuffers(batchIbo);
+        deleteBuffers(farVbo);
+        deleteBuffers(farIbo);
+        batchVbo = new int[0];
+        batchIbo = new int[0];
+        batchVertexCount = new int[0];
+        farVbo = new int[0];
+        farIbo = new int[0];
         batchSkip = new boolean[0];
         batchVerts = new FloatBuffer[0];
         batchIndices = new ShortBuffer[0];
@@ -1622,8 +1694,17 @@ public final class ModelPass {
 
     /** Log fragment: how much of the map ended up merged. */
     public String batchReport() {
-        return String.format(java.util.Locale.US, " draws=%d+%d merged=%d far=%d/%d",
-                batchDraws, liveDraws, batchedInstances, farDraws, farVertsDrawn);
+        if (!useVbo) {
+            return String.format(java.util.Locale.US, " draws=%d+%d merged=%d far=%d/%d"
+                            + " gpu=off heap=%dMB",
+                    batchDraws, liveDraws, batchedInstances, farDraws, farVertsDrawn,
+                    headroomMb());
+        }
+        return String.format(java.util.Locale.US, " draws=%d+%d merged=%d far=%d/%d"
+                        + " gpu=%.1fMB/%d heap=%dMB",
+                batchDraws, liveDraws, batchedInstances, farDraws, farVertsDrawn,
+                (batchBytes + farBytes + modelGpuBytes) / 1048576.0, vboUploads,
+                headroomMb());
     }
 
     /** A single white texel, so a flat colour can be drawn through uTint. */
@@ -1661,6 +1742,141 @@ public final class ModelPass {
         return true;
     }
 
+    /** Uploads a vertex array and returns its buffer name (0 on failure). */
+    private int uploadVerts(FloatBuffer data) {
+        final int[] id = new int[1];
+        GLES20.glGenBuffers(1, id, 0);
+        if (id[0] == 0) return 0;
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, id[0]);
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, data.capacity() * 4, data,
+                GLES20.GL_STATIC_DRAW);
+        ++vboUploads;
+        return id[0];
+    }
+
+    private int uploadIndices(ShortBuffer data) {
+        final int[] id = new int[1];
+        GLES20.glGenBuffers(1, id, 0);
+        if (id[0] == 0) return 0;
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, id[0]);
+        GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, data.capacity() * 2, data,
+                GLES20.GL_STATIC_DRAW);
+        return id[0];
+    }
+
+    private static void deleteBuffers(int[] ids) {
+        for (int id : ids) {
+            if (id != 0) GLES20.glDeleteBuffers(1, new int[]{id}, 0);
+        }
+    }
+
+    /**
+     * Points the three attributes at a buffer object and its index buffer.
+     *
+     * <p>Offsets here are bytes into the buffer, not positions in a FloatBuffer:
+     * once a buffer is bound the driver reads the pointer as an offset, so the
+     * two forms cannot be mixed, and the client form must have no buffer bound.
+     */
+    private void bindVboArrays(int vbo, int ibo) {
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo);
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, 0);
+        GLES20.glEnableVertexAttribArray(aPos);
+        GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, 12);
+        GLES20.glEnableVertexAttribArray(aNormal);
+        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, 24);
+        GLES20.glEnableVertexAttribArray(aUv);
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, ibo);
+    }
+
+    private void bindClientArrays(FloatBuffer vb, ShortBuffer ib) {
+        // No buffer object may be bound while the pointers come from client
+        // memory, or the driver treats the array address as an offset into it.
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0);
+        vb.position(0);
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+        GLES20.glEnableVertexAttribArray(aPos);
+        vb.position(3);
+        GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+        GLES20.glEnableVertexAttribArray(aNormal);
+        vb.position(6);
+        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
+        GLES20.glEnableVertexAttribArray(aUv);
+        ib.position(0);
+    }
+
+    /** Leaves no buffer bound, so the next client-side draw cannot inherit one. */
+    private static void unbindArrays() {
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+
+    /**
+     * Uploads one static chunk the first time it is drawn, then throws away the
+     * Java copy: the GPU owns it now, and holding both was the reason a big map
+     * needed a budget at all.
+     */
+    private boolean ensureStaticVbo(int[] vboArr, int[] iboArr, FloatBuffer[] verts,
+                                    ShortBuffer[] idx, int b) {
+        if (b >= vboArr.length || b >= verts.length) return false;
+        if (vboArr[b] == 0) {
+            if (verts[b] == null || idx[b] == null) return false;
+            verts[b].position(0);
+            idx[b].position(0);
+            final int v = uploadVerts(verts[b]);
+            final int i = uploadIndices(idx[b]);
+            if (v == 0 || i == 0) {
+                if (v != 0) deleteBuffers(new int[]{v});
+                if (i != 0) deleteBuffers(new int[]{i});
+                return false;
+            }
+            vboArr[b] = v;
+            iboArr[b] = i;
+            verts[b] = null;
+            idx[b] = null;
+        }
+        return true;
+    }
+
+    /**
+     * A model's mesh on the GPU, or false when it has to stay on the CPU.
+     *
+     * <p>Animated models are skinned into their own buffer between frames, so
+     * their vertices are not static and a copy would go stale. Everything else
+     * - every prop, every building - is uploaded once.
+     */
+    private boolean ensureModelVbo(int model) {
+        if (clipCurrent != null && model < clipCurrent.length && clipCurrent[model] >= 0) {
+            return false;
+        }
+        final FloatBuffer src = buffers[model];
+        final ShortBuffer idx = indices[model];
+        if (src == null || idx == null || idx.capacity() == 0) return false;
+        if (model >= modelVbo.length) return false;
+        if (modelVbo[model] != 0 && modelVboSrc[model] == src) return true;
+        if (modelVbo[model] != 0) {
+            deleteBuffers(new int[]{modelVbo[model]});
+            deleteBuffers(new int[]{modelIbo[model]});
+            modelGpuBytes -= src.capacity() * 4L + idx.capacity() * 2L;
+            modelVbo[model] = 0;
+            modelIbo[model] = 0;
+        }
+        src.position(0);
+        idx.position(0);
+        final int v = uploadVerts(src);
+        final int i = uploadIndices(idx);
+        if (v == 0 || i == 0) {
+            if (v != 0) deleteBuffers(new int[]{v});
+            if (i != 0) deleteBuffers(new int[]{i});
+            return false;
+        }
+        modelVbo[model] = v;
+        modelIbo[model] = i;
+        modelVboSrc[model] = src;
+        modelGpuBytes += src.capacity() * 4L + idx.capacity() * 2L;
+        return true;
+    }
+
     /**
      * Draws the merged scenery. The vertices already stand in world space, so
      * the model matrix is the identity and every chunk costs one uniform set
@@ -1692,9 +1908,8 @@ public final class ModelPass {
             GLES20.glUniform1f(uCut, -1f);
             GLES20.glUniform3f(uPass, 0f, 0f, 0f);
             final boolean far = useFarProxy(b);
-            FloatBuffer vb;
-            ShortBuffer ib;
             int indexCount;
+            int vertCount;
             if (far) {
                 // Mean colour of the model's own sheet, on a white texel: the
                 // box then carries the tone a tree or a rock has at that size,
@@ -1709,9 +1924,8 @@ public final class ModelPass {
                 GLES20.glUniform3f(uTint, r, g, bl);
                 GLES20.glUniform3f(uVoid, r, g, bl);
                 GLES20.glUniform1f(uMono, 0f);
-                vb = farVerts[b];
-                ib = farIndices[b];
                 indexCount = farIndexCount[b];
+                vertCount = farInstances[b] * 8;
                 ++farDraws;
                 farVertsDrawn += farInstances[b];
             } else {
@@ -1728,26 +1942,37 @@ public final class ModelPass {
                             modelVoid[model * 3 + 2]);
                     GLES20.glUniform1f(uMono, modelMono[model]);
                 }
-                vb = batchVerts[b];
-                ib = batchIndices[b];
                 indexCount = batchIndexCount[b];
+                vertCount = batchVertexCount[b];
             }
-            vb.position(0);
-            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-            GLES20.glEnableVertexAttribArray(aPos);
-            vb.position(3);
-            GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-            GLES20.glEnableVertexAttribArray(aNormal);
-            vb.position(6);
-            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-            GLES20.glEnableVertexAttribArray(aUv);
-            ib.position(0);
-            GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount,
-                    GLES20.GL_UNSIGNED_SHORT, ib);
-            vertsDrawn += vb.capacity() / FPV;
+            // Uploaded once, then drawn from the GPU for the rest of the map's
+            // life. A failure falls back to the client array, which is slow but
+            // correct, so a driver that refuses the upload does not lose props.
+            boolean fromGpu = false;
+            if (useVbo) {
+                fromGpu = far
+                        ? ensureStaticVbo(farVbo, farIbo, farVerts, farIndices, b)
+                        : ensureStaticVbo(batchVbo, batchIbo, batchVerts, batchIndices, b);
+            }
+            if (fromGpu) {
+                bindVboArrays(far ? farVbo[b] : batchVbo[b], far ? farIbo[b] : batchIbo[b]);
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount,
+                        GLES20.GL_UNSIGNED_SHORT, 0);
+            } else {
+                final FloatBuffer vb = far ? farVerts[b] : batchVerts[b];
+                final ShortBuffer ib = far ? farIndices[b] : batchIndices[b];
+                if (vb == null || ib == null) continue;
+                bindClientArrays(vb, ib);
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount,
+                        GLES20.GL_UNSIGNED_SHORT, ib);
+            }
+            vertsDrawn += vertCount;
             drawnInstances += batchInstances[b];
             ++drawn;
         }
+        // Nothing may stay bound: the per-instance path and the renderer both
+        // hand the driver client memory next.
+        unbindArrays();
         batchDraws = drawn;
         if (logThis) {
             batchLogPending = false;
@@ -1917,18 +2142,19 @@ public final class ModelPass {
                 GLES20.glUniform1f(uAlphaTest, 0f);
             }
 
-            vb.position(0);
-            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-            GLES20.glEnableVertexAttribArray(aPos);
-            vb.position(3);
-            GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-            GLES20.glEnableVertexAttribArray(aNormal);
-            vb.position(6);
-            GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-            GLES20.glEnableVertexAttribArray(aUv);
-            ib.position(0);
-            GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
-                    GLES20.GL_UNSIGNED_SHORT, ib);
+            // A skinned instance borrows a slot buffer that was written this
+            // frame, so only instances still pointing at the model's own mesh
+            // can be drawn from the GPU copy.
+            final boolean fromGpu = useVbo && vb == buffers[model] && ensureModelVbo(model);
+            if (fromGpu) {
+                bindVboArrays(modelVbo[model], modelIbo[model]);
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                        GLES20.GL_UNSIGNED_SHORT, 0);
+            } else {
+                bindClientArrays(vb, ib);
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                        GLES20.GL_UNSIGNED_SHORT, ib);
+            }
             vertsDrawn += buffers[model].capacity() / FPV;
             ++drawnInstances;
             ++liveDraws;
@@ -2031,15 +2257,16 @@ public final class ModelPass {
             GLES20.glUniform1f(uTextured, 0f);
             GLES20.glUniform1f(uAlphaTest, 0f);
         }
-        vb.position(0);
-        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-        vb.position(3);
-        GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-        vb.position(6);
-        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, BYTES_PER_VERTEX, vb);
-        ib.position(0);
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
-                GLES20.GL_UNSIGNED_SHORT, ib);
+        final boolean fromGpu = useVbo && ensureModelVbo(model);
+        if (fromGpu) {
+            bindVboArrays(modelVbo[model], modelIbo[model]);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                    GLES20.GL_UNSIGNED_SHORT, 0);
+        } else {
+            bindClientArrays(vb, ib);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, ib.capacity(),
+                    GLES20.GL_UNSIGNED_SHORT, ib);
+        }
         vertsDrawn += vb.capacity() / FPV;
     }
 
