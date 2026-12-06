@@ -6040,6 +6040,9 @@ build #27 style 2 age 3.25 cut body 1.00 extra 0.21   ← 架体拆到只剩脚�
 - `docs/v93_soviet_done.png`：主体 1.00、架体 0.21，只剩地面附近的一圈栏杆；
 - `docs/v93_japan_pod.png`：卵舱完整站立（age 0.63，`cut body -1.00 / extra 1.00`）；
 - `docs/v93_japan_unpack.png`：age 2.31，`cut body 0.89 / extra 0.11`，建筑顶出到 89%。
+- `docs/v93_soviet_cut_1x.png`：**不打 `buildslow`** 的正常节奏（age 2.02，`cut body 0.69`），
+  军营的墙升到六成、顶面被水平切平、内部穹顶露出来，架体比它还高一截——
+  这张是"切面"最清楚的一张，也是回归检查：1 倍速下相位推进照旧、没有跳变。
 - 全程 60 fps（`frame 16.6~16.7 ms`）、`skin 74~137 us`、`animated=71`、无 shader 编译错误。
   被切掉的只是片元，顶点与蒙皮一条都没少，所以帧时间与 V92.1 没有差别。
 

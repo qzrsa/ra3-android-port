@@ -296,7 +296,8 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 （真实放置流程）；分阶段显形见 `docs/v93_soviet_rise.png`（架体刚起来、建筑只有脚下一截）、
 `docs/v93_soviet_inside.png`（建筑在架内升到八成、顶面被切平）、
 `docs/v93_soviet_done.png`（架体拆到只剩地面附近）、`docs/v93_japan_pod.png`
-（卵舱完整）、`docs/v93_japan_unpack.png`（建筑顶出到 89%）。
+（卵舱完整）、`docs/v93_japan_unpack.png`（建筑顶出到 89%）、`docs/v93_soviet_cut_1x.png`
+（不打 `buildslow` 的正常节奏，切面最清楚）。
 
 ### 伤害与交战（打一炮掉多少血）
 
