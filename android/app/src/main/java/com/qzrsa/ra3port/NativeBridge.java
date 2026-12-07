@@ -44,6 +44,15 @@ public final class NativeBridge {
     public static native short[] nativeTerrainTiles(String mapBig, String mapName, String terrainBig);
 
     /**
+     * Second texture of every blend cell, as a tile value to feed back into the
+     * UV table, and its weight 0..255. Both are area-sized and null when the
+     * map has no blend table.
+     */
+    public static native short[] nativeTerrainBlendTiles(String mapBig, String mapName, String terrainBig);
+
+    public static native byte[] nativeTerrainBlendWeights(String mapBig, String mapName, String terrainBig);
+
+    /**
      * The map's terrain texture names, in atlas order. Tile values are
      * {@code textureIndex * 64 + subCell}, so a name is what lets the renderer
      * say "this steep cell should use the gravel texture" without hardcoding a

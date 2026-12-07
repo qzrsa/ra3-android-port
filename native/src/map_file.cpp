@@ -344,7 +344,13 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         out.tiles.resize(area);
         std::memcpy(out.tiles.data(), bd.data() + bo, area * 2);
         bo += area * 2;
-        bo += area * 2 * 3;  // Blends, ThreeWayBlends, CliffTextures (16-bit in RA3)
+        // Per-cell 1-based index into the BlendInfo table below. Kept rather
+        // than skipped: it is the only thing that says which cells mix two
+        // textures.
+        std::vector<uint16_t> blends_raw(area, 0);
+        std::memcpy(blends_raw.data(), bd.data() + bo, area * 2);
+        bo += area * 2;
+        bo += area * 2 * 2;  // ThreeWayBlends (singleEdge), CliffTextures
         const auto skip_bits = [&]() {
             const size_t row = (out.width + 7) / 8;
             if (bo + row * out.height > bd.size()) throw std::runtime_error("bit array truncated");
@@ -363,7 +369,11 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         }
         if (v >= 25) bo += area;                             // DynamicShrubberyDensity
         if (bo + 16 > bd.size()) throw std::runtime_error("texture header truncated");
-        bo += 16;  // TextureCellCount, blends+1, cliff+1, textureCount
+        // TextureCellCount, blends+1, cliff+1, textureCount. The second field is
+        // the BlendInfo record count plus one - the retail parser subtracts one
+        // and the arithmetic checks out to the byte on cannes.
+        const uint32_t blends_count = le32(bd.data() + bo + 4);
+        bo += 16;
         // Read texture count from the fourth u32 before skipping.
         const uint32_t texture_count = le32(bd.data() + bo - 4);
         if (texture_count > 256) throw std::runtime_error("too many terrain textures");
@@ -380,6 +390,56 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             out.texture_names.emplace_back(
                 reinterpret_cast<const char*>(bd.data() + bo), len);
             bo += len;
+        }
+
+        // BlendInfo table: two magic u32s, then `blendsCount` 18-byte records of
+        //   i32  secondaryTextureTile
+        //   u8[6] blendDirection  (one byte per cell edge, each 0 or 1)
+        //   u32  i3, u32 i4
+        // Record width and count confirmed by consuming cannes' tail exactly:
+        // 18286 * 18 + 8 = 329156 bytes, and the header's "blends+1" field is
+        // 18287. The first magic is 0x41F00000, which is 30.0f - the retail
+        // parser treats it as a plain constant.
+        {
+            out.blend_tile.assign(area, 0);
+            out.blend_weight.assign(area, 0);
+            const size_t rec_start = bo + 8;
+            const size_t remain = bd.size() > rec_start ? bd.size() - rec_start : 0;
+            const uint32_t rec_count = static_cast<uint32_t>(remain / 18);
+            const uint32_t declared = blends_count > 0 ? blends_count - 1u : 0u;
+            const uint32_t usable = std::min(rec_count, declared);
+            if (usable > 0) {
+                int blending = 0;
+                for (uint32_t i = 0; i < area; ++i) {
+                    const uint32_t idx = blends_raw[i];
+                    if (idx == 0 || idx > usable) continue;
+                    const uint8_t* rec =
+                        bd.data() + rec_start + (static_cast<size_t>(idx) - 1) * 18;
+                    const int32_t secondary = static_cast<int32_t>(
+                        static_cast<uint32_t>(rec[0]) |
+                        (static_cast<uint32_t>(rec[1]) << 8) |
+                        (static_cast<uint32_t>(rec[2]) << 16) |
+                        (static_cast<uint32_t>(rec[3]) << 24));
+                    if (secondary < 0) continue;
+                    int edges = 0;
+                    for (int e = 0; e < 6; ++e) {
+                        if (rec[4 + e] == 1) ++edges;
+                    }
+                    if (edges == 0) continue;
+                    // 1 edge -> 1/4 coverage, 4 edges -> 3/4. Kept below 1 on
+                    // purpose: a cell that is entirely the second texture is
+                    // what the tile value itself should be, not a blend.
+                    const float w = 0.25f + 0.125f * static_cast<float>(edges - 1);
+                    out.blend_tile[i] = static_cast<uint16_t>(secondary);
+                    out.blend_weight[i] = static_cast<uint8_t>(
+                        std::min(1.0f, std::max(0.0f, w)) * 255.0f);
+                    ++blending;
+                }
+                char note[160];
+                std::snprintf(note, sizeof(note),
+                              "%d blend cells, %u records", blending, usable);
+                out.blend_note = note;
+            }
         }
 
         // RA3 blend tiles. The encoding is NOT "texture * cells + sub-cell" -

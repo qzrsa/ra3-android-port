@@ -1701,6 +1701,8 @@ public class TerrainViewerActivity extends Activity {
                 final short[] heights;
                 final byte[] pixels;
                 final short[] tiles;
+                final short[] blendTiles;
+                final byte[] blendWeights;
                 final int[] size;
                 final int[] atlasSize;
                 final byte[] atlas;
@@ -1719,6 +1721,10 @@ public class TerrainViewerActivity extends Activity {
                     pixels = NativeBridge.nativeTerrainPixels(
                             bigPath, finalMapName, finalTerrainBig);
                     tiles = NativeBridge.nativeTerrainTiles(
+                            bigPath, finalMapName, finalTerrainBig);
+                    blendTiles = NativeBridge.nativeTerrainBlendTiles(
+                            bigPath, finalMapName, finalTerrainBig);
+                    blendWeights = NativeBridge.nativeTerrainBlendWeights(
                             bigPath, finalMapName, finalTerrainBig);
                     size = NativeBridge.nativeTerrainSize(
                             bigPath, finalMapName, finalTerrainBig);
@@ -1760,6 +1766,7 @@ public class TerrainViewerActivity extends Activity {
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
                 if (texNames != null) renderer.setTerrainTextureNames(texNames);
+                renderer.setTerrainBlends(blendTiles, blendWeights);
                 // Spawn points are map data, not a guess: the waypoint objects
                 // named Player_N_Start say where each seat opens. Handing them
                 // over before the first base is delivered is what lets the

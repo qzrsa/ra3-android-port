@@ -37,6 +37,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "attribute vec4 aColor;\n" +
             "attribute vec2 aUV;\n" +
             "attribute vec3 aNormal;\n" +
+            "attribute vec2 aUVB;\n" +
+            "attribute float aBlend;\n" +
             "uniform mat4 uMvp;\n" +
             "uniform vec3 uCamPos;\n" +
             "uniform vec3 uLightDir;\n" +
@@ -44,6 +46,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "uniform vec3 uDiffuse;\n" +
             "varying vec4 vColor;\n" +
             "varying vec2 vUV;\n" +
+            "varying vec2 vUVB;\n" +
+            "varying float vBlend;\n" +
             "varying vec3 vLight;\n" +
             "varying float vFogDepth;\n" +
             "void main() {\n" +
@@ -51,6 +55,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "  vLight = uAmbient + uDiffuse * ndl;\n" +
             "  vColor = aColor;\n" +
             "  vUV = aUV;\n" +
+            "  vUVB = aUVB;\n" +
+            "  vBlend = aBlend;\n" +
             "  vFogDepth = length(aPos - uCamPos);\n" +
             "  gl_Position = uMvp * vec4(aPos, 1.0);\n" +
             "}";
@@ -65,12 +71,22 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "uniform float uFogOn;\n" +
             "varying vec4 vColor;\n" +
             "varying vec2 vUV;\n" +
+            "varying vec2 vUVB;\n" +
+            "varying float vBlend;\n" +
             "varying vec3 vLight;\n" +
             "varying float vFogDepth;\n" +
             "void main() {\n" +
             "  vec4 base;\n" +
             "  if (uTextured > 0.5) {\n" +
-            "    vec3 albedo = texture2D(uTex, vUV).rgb * vColor.rgb;\n" +
+            "    vec3 albedo = texture2D(uTex, vUV).rgb;\n" +
+            "    if (vBlend > 0.001) {\n" +
+            "      // Blend cells carry a second texture from the map's BlendInfo\n" +
+            "      // table. Both samples come from the same atlas, so this is one\n" +
+            "      // extra fetch, and only on the 20% of cells that have a blend.\n" +
+            "      vec3 albedoB = texture2D(uTex, vUVB).rgb;\n" +
+            "      albedo = mix(albedo, albedoB, vBlend);\n" +
+            "    }\n" +
+            "    albedo *= vColor.rgb;\n" +
             "    base = vec4(albedo * vLight, vColor.a);\n" +
             "  } else {\n" +
             "    base = vec4(vColor.rgb * mix(vec3(1.0), vLight, 0.65), vColor.a);\n" +
@@ -80,7 +96,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "  gl_FragColor = vec4(mix(base.rgb, uFogColor, f), base.a);\n" +
             "}";
 
-    private static final int FLOATS_PER_VERTEX = 12;    // pos3 + color4 + uv2 + normal3
+    // pos3 + color4 + uv2 + normal3 + uvB2 + blendWeight1
+    // uvB/blend carry the second texture of a blend cell and how strongly it
+    // shows; 0 means "no second texture" and the fragment shader pays nothing.
+    private static final int FLOATS_PER_VERTEX = 15;
     private static final int STRIDE = FLOATS_PER_VERTEX * 4;
     private static final int BOX_VERTS = 8;
     /**
@@ -127,6 +146,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile short[] heights;
     private volatile byte[] colors;
     private volatile short[] tiles;
+    /** Secondary tile value and weight per cell, for two-texture blend cells. */
+    private volatile short[] blendTiles;
+    private volatile byte[] blendWeights;
+    /** Second-texture UV and weight of the quad currently being emitted. */
+    private final float[] quadUvB = new float[2];
+    private float quadBlend;
     private volatile byte[] atlas;
     private volatile float[] tileUv;
     private volatile String[] objects;
@@ -341,6 +366,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int colorHandle;
     private int uvHandle;
     private int normalHandle;
+    private int uvBHandle;
+    private int blendHandle;
     private int mvpHandle;
     private int texHandle;
     private int texturedHandle;
@@ -463,6 +490,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public void setTerrainTextureNames(String[] names) {
         terrainTextureNames = names;
+        meshPending = true;
+    }
+
+    /** Blend cells: second tile per cell plus a 0..255 weight; both may be null. */
+    public void setTerrainBlends(short[] secondary, byte[] weights) {
+        this.blendTiles = secondary;
+        this.blendWeights = weights;
         meshPending = true;
     }
 
@@ -1241,6 +1275,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         colorHandle = GLES20.glGetAttribLocation(program, "aColor");
         uvHandle = GLES20.glGetAttribLocation(program, "aUV");
         normalHandle = GLES20.glGetAttribLocation(program, "aNormal");
+        uvBHandle = GLES20.glGetAttribLocation(program, "aUVB");
+        blendHandle = GLES20.glGetAttribLocation(program, "aBlend");
         mvpHandle = GLES20.glGetUniformLocation(program, "uMvp");
         texHandle = GLES20.glGetUniformLocation(program, "uTex");
         texturedHandle = GLES20.glGetUniformLocation(program, "uTextured");
@@ -2529,6 +2565,28 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float v0 = uv[cell * 2 + 1] + halfV;
         final float u1 = u0 + spanU;
         final float v1 = v0 + spanV;
+        // Second texture for this quad, if the map blends here. The secondary
+        // tile value goes through the same UV table, so both samples come from
+        // one atlas binding.
+        quadBlend = 0f;
+        quadUvB[0] = u0;
+        quadUvB[1] = v0;
+        if (blendWeights != null && blendTiles != null && idx < blendWeights.length
+                && idx < blendTiles.length) {
+            final int w8 = blendWeights[idx] & 0xff;
+            if (w8 > 0) {
+                final int sec = blendTiles[idx] & 0xffff;
+                final int secCell = Math.min(sec, uvEntries - 1);
+                final float bw = w8 / 255f;
+                if (secCell != cell) {
+                    // Offset by the same half-texel inset as the primary so the
+                    // two samples cannot bleed into each other's atlas blocks.
+                    quadUvB[0] = uv[secCell * 2] + halfU;
+                    quadUvB[1] = uv[secCell * 2 + 1] + halfV;
+                    quadBlend = bw;
+                }
+            }
+        }
         emit(mesh, h, w, ht, 0, 1f, gx0, gy0, u0, v0);
         emit(mesh, h, w, ht, 0, 1f, gx1, gy0, u1, v0);
         emit(mesh, h, w, ht, 0, 1f, gx1, gy1, u1, v1);
@@ -2551,6 +2609,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     private void emit(FloatBuffer out, short[] h, int w, int ht,
                              int min, float span, int gx, int gy, float u, float v) {
+        // Second-texture coordinates and weight for the quad being emitted.
+        // Held in fields rather than threaded through six call sites that all
+        // pass the same value; quadUvB/quadBlend are set once per quad in
+        // emitQuadInner and read by every vertex of it.
+        final float uB = quadUvB[0];
+        final float vB = quadUvB[1];
+        final float blend = quadBlend;
         final int xm = Math.max(0, gx - 1);
         final int xp = Math.min(w - 1, gx + 1);
         final int ym = Math.max(0, gy - 1);
@@ -2586,6 +2651,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         out.put(nx * inv);
         out.put(ny * inv);
         out.put(nz * inv);
+        out.put(uB);
+        out.put(vB);
+        out.put(blend);
     }
 
     /**
@@ -9343,6 +9411,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         buffer.position(offsetFloats + 9);
         GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE, buffer);
         GLES20.glEnableVertexAttribArray(normalHandle);
+        buffer.position(offsetFloats + 12);
+        GLES20.glVertexAttribPointer(uvBHandle, 2, GLES20.GL_FLOAT, false, STRIDE, buffer);
+        GLES20.glEnableVertexAttribArray(uvBHandle);
+        buffer.position(offsetFloats + 14);
+        GLES20.glVertexAttribPointer(blendHandle, 1, GLES20.GL_FLOAT, false, STRIDE, buffer);
+        GLES20.glEnableVertexAttribArray(blendHandle);
     }
 
     /**
@@ -9422,6 +9496,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glEnableVertexAttribArray(uvHandle);
         GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, STRIDE, 9 * 4);
         GLES20.glEnableVertexAttribArray(normalHandle);
+        GLES20.glVertexAttribPointer(uvBHandle, 2, GLES20.GL_FLOAT, false, STRIDE, 12 * 4);
+        GLES20.glEnableVertexAttribArray(uvBHandle);
+        GLES20.glVertexAttribPointer(blendHandle, 1, GLES20.GL_FLOAT, false, STRIDE, 14 * 4);
+        GLES20.glEnableVertexAttribArray(blendHandle);
     }
 
     /** Copies the current mesh into a buffer object, replacing the last one. */

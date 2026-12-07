@@ -346,6 +346,16 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   它实际用 `StandingWaterAreas`(FXOceanRA3) + 4 个 `StandingWaveAreas` 表达海面，
   现在检测到局部水域就不画全局平面（s01 与教程图不受影响）。九图仍 60 fps、0 崩溃，
   详见 `docs/REVERSE_LOG.md` V110。
+- **地形混合（V113）**：`blends` 数组以前整块跳过，20.6% 的双贴图格被硬切。现在读出尾部
+  BlendInfo 表（每记录 18 字节：`i32 secondaryTextureTile + u8[6] blendDirection + u32 + u32`），
+  字节数在两图上精确吻合（cannes 18286×18+8=329156、s01 10635×18+8=191438）。`blends[]` 索引
+  基准用数据判定为 **1-based**：`rec[b-1]` 时主次不同 76350/越界 0，`rec[b]` 则 4828 个同贴图
+  且有越界。顶点格式 12→15 浮点（加 `uvB2 + blend1`），fragment 仅在 `vBlend>0.001` 时二次采样，
+  79% 单贴图格不加开销。**权重按方向位置位数近似**（`0.25+0.125*(edges-1)`），缺零售版的
+  CornerMask 遮罩表，属不完美替代。native 与 `tools/blend_records.py` 两套独立实现给出同一数字
+  `76383 blend cells, 18286 records`。另记一个易混点：头部 `TextureCellCount` 是 `纹理数×16`
+  （记账单位），而 tile 值查找空间是 `纹理数×64`，UV 表必须按后者建。九图 60 fps、0 崩溃。
+  详见 `docs/REVERSE_LOG.md` V113。
 - **tile 编码（V112，推翻了 V110/V111 的理解）**：tile 值低 6 位**不是子格索引**，是「8×8
   周期里的位置」。公式 `position = (x%8/2)*4 + x%2 + (y%8/2)*16 + (y%2)*2`，
   `tileValue = position + 64*textureIndex`，用 cannes 全部 371475 格验证 **100% 成立**；

@@ -73,14 +73,37 @@ struct TerrainData {
     uint16_t max_elevation = 0;
     uint32_t chunk_count = 0;
 
-    // 64x64-per-cell texture atlas: 4x4 cells per texture, four textures per row.
+    // 8x8 cells per texture, 32px each, four textures per atlas row.
     uint32_t atlas_width = 0;
     uint32_t atlas_height = 0;
     std::vector<uint8_t> atlas;         // atlas_width * atlas_height * 4
-    std::vector<float> tile_u;          // normalized atlas U per blend cell
-    std::vector<float> tile_v;          // normalized atlas V per blend cell
+    std::vector<float> tile_u;          // normalized atlas U per tile value
+    std::vector<float> tile_v;          // normalized atlas V per tile value
     std::vector<uint32_t> cell_starts;  // first cell of each named texture
     std::vector<uint32_t> cell_counts;  // cell count of each named texture
+    /**
+     * Second texture of every blend cell, as a tile value into tile_u/tile_v,
+     * plus a weight in [0,1]. Empty when the map has no blend table.
+     *
+     * <p>Source: the per-cell `blends` array (1-based index into the BlendInfo
+     * table) and each BlendInfo's `secondaryTextureTile`. Verified on cannes:
+     * 76383 of 371475 cells blend, 76350 of them onto a *different* texture
+     * (33 coincidental same-texture entries), and the 1-based reading is the
+     * only one with zero out-of-range indices. Reading it 0-based leaves 4828
+     * same-texture blends and one index past the end, which is how the offset
+     * was settled.
+     *
+     * <p>The weight comes from the blend direction bits. Each of the six bytes
+     * is 0 or 1 and stands for one edge of the cell; the more edges are marked,
+     * the more of the cell the second texture covers. That mapping is a visual
+     * approximation - the retail engine uses these bits to pick a corner mask -
+     * but it keeps a two-texture cell from looking like a hard cut, and it is
+     * monotone in what the file actually stores.
+     */
+    std::vector<uint16_t> blend_tile;   // per cell, secondary tile value
+    std::vector<uint8_t> blend_weight;  // per cell, 0..255
+    /** One line about the blend table, for the log. */
+    std::string blend_note;
     /**
      * One line about where the textures came from: `tex 23/23 from
      * Terrain.big`, plus every name that only matched under a different one
