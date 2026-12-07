@@ -7004,3 +7004,68 @@ mp_2 2.1%、advanced 0.4%、aicommander 0 张（退回着色）。`--ez nocliffs
 - 崖面贴图仍是被沿坡拉长的（换的只是「拉长的草」变成「拉长的砾石」），真正的崖面
   需要独立投影，属于下一档；
 - 填充仍是整图 19 ms 里最大的一块。
+
+## V106 — 把陡壁切成一格一个 quad，并实测「换电脑拷进来的地图」
+
+V105 收尾时留了两条：崖面仍被沿坡拉长，阶梯边界是 `step=2` 的直接结果。这一版只动
+网格，不动贴图与着色逻辑：近垂直的 2 格 quad 切成 4 个 1 格 quad。
+
+### 1. 改法
+
+- `buildMesh` 里先按 `1 - normal.y > 0.62` 判陡壁，命中的 quad 用
+  `emitQuad()` 分别画四个子格；子格各自取脚下 cell 的贴图与自己的法线。
+- 缓冲按 `quadCount * 1.25` 预留，细分预算 `quadCount / 4`；超预算的地图只切前
+  若干个并在日志里记 `cliff mesh: N quads split into 4`。
+- `--ez nosubdiv true` 只关细分，崖面贴图/着色照旧，做干净的 A/B。
+- 坡度直方图改按**实际提交**的 quad 计数（细分后 `builtQuads`），分母不再是网格数，
+  否则百分比会超过 100%。
+
+### 2. 实测
+
+`cannes` 整图（默认机位，带 `--ez finish`）：
+
+```
+terrain slope: 97859 quads (92564 grid) - flat 65.9% gentle 18.1% steep 11.9% wall 4.1%
+cliff texture: Rock_Yucatan03 base=320 on 3331 quads (3.4%)
+cliff mesh: 1765 quads split into 4 (+5295 quads, 5.7% more vertices)
+```
+
+地形顶点多 5.7%，但帧时间没有稳定差异：细分开 20.4 / 22.7 / 22.8 ms，关
+19.4 / 21.2 / 22.4 ms（同一机位三次，抖动盖过差值）。`tutorial_aicommander`
+近景从 58 944 涨到 65 586 地形顶点，60 fps 不变；九图回归全 60 fps。
+
+视觉上 `docs/v106_sub_pair.png`（左关右开）里崖面竖条纹变窄，台阶边缘细了一格，
+没有出现裂缝或漏面。代价是建图顶点和显存多 5%，换来的只是观感——这属于「便宜的
+修正」，不是性能主线。
+
+### 3. 顺手回答的问题：换电脑拷进来的地图能不能直接用
+
+能，条件是地图格式与主程序数据齐全。做了一次端到端实测：
+
+1. 用 `big_tool.py extract` 从 `MapsTutorial.big` 取出一张地图；
+2. 用 `build/make_custom_big.py` 重新打成 `ImportedFromPC.big`，条目故意改成
+   `data\maps\custom\imported_from_pc.map`（新目录、新文件名）；
+3. 推进应用外部目录，启动对局界面：日志出现
+   `match map Custom <- ImportedFromPC.big!data\maps\custom\imported_from_pc.map
+   hint -1 pack tutorial.pak`，即**自动扫描到、自动挑了模型包**；
+4. 正常打开，日志 `native terrain 360x285 … tex 28/28 from Terrain.big`，
+   截图 `docs/v106_import3.png` 地形/建筑/小地图都在。
+
+中间踩了两次测试脚本自己的坑，不是移植代码的问题：第一次打包器把索引里的
+`data_offset` 写成 16 而数据放在 64，原生层读到的是索引字节；第二次用 adb 直接
+传 `--es mapname` 时反斜杠被 shell 吞掉，应传正斜杠（UI 走的正是正斜杠，
+`TerrainViewerActivity` 会转回反斜杠）。
+
+边界要说清楚：
+
+- 必须是标准 BIG4/BIGF、地图是 RA3 的双层 RefPack 流；`Terrain.big` 要在同目录，
+  否则地形贴图全掉进兜底色。
+- `.pak` 按文件夹名猜，猜不到就退回最大的包或 tutorial 包：地图能开，但模型可能
+  变成占位盒。`gamedata.txt` 决定造价/血量，缺了只是侧栏没数字。
+- 路径与地图名任意，`KNOWN_MAPS` 只影响显示名和默认阵营提示，未知地图走通用
+  `camp_a`/`camp_s`/`camp_j` 规则或 auto。
+- 任务脚本、触发器和胜利条件尚未完整移植，所以「能用」指当前移植范围内的
+  地形渲染、布阵、建造与战斗，不等于原版战役 1:1。
+
+证据：`docs/v106_sub_on.png`、`docs/v106_sub_off.png`、`docs/v106_sub_pair.png`、
+`docs/v106_import3.png`。

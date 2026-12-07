@@ -340,11 +340,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private final float[] terrainPlanes = new float[24];
     private boolean terrainCull = true;
     private boolean cliffShade = true;
+    /** Split steep 2-cell quads into cells; off is the pre-V106 mesh. */
+    private boolean cliffSubdivide = true;
     private String[] terrainTextureNames;
     /** Atlas base of the map's steep-cell texture, or -1 when it has none. */
     private int cliffTileBase = -1;
     private String cliffTileName;
     private int cliffQuads;
+    /** Slope histogram of the current mesh, by quad. */
+    private int statFlat, statGentle, statSteep, statWall;
+    /** Cliff quads that were split into their four cells while building. */
+    private int splitQuads;
+    /** Quads actually emitted, including the four children of a split cliff. */
+    private int builtQuads;
     private int terrainChunksDrawn;
     private int terrainVertsDrawn;
     private FloatBuffer boxes;
@@ -1232,7 +1240,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final int cols = (w - 1) / step;
         final int rows = (ht - 1) / step;
         final int quadCount = cols * rows;
-        mesh = ByteBuffer.allocateDirect(quadCount * 6 * FLOATS_PER_VERTEX * 4)
+        // Cliff quads get split one level finer (see the build loop), so the
+        // buffer is sized for a quarter more quads than the grid produces. A
+        // map that would need more than that is capped and says so in the log.
+        final int quadBudget = quadCount + quadCount / 4;
+        mesh = ByteBuffer.allocateDirect(quadBudget * 6 * FLOATS_PER_VERTEX * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
         // Inset by half a texel: sampling exactly on the block border with
         // GL_LINEAR bleeds the neighbouring atlas block into the seam.
@@ -1251,7 +1263,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         terrainChunkFirst = new int[chunkTotal];
         terrainChunkCount = new int[chunkTotal];
         terrainChunkSphere = new float[chunkTotal * 4];
-        int flatQuads = 0, gentleQuads = 0, steepQuads = 0, wallQuads = 0;
+        statFlat = statGentle = statSteep = statWall = 0;
+        splitQuads = 0;
+        builtQuads = 0;
+        int subBudget = quadCount / 4;
         // A near-vertical cell carrying the ground tile reads as a lawn stood
         // on edge: the tile is stretched along the slope and its colour is
         // wrong for a wall. Most maps ship a gravel or rock texture, and
@@ -1272,37 +1287,29 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     for (int x = bx; x < xEnd; ++x) {
                         final int gx0 = x * step;
                         final int gx1 = Math.min(w - 1, gx0 + step);
-                        final int idx = gy0 * w + gx0;
-                        // Slope first: it decides both the histogram band and
-                        // whether this quad draws the cliff texture.
-                        final float y00 = mapY(h[gy0 * w + gx0] & 0xffff);
-                        final float gdx = (mapY(h[gy0 * w + gx1] & 0xffff) - y00)
-                                / Math.max(mapX(gx1, w, ht) - mapX(gx0, w, ht), 1e-6f);
-                        final float gdz = (mapY(h[gy1 * w + gx0] & 0xffff) - y00)
-                                / Math.max(mapZ(gy1, w, ht) - mapZ(gy0, w, ht), 1e-6f);
-                        final float qny = (float) (1.0 / Math.sqrt(1.0 + gdx * gdx + gdz * gdz));
-                        if (qny >= 0.95f) ++flatQuads;
-                        else if (qny >= 1f - CLIFF_SOFT) ++gentleQuads;
-                        else if (qny >= 1f - CLIFF_HARD) ++steepQuads;
-                        else ++wallQuads;
-                        final int ground = t != null && t[idx] >= 0 && t[idx] < uv.length / 2
-                                ? (t[idx] & 0xffff) : 0;
-                        // Keep the sub-cell of the original so the cliff face
-                        // still varies from cell to cell instead of tiling one
-                        // 32px square across the whole wall.
-                        final int cell = cliffTileBase >= 0 && qny < 1f - CLIFF_HARD
-                                ? cliffTileBase + (ground & 63) : ground;
-                        if (cell != ground) ++cliffQuads;
-                        final float u0 = uv[cell * 2] + halfU;
-                        final float v0 = uv[cell * 2 + 1] + halfV;
-                        final float u1 = u0 + spanU;
-                        final float v1 = v0 + spanV;
-                        emit(mesh, h, w, ht, min, span, gx0, gy0, u0, v0);
-                        emit(mesh, h, w, ht, min, span, gx1, gy0, u1, v0);
-                        emit(mesh, h, w, ht, min, span, gx1, gy1, u1, v1);
-                        emit(mesh, h, w, ht, min, span, gx0, gy0, u0, v0);
-                        emit(mesh, h, w, ht, min, span, gx1, gy1, u1, v1);
-                        emit(mesh, h, w, ht, min, span, gx0, gy1, u0, v1);
+                        // A near-vertical 2-cell quad is one long smeared
+                        // rectangle: the step is two cells wide and the tile is
+                        // stretched across both. Split it into the four cells it
+                        // spans, and the step halves, the smear halves, and each
+                        // cell gets to draw its own tile.
+                        if (cliffShade && cliffSubdivide
+                                && quadNy(h, w, ht, gx0, gy0, gx1, gy1)
+                                < 1f - CLIFF_HARD && subBudget >= 3) {
+                            subBudget -= 3;
+                            ++splitQuads;
+                            for (int sy = 0; sy < 2; ++sy) {
+                                final int ay = gy0 + sy;
+                                final int ay1 = Math.min(ht - 1, ay + 1);
+                                for (int sx = 0; sx < 2; ++sx) {
+                                    final int ax = gx0 + sx;
+                                    emitQuad(ax, ay, Math.min(w - 1, ax + 1), ay1,
+                                            t, uv, h, w, ht, halfU, halfV, spanU, spanV);
+                                }
+                            }
+                        } else {
+                            emitQuad(gx0, gy0, gx1, gy1,
+                                    t, uv, h, w, ht, halfU, halfV, spanU, spanV);
+                        }
                     }
                 }
                 terrainChunkCount[chunk] = mesh.position() / FLOATS_PER_VERTEX
@@ -1391,17 +1398,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 fogEnabled ? String.format(Locale.US, "far%.0f", fogFar) : "off");
         Log.i("ra3port", status);
         logTileStats(t, a, uv, w, ht);
-        final float q = Math.max(1, quadCount);
+        final float q = Math.max(1, builtQuads);
         Log.i("ra3port", String.format(Locale.US,
-                "terrain slope: %d quads - flat %.1f%% gentle %.1f%% steep %.1f%% wall %.1f%%"
+                "terrain slope: %d quads (%d grid) - flat %.1f%% gentle %.1f%% steep %.1f%% wall %.1f%%"
                         + " (cliff tint %s)",
-                quadCount, 100f * flatQuads / q, 100f * gentleQuads / q,
-                100f * steepQuads / q, 100f * wallQuads / q,
+                builtQuads, quadCount, 100f * statFlat / q, 100f * statGentle / q,
+                100f * statSteep / q, 100f * statWall / q,
                 cliffShade && cliffTileBase < 0 ? "on" : "off"));
         Log.i("ra3port", cliffTileBase >= 0
                 ? String.format(Locale.US, "cliff texture: %s base=%d on %d quads (%.1f%%)",
                         cliffTileName, cliffTileBase, cliffQuads, 100f * cliffQuads / q)
                 : "cliff texture: none on this map");
+        Log.i("ra3port", String.format(Locale.US,
+                "cliff mesh: %d quads split into 4 (+%d quads, %.1f%% more vertices)",
+                splitQuads, splitQuads * 3, 300f * splitQuads / quadCount));
         meshPending = false;
         // `heights` is deliberately kept: placing a built unit needs the ground
         // height under an arbitrary point, and the map's own placements are the
@@ -2293,6 +2303,54 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
     }
 
+    /** 1 on level ground, 0 on a wall, for the quad spanning four grid points. */
+    private float quadNy(short[] h, int w, int ht,
+                         int gx0, int gy0, int gx1, int gy1) {
+        final float y00 = mapY(h[gy0 * w + gx0] & 0xffff);
+        final float gdx = (mapY(h[gy0 * w + gx1] & 0xffff) - y00)
+                / Math.max(mapX(gx1, w, ht) - mapX(gx0, w, ht), 1e-6f);
+        final float gdz = (mapY(h[gy1 * w + gx0] & 0xffff) - y00)
+                / Math.max(mapZ(gy1, w, ht) - mapZ(gy0, w, ht), 1e-6f);
+        return (float) (1.0 / Math.sqrt(1.0 + gdx * gdx + gdz * gdz));
+    }
+
+    /**
+     * Emit one ground quad: the cell's tile, the cliff substitution when the
+     * quad is a wall, and its six vertices.
+     *
+     * <p>Height buckets are counted here so the histogram describes the quads
+     * actually built, not the grid they came from - on a map with cliffs those
+     * are not the same set.
+     */
+    private void emitQuad(int gx0, int gy0, int gx1, int gy1,
+                          short[] t, float[] uv, short[] h, int w, int ht,
+                          float halfU, float halfV, float spanU, float spanV) {
+        final float qny = quadNy(h, w, ht, gx0, gy0, gx1, gy1);
+        ++builtQuads;
+        if (qny >= 0.95f) ++statFlat;
+        else if (qny >= 1f - CLIFF_SOFT) ++statGentle;
+        else if (qny >= 1f - CLIFF_HARD) ++statSteep;
+        else ++statWall;
+        final int idx = gy0 * w + gx0;
+        final int ground = t != null && t[idx] >= 0 && t[idx] < uv.length / 2
+                ? (t[idx] & 0xffff) : 0;
+        // Keep the sub-cell of the original so the cliff face still varies from
+        // cell to cell instead of tiling one 32px square across the whole wall.
+        final int cell = cliffTileBase >= 0 && qny < 1f - CLIFF_HARD
+                ? cliffTileBase + (ground & 63) : ground;
+        if (cell != ground) ++cliffQuads;
+        final float u0 = uv[cell * 2] + halfU;
+        final float v0 = uv[cell * 2 + 1] + halfV;
+        final float u1 = u0 + spanU;
+        final float v1 = v0 + spanV;
+        emit(mesh, h, w, ht, 0, 1f, gx0, gy0, u0, v0);
+        emit(mesh, h, w, ht, 0, 1f, gx1, gy0, u1, v0);
+        emit(mesh, h, w, ht, 0, 1f, gx1, gy1, u1, v1);
+        emit(mesh, h, w, ht, 0, 1f, gx0, gy0, u0, v0);
+        emit(mesh, h, w, ht, 0, 1f, gx1, gy1, u1, v1);
+        emit(mesh, h, w, ht, 0, 1f, gx0, gy1, u0, v1);
+    }
+
     /**
      * Append one vertex: position, cliff tint, atlas UV and height-field normal.
      *
@@ -2921,6 +2979,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public void setCliffShade(boolean on) {
         cliffShade = on;
+    }
+
+    /**
+     * `--ez nosubdiv true` keeps the 2-cell mesh while leaving the cliff
+     * texture and tint alone, so a screenshot pair isolates the subdivision.
+     */
+    public void setCliffSubdivide(boolean on) {
+        cliffSubdivide = on;
     }
 
     /**

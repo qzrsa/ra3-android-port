@@ -316,6 +316,17 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   → rubble` 找名字，保留原 cell 的 sub-cell）。日志 `cliff texture: Gravel_Yucatan01
   base=192 on 124 quads (0.4%)`。没有这类贴图的地图（如 `tutorial_aicommander`）退回
   按坡度压暗去饱和的着色。`--ez nocliffshade true` 把这两件事一起关掉做 A/B。
+- 崖面细分：近垂直的 2 格 quad 再切成 4 个 1 格 quad，台阶宽度和贴图拉伸都减半。
+  `--ez nosubdiv true` 只退回旧网格，崖面贴图/着色保持不变；日志
+  `cliff mesh: 1765 quads split into 4 (+5295 quads, 5.7% more vertices)`。
+  cannes 整图机位（带 `finish`）20.4~22.8 ms，与细分前的 19.4~22.4 ms 同档，
+  九图回归全 60 fps，见 `docs/REVERSE_LOG.md` V106。
+- 换电脑导入地图：把 PC 上的 `.big` 拷进应用外部目录（和 `Terrain.big`、对应
+  `.pak`、`gamedata.txt` 放一起），开始对局界面会自动扫描并在列表里显示。
+  地图路径/条目名任意，不需要改代码；已用重新打包的自定义路径
+  `data\maps\custom\imported_from_pc.map` 实测打开成功。前提是标准 BIG4/BIGF +
+  双层 RefPack 的 RA3 地图，且 `Terrain.big` 里有它引用的地形贴图；模型包不匹配时
+  地图照样能开，但单位会退回占位盒。任务脚本/胜利条件等尚未完整移植。
 
 ### 建造栏（可造、扣钱、出货）
 

@@ -649,6 +649,9 @@ public class TerrainViewerActivity extends Activity {
         // for the slope shading: same vertices, same draws, only the colour
         // attribute differs.
         renderer.setCliffShade(!getIntent().getBooleanExtra("nocliffshade", false));
+        // `--ez nosubdiv true` leaves the cliff texture/tint on but restores the
+        // 2-cell ground mesh: the A/B for V106's subdivision alone.
+        renderer.setCliffSubdivide(!getIntent().getBooleanExtra("nosubdiv", false));
         // `--ez nofarpose true` keeps re-skinning units that are only a few
         // pixels tall, the way it was before their poses were held.
         renderer.setFreezeFarPoses(!getIntent().getBooleanExtra("nofarpose", false));
