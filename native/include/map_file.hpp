@@ -112,6 +112,19 @@ struct MapEnvironment {
     // GlobalWaterSettings
     bool water_enabled = false;
     float water_height = 0.0f;
+    /**
+     * The map describes its water with standing areas instead of the global
+     * plane.
+     *
+     * <p>Cannes is the case that exposed this: GlobalWaterSettings says
+     * enabled at height 200, but the heightmap tops out at 198.4, so honouring
+     * the plane floods the entire island - every cell ends up underwater and
+     * the ground reads as a flat blue-grey plate. The map does define water,
+     * just locally: a StandingWaterAreas entry of type FXOceanRA3 plus four
+     * StandingWaveAreas. Those maps want no global plane at all.
+     */
+    bool water_areal = false;
+    int water_area_count = 0;
     // FogSettings: flag, u32 reserved, far distance, RGB colour.
     bool fog_enabled = false;
     float fog_far = 0.0f;

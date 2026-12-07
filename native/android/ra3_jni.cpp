@@ -400,8 +400,8 @@ extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainEnvironment(
         JNIEnv* env, jclass, jstring path, jstring name) {
     // [ambient rgb, diffuse rgb, direction xyz, water flag, water height,
-    //  fog flag, fog far]
-    constexpr jsize kCount = 13;
+    //  fog flag, fog far, water-areal flag]
+    constexpr jsize kCount = 14;
     try {
         ra3::BigArchive big(to_string(env, path));
         const ra3::BigEntry* entry = big.find(to_string(env, name));
@@ -412,7 +412,8 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainEnvironment(
             env_data.diffuse[0], env_data.diffuse[1], env_data.diffuse[2],
             env_data.direction[0], env_data.direction[1], env_data.direction[2],
             env_data.water_enabled ? 1.0f : 0.0f, env_data.water_height,
-            env_data.fog_enabled ? 1.0f : 0.0f, env_data.fog_far};
+            env_data.fog_enabled ? 1.0f : 0.0f, env_data.fog_far,
+            env_data.water_areal ? 1.0f : 0.0f};
         jfloatArray result = env->NewFloatArray(kCount);
         if (!result) return nullptr;
         env->SetFloatArrayRegion(result, 0, kCount, values);

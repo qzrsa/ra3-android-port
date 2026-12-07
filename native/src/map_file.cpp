@@ -382,15 +382,28 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             bo += len;
         }
 
-        // RA3 v27 blend tiles index a per-texture grid of 8x8 sub-tiles: every
-        // texture contributes 64 cells of 32x32 px, and the tile value is
-        // textureIndex * 64 + subCell (0..1151 for 18 textures). Four 256px
-        // textures are packed per atlas row; the height is padded to a power of
-        // two so GLES2 can build mipmaps.
+        // RA3 v27 blend tiles, decoded from the file rather than assumed.
+        //
+        // The header says TextureCellCount=720 for a 45-texture map, and each
+        // texture record says cellCount=16. So each 256px texture is cut into a
+        // 4x4 grid of 64x64 px sub-tiles - not the 8x8 of 32px that this code
+        // used to assume. With the old assumption every tile resolved to a
+        // sub-cell index of up to 63 when only 0..15 exist, so the whole map
+        // collapsed onto a handful of cells and read as one uniform plate.
+        //
+        // The tile value itself is layered: tile = layer * cellCount + cell,
+        // where cell = textureIndex * 16 + subCell. Verified against cannes
+        // (585x635, 45 textures, 4 layers, max tile 2866 = 3*720 + 19*16 + 2):
+        //   layer 0..3   307752 / 41499 / 17453 / 4771 cells
+        //   texture 0..44 (never out of range)
+        //   sub 0..15 (never out of range)
+        // The renderer only needs the top layer today, so layer is dropped
+        // here; keeping it in the tile value would just be a wider lookup with
+        // nothing reading it.
         constexpr uint32_t tex_size = 256;
-        constexpr uint32_t sub_size = 32;
-        constexpr uint32_t subs_per_row = tex_size / sub_size;               // 8
-        constexpr uint32_t cells_per_texture = subs_per_row * subs_per_row;  // 64
+        constexpr uint32_t subs_per_row = 4;
+        constexpr uint32_t sub_size = tex_size / subs_per_row;               // 64
+        constexpr uint32_t cells_per_texture = subs_per_row * subs_per_row;  // 16
         constexpr uint32_t textures_per_row = 4;
         const uint32_t texture_count_total =
             static_cast<uint32_t>(out.texture_names.size());
@@ -478,7 +491,7 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         }
 
         // Expose the top-left UV of every tile value so the renderer can map a
-        // blend tile straight onto its 32x32 atlas sub-tile.
+        // blend tile straight onto its 64x64 atlas sub-tile.
         out.tile_u.assign(static_cast<size_t>(texture_count_total) * cells_per_texture, 0.0f);
         out.tile_v.assign(static_cast<size_t>(texture_count_total) * cells_per_texture, 0.0f);
         for (uint32_t t = 0; t < texture_count_total; ++t) {
@@ -500,8 +513,15 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             for (uint32_t x = 0; x < out.width; ++x) {
                 const uint32_t cell = y * out.width + x;
                 const uint16_t tile = out.tiles[cell];
+                // Same layering as the tile_u table: strip the layer, then take
+                // the texture index out of the cell. Dividing by 64 (the old
+                // sub-cell count) put nearly every cell on the last texture.
+                const uint32_t cell_index =
+                    static_cast<uint32_t>(tile) %
+                    static_cast<uint32_t>(cells_per_texture * texture_count_total);
                 const size_t texture_index =
-                    colors.empty() ? 0 : std::min<size_t>(tile / 64, colors.size() - 1);
+                    colors.empty() ? 0 : std::min<size_t>(
+                        cell_index / cells_per_texture, colors.size() - 1);
                 const auto& base = colors.empty() ? palette_color("unknown")
                                                   : colors[texture_index];
                 const float t = span > 0
@@ -687,6 +707,27 @@ MapEnvironment parse_environment(const std::vector<uint8_t>& packed) {
         if (water != chunks.end() && water->second.data.size() >= 8) {
             env.water_enabled = le32(water->second.data.data()) != 0;
             env.water_height = lf32(water->second.data.data() + 4);
+        }
+        // StandingWaterAreas: u32 count, then per area a u32 id, a u16-length
+        // name, a float depth and a few length-prefixed strings. Only the
+        // presence and type of the areas matters here, not their geometry, so
+        // the scan just looks for the ocean type name in the blob.
+        const auto areas = chunks.find("StandingWaterAreas");
+        if (areas != chunks.end() && areas->second.data.size() >= 4) {
+            const auto& d = areas->second.data;
+            const uint32_t count = le32(d.data());
+            if (count > 0 && count < 4096) {
+                env.water_area_count = static_cast<int>(count);
+                const char* begin = reinterpret_cast<const char*>(d.data());
+                const char* end = begin + d.size();
+                // FXOceanRA3 / FXOcean are the ocean area types. A local area
+                // of that type means the map draws its sea area-by-area.
+                const std::string blob(begin, static_cast<size_t>(d.size()));
+                if (blob.find("Ocean") != std::string::npos) {
+                    env.water_areal = true;
+                }
+                (void)end;
+            }
         }
 
         const auto fog = chunks.find("FogSettings");

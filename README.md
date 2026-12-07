@@ -336,6 +336,18 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   细越亏。帧日志现在会把 `serial`/`fanout` 打出来，不然两种运行看不出区别。
   九图回归全 60 fps、崩溃与异常均为 0，见 `docs/REVERSE_LOG.md` V108。
   测量注意：不要用 `--ez finish true` 判余量，那个诊断同步本身会把读数拉到 21~23 ms。
+- **地形与贴图（V110）**：三个关键常量原先都是猜的，全部被文件数据推翻。
+  (1) 每个 256px 地形贴图是 **4×4 个 64px 子格**（`TextureCellCount=720`、45 张贴图各
+  `cellCount=16`），不是 8×8 个 32px；原代码按 64 算，子格索引几乎全越界，整图退化成
+  一种灰石板。`TILE_PX` 随之 32→64，`pickCliffTile` 的 `i*64` 改成按实际子格数。
+  (2) tile 值是分层编码 `layer*720 + tex*16 + sub`（实测层 0/1/2/3 分别 307752/41499/
+  17453/4771 格，tex 与 sub 均不越界），旧代码直接当索引用，layer≥1 全读错。
+  (3) `step=2` 的 quad 跨 2×2 格却只取左上格贴图——实测相邻格贴图**相同率 0%**，
+  等于丢 3/4 信息、每 2 格重复一块；改为 UV 跨度按 quad 覆盖格数走（2 格取 2×2 子格），
+  顶点数不变。另修水面：cannes 的 `GlobalWaterSettings` 水位 6400 高于全图最高 6349，
+  它实际的用 `StandingWaterAreas`(FXOceanRA3) + 4 个 `StandingWaveAreas` 表达海面，
+  现在检测到局部水域就不画全局平面（s01 与教程图不受影响）。九图仍 60 fps、0 崩溃，
+  详见 `docs/REVERSE_LOG.md` V110。
 - **联机就绪（确定性模拟）**：多人联网的前提是各端算出的状态完全一致，V109 把这个前提
   补上了。模拟改为固定 **30 Hz tick**（`advanceSimClock`），返回值永远是 1/30 的整数倍，
   不再跟着帧率走；`timeScale` 改为控制每秒走几步而不是步长，免得 2 倍速变成另一套物理。

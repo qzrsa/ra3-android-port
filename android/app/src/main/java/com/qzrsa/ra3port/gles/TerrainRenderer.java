@@ -116,8 +116,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * plate from the orbit camera, so the vertical scale is exaggerated slightly.
      */
     private static final float HEIGHT_EXAGGERATION = 2.0f;
-    // RA3 v27 blend tiles resolve to 32x32 atlas sub-tiles (8x8 per texture).
-    private static final float TILE_PX = 32f;
+    // RA3 v27 blend tiles resolve to 64x64 atlas sub-tiles (4x4 per texture).
+    // This is also the UV step, so a wrong value here samples a quarter of the
+    // cell instead of the whole cell.
+    private static final float TILE_PX = 64f;
     // Terrain height is strongly exaggerated, so boxes get the same gain or they
     // look like flat decals next to the hills.
     private static final float VERTICAL_GAIN = 2.5f;
@@ -143,6 +145,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private volatile int gridWidth;
     private volatile int gridHeight;
     private volatile boolean meshPending;
+    /** Map cells per ground quad; 2 keeps the vertex buffer sane. See buildMesh. */
+    private int step = 2;
 
     // Map environment, defaults used until the native layer reports real values.
     private volatile float[] ambient = {0.6f, 0.6f, 0.6f};
@@ -793,6 +797,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         this.modelDiffuse = new float[]{0.95f, 0.95f, 0.92f};
         this.waterEnabled = waterOverride != null ? waterOverride : env[9] > 0.5f;
         this.waterHeight = env[10];
+        // A map that describes its water with standing areas must not also get
+        // the global plane. Cannes declares the plane at height 200 while its
+        // heightmap tops out at 198.4, so drawing it put the entire island
+        // underwater and the ground read as one flat plate. The map's own
+        // FXOceanRA3 area plus four wave areas are the real water; until those
+        // are meshed, the honest thing is to leave the plane off.
+        if (env.length >= 14 && env[13] > 0.5f && waterOverride == null) {
+            this.waterEnabled = false;
+            Log.i("ra3port", "water: map uses standing areas, global plane off");
+        }
         if (env.length >= 13) {
             this.fogEnabled = env[11] > 0.5f && env[12] > 0f;
             this.fogFar = env[12];
@@ -1274,7 +1288,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float du = atlasWidth > 0 ? TILE_PX / atlasWidth : 0f;
         final float dv = atlasHeight > 0 ? TILE_PX / atlasHeight : 0f;
         // Two map cells per quad keeps the vertex buffer near 5 MB on this device.
-        final int step = 2;
+        // Two map cells per quad keeps the vertex buffer near 5 MB on this device.
+        // emitQuad needs the same number to work out how many sub-cells of
+        // texture a quad covers, so it lives on the instance rather than being a
+        // local of this method.
+        step = 2;
         final int cols = (w - 1) / step;
         final int rows = (ht - 1) / step;
         final int quadCount = cols * rows;
@@ -1288,6 +1306,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // GL_LINEAR bleeds the neighbouring atlas block into the seam.
         final float halfU = atlasWidth > 0 ? 0.5f / atlasWidth : 0f;
         final float halfV = atlasHeight > 0 ? 0.5f / atlasHeight : 0f;
+        // One map cell maps to one sub-cell of texture, so this is the UV step
+        // for a single cell. emitQuad multiplies it by the number of cells the
+        // quad actually covers (a step=2 quad gets 2x2 sub-cells, a quad split
+        // down for a cliff gets 1x1), which is what keeps the texture from
+        // being stretched across twice its intended area.
         final float spanU = Math.max(du - 2f * halfU, 1e-4f);
         final float spanV = Math.max(dv - 2f * halfV, 1e-4f);
 
@@ -2363,6 +2386,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private void emitQuad(int gx0, int gy0, int gx1, int gy1,
                           short[] t, float[] uv, short[] h, int w, int ht,
                           float halfU, float halfV, float spanU, float spanV) {
+        // spanU/spanV are one sub-cell of UV. How many cells this quad covers is
+        // not passed in: it is read off the grid coordinates, which is the one
+        // place that knows. A quad split down to a single cell then gets a
+        // single-cell span without the caller having to recompute it.
+        final int cellsX = Math.max(1, gx1 - gx0);
+        final int cellsY = Math.max(1, gy1 - gy0);
+        emitQuadInner(gx0, gy0, gx1, gy1, t, uv, h, w, ht, halfU, halfV,
+                spanU * cellsX, spanV * cellsY);
+    }
+
+    private void emitQuadInner(int gx0, int gy0, int gx1, int gy1,
+                               short[] t, float[] uv, short[] h, int w, int ht,
+                               float halfU, float halfV, float spanU, float spanV) {
         final float qny = quadNy(h, w, ht, gx0, gy0, gx1, gy1);
         ++builtQuads;
         if (qny >= 0.95f) ++statFlat;
@@ -2370,12 +2406,40 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         else if (qny >= 1f - CLIFF_HARD) ++statSteep;
         else ++statWall;
         final int idx = gy0 * w + gx0;
-        final int ground = t != null && t[idx] >= 0 && t[idx] < uv.length / 2
-                ? (t[idx] & 0xffff) : 0;
+        // The tile value is layered: tile = layer * cellCount + cell, where cell
+        // is textureIndex * 16 + subCell. uv holds one entry per cell of the
+        // whole texture set, so its length is exactly cellCount - modulo by it
+        // and the layer falls away without having to plumb a constant through.
+        // (The old code indexed t[idx] directly, so any cell on layer 1 or above
+        // read past the table and landed on whatever the bounds check allowed.)
+        final int cellCount = uv != null ? uv.length / 2 : 0;
+        final int rawGround = t != null && t[idx] >= 0 && cellCount > 0
+                ? ((t[idx] & 0xffff) % cellCount) : 0;
+        // A step=2 quad samples a 2x2 sub-cell window, so the sub-cell has to sit
+        // at an even row and column of the 4x4 cut: starting at sub 1 or 3 would
+        // run the window over the edge into the next texture. Snapping costs at
+        // most one 64px cell of variation out of four, which is invisible next
+        // to the seam it prevents.
+        final int perTex = terrainTextureNames != null && terrainTextureNames.length > 0
+                ? Math.max(1, cellCount / terrainTextureNames.length) : 16;
+        final int perTexRow = Math.max(1, (int) Math.round(Math.sqrt(perTex)));
+        final int sub = rawGround % perTex;
+        final int texBase = rawGround - sub;
+        int aligned = sub;
+        if (step > 1 && perTexRow > 1) {
+            final int col = sub % perTexRow;
+            final int row = sub / perTexRow;
+            final int last = perTexRow - step;
+            final int ac = Math.max(0, Math.min(last, (col / step) * step));
+            final int ar = Math.max(0, Math.min(last, (row / step) * step));
+            aligned = ar * perTexRow + ac;
+        }
+        final int ground = (texBase + aligned) % Math.max(1, cellCount);
         // Keep the sub-cell of the original so the cliff face still varies from
-        // cell to cell instead of tiling one 32px square across the whole wall.
+        // cell to cell instead of tiling one square across the whole wall.
+        final int subMask = 15;
         final int cell = cliffTileBase >= 0 && qny < 1f - CLIFF_HARD
-                ? cliffTileBase + (ground & 63) : ground;
+                ? (cliffTileBase & ~subMask) + (ground & subMask) : ground;
         if (cell != ground) ++cliffQuads;
         final float u0 = uv[cell * 2] + halfU;
         final float v0 = uv[cell * 2 + 1] + halfV;
@@ -2446,15 +2510,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     private int pickCliffTile(float[] uv) {
         final String[] names = terrainTextureNames;
-        if (names == null || uv == null || uv.length < 2) return -1;
+        if (names == null || names.length == 0 || uv == null || uv.length < 2) return -1;
         final String[] order = {"cliff", "rock", "stone", "gravel", "boulder", "rubble"};
         final int blocks = uv.length / 2;
+        // Sub-cells per texture comes from the data, not from a constant: it is
+        // blocks / numberOfTextures, which is 16 for a 4x4 cut of a 256px sheet.
+        // Hardcoding 64 here returned a base of i*64, past the end of a 720-cell
+        // table, and the bounds check then rejected every candidate.
+        final int perTexture = Math.max(1, blocks / names.length);
         for (String want : order) {
             for (int i = 0; i < names.length; ++i) {
                 final String name = names[i];
                 if (name == null || !name.toLowerCase(Locale.US).contains(want)) continue;
-                final int base = i * 64;
-                if (base + 63 >= blocks) continue;
+                final int base = i * perTexture;
+                if (base + perTexture > blocks) continue;
                 cliffTileName = name;
                 return base;
             }
