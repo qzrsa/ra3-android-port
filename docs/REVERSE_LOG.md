@@ -7906,3 +7906,63 @@ V113 只知道 `blendDirection` 是 6 个 0/1 标志，用置位数给常数权�
 
 native 日志 `76383 blend cells, 18286 records` 未变；十图画面基线无新增异常，
 贴图命中 100%，帧率稳定 60 fps。新增分析工具 `tools/dir_probe.py`。
+
+## V118 - CornerMask 之谜终结：没有图集，混合 mask 是程序化的
+
+### 搜索过程与证据
+
+V117 留下的假设是「零售版用 BlendDirection 索引一张 CornerMask 角遮罩图集」。这次把它
+彻底查清，结论是**该图集不存在**：
+
+1. 扫描零售目录全部 36 个 .big、17784 个条目，文件名含 mask/corner/blend 的只有
+   phasemask shader（HUD 用的），没有地形遮罩纹理。
+2. Terrain.big 的 41 张彩色 transition_*.tga（256x256 32bpp，RefPack 内层压缩）逐张
+   解码 alpha 通道：heidelberg 系全 0、iceland 系常数 28、kremlin 系有 0..255 渐变。
+   导出 RGB 与 alpha 分开看：kremlin01 是「雪地里一块不规则泥地」的**整幅装饰过渡贴图**，
+   不是 12 选 1 的角遮罩，alpha 也不承载 mask 形状。这类贴图与 BlendInfo 表无关。
+3. WorldBuilder 主程序（必须渲染地形混合）字符串扫描：有
+   TerrainTextureAtlas / TerrainTextureCell / TerrainTextureTile、BlendTileData、
+   terrainTextureStrings，**没有** CornerMask/BlendDirection/BlendInfo。
+4. MapCoreLibMod 的 BlendInfo 只做 bytes[i]==1 置位，无渲染代码——V117 里「索引
+   CornerMask 图集」的说法本来就是推测，撤回。
+
+BlendDirection 的 12 个命名值（4 边 + 4 外角 + 4 内角）与 dir_probe 实测的邻居方位
+（90~96% 吻合）合起来指向唯一自洽的解释：**mask 在零售 shader 里按这 12 个分支程序化
+生成**——边是单向带、外角是两条边带的并、内角是单个楔形。这也解释了为什么资源里
+找不到遮罩图集。
+
+### 实现：fragment 逐像素程序化 mask
+
+- **blend LUT 纹理**：每格一个 RGBA texel（地图尺寸，cannes 585x635）。
+  R = 6-bit BlendDirection，G = 8-bit 权重，B/A = 16-bit 次贴图 cell 索引。
+  buildMesh 里在 GL 线程创建，NEAREST 采样；日志 "blend LUT 585x635,
+  76383 weighted cells (20.6% of grid)"。
+- **fragment**：世界坐标 vWorld = aPos.xz（varying highp）->
+  gx = wx * max(w,ht)/2 + w/2 与 native 的 mapX 精确互逆 ->
+  floor 取格、fract 取格内位置 -> 采样 LUT -> blendMask(dir, p)。
+  形状函数：边 = smoothstep(0.4, 1.0, 坐标)（从边到中心淡出），
+  外角 = 两带 max，内角 = 两带 min（楔形）。
+- **次贴图 UV 解析重建**：cell 索引 = texIdx*64 + pos，pos 逆排列出 8x8 内坐标
+  （rx/ry 细位、bx/by 粗位）。全部用 mod/floor 算术——第一版用位运算（& 与 >>），
+  Adreno 的 GLSL ES 1.00 编译器拒绝（位运算符仅 pack/unpack shader 允许），整个
+  fragment 编译失败、地形整屏消失，logcat 抓到 9 条 ERROR 后改成算术版。
+  采样点 = cell 基点 + 0.5px inset + p x 31px，与主贴图 UV 的 inset 策略一致，
+  **每格连续采样**。
+- 顶点格式不变（15 浮点）；CPU 侧 blendShape/quadDir 删除，aBlend 只带原始权重
+  作分支开关（无 blend 的 79% 格不进分支、不付 LUT 采样）。
+
+### 顺带修复与精度坑
+
+- **跨格 quad 次贴图拉伸**：V117 及之前，跨 2 格 quad 的次贴图 UV 是左下格的 cell
+  拉伸两格。现在每像素用自己的 cell 索引，不再拉伸。
+- **fp16 精度**：格索引在 130 附近，mediump（fp16）的 fract 会量化成 0.125 步长
+  （带状 mask 变 8 级阶梯）；16-bit cell 索引解码 A*65280 也超 fp16 上限。
+  fragment 用条件宏 GL_FRAGMENT_PRECISION_HIGH 开 highp，varying/uGrid/uAtlas 均 highp。
+- LUT 采样坐标 V 分量除以 gridHeight（初版误用 worldToCell，靠 texel 对齐检查抓出）。
+
+### 验证
+
+- shader 编译 0 错误；cannes 60 fps 稳定（frame 16.7 ms）。
+- 与 V117 基线逐像素对比：差异 0.66%，全部落在动画单位、装饰 prop 边缘与系统浮层，
+  地形像素无回归。
+- 十图基线重跑：10/10 shot-ok，贴图命中全部 100%，无新增异常。

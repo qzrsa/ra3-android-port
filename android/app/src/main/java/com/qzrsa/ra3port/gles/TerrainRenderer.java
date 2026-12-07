@@ -50,6 +50,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "varying float vBlend;\n" +
             "varying vec3 vLight;\n" +
             "varying float vFogDepth;\n" +
+            "varying highp vec2 vWorld;\n" +
             "void main() {\n" +
             "  float ndl = max(dot(normalize(aNormal), normalize(uLightDir)), 0.0);\n" +
             "  vLight = uAmbient + uDiffuse * ndl;\n" +
@@ -57,14 +58,25 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "  vUV = aUV;\n" +
             "  vUVB = aUVB;\n" +
             "  vBlend = aBlend;\n" +
+            "  vWorld = aPos.xz;\n" +
             "  vFogDepth = length(aPos - uCamPos);\n" +
             "  gl_Position = uMvp * vec4(aPos, 1.0);\n" +
             "}";
 
     private static final String FRAGMENT_SHADER =
+            // highp where the device has it: the world->cell transform turns
+            // +-1 render units into a cell index near 130, and fp16 would
+            // quantise fract(gx) into 0.125 steps there - visible banding on
+            // every blend mask. The 16-bit secondary cell index also needs
+            // highp both as float (255*65280 overflows fp16) and as int.
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
             "precision mediump float;\n" +
+            "#endif\n" +
             "uniform sampler2D uTex;\n" +
             "uniform sampler2D uLut;\n" +
+            "uniform sampler2D uBlendLut;\n" +
             "uniform float uTextured;\n" +
             "uniform float uWaterMode;\n" +
             "uniform float uTime;\n" +
@@ -72,12 +84,76 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "uniform float uFogNear;\n" +
             "uniform float uFogFar;\n" +
             "uniform float uFogOn;\n" +
+            "uniform highp vec4 uGrid;\n" +
+            "uniform highp vec4 uAtlas;\n" +
             "varying vec4 vColor;\n" +
             "varying vec2 vUV;\n" +
             "varying vec2 vUVB;\n" +
             "varying float vBlend;\n" +
             "varying vec3 vLight;\n" +
             "varying float vFogDepth;\n" +
+            "varying highp vec2 vWorld;\n" +
+            // Shape of the second-texture mask inside one cell, from the
+            // BlendDirection flags. p is the position in the cell, 0..1 in map
+            // X and map Z. The names look mirrored (Left -> +X) because they
+            // are relative to the secondary-texture block, measured against
+            // the 8 neighbours at 90-96% agreement on two maps:
+            //   1 Left -> east edge   17 Right -> west edge
+            //   2 Bottom -> +Z edge   18 Top -> -Z edge
+            //  36/40/52/56 outer corners: two edge bands overlap (max)
+            //   4/20/8/24 Except* inner corners: one wedge (min)
+            // dir 0 means no recorded direction: fall back to a flat mask.
+            "float blendMask(float dir, vec2 p) {\n" +
+            "  float ex = smoothstep(0.4, 1.0, p.x);\n" +
+            "  float wx = smoothstep(0.4, 1.0, 1.0 - p.x);\n" +
+            "  float sz = smoothstep(0.4, 1.0, p.y);\n" +
+            "  float nz = smoothstep(0.4, 1.0, 1.0 - p.y);\n" +
+            "  int d = int(dir + 0.5);\n" +
+            "  if (d == 1)  return ex;\n" +
+            "  if (d == 17) return wx;\n" +
+            "  if (d == 2)  return sz;\n" +
+            "  if (d == 18) return nz;\n" +
+            "  if (d == 36) return max(ex, sz);\n" +
+            "  if (d == 40) return max(wx, sz);\n" +
+            "  if (d == 52) return max(ex, nz);\n" +
+            "  if (d == 56) return max(wx, nz);\n" +
+            "  if (d == 4)  return min(ex, sz);\n" +
+            "  if (d == 20) return min(ex, nz);\n" +
+            "  if (d == 8)  return min(wx, sz);\n" +
+            "  if (d == 24) return min(wx, nz);\n" +
+            "  return 1.0;\n" +
+            "}\n" +
+            // Secondary-texture atlas UV for one pixel. secCellF is the 16-bit
+            // cell index from the LUT: index = textureIndex * 64 + position,
+            // and the position code is a permutation of the 8x8 grid (rx/ry
+            // fine bits, bx/by coarse pair bits, cx/cy the cell inside the
+            // texture period). This mirrors the UV table native builds.
+            // p is the position inside the cell, so the secondary texture is
+            // sampled continuously across the cell - the same half-texel
+            // inset the primary UV carries, not one colour per cell.
+            // uAtlas = (texturesPerRow, textureSizePx, subCellPx, atlasWidth).
+            // All decoding is arithmetic (mod/floor): GLSL ES 1.00 fragment
+            // shaders have no bit operators (an Adreno driver rejects them),
+            // and int maths would be mediump on some devices anyway.
+            "vec2 secUv(float secCellF, vec2 p) {\n" +
+            "  highp float secCell = floor(secCellF + 0.5);\n" +
+            "  highp float texIdx = floor(secCell / 64.0);\n" +
+            "  highp float pos = secCell - texIdx * 64.0;\n" +
+            "  highp float rx = mod(pos, 2.0);\n" +
+            "  highp float ry = mod(floor(pos / 2.0), 2.0);\n" +
+            "  highp float bx = mod(floor(pos / 4.0), 4.0);\n" +
+            "  highp float by = mod(floor(pos / 16.0), 4.0);\n" +
+            "  highp float cx = bx * 2.0 + rx;\n" +
+            "  highp float cy = by * 2.0 + ry;\n" +
+            "  highp float texCol = mod(texIdx, uAtlas.x);\n" +
+            "  highp float texRow = floor(texIdx / uAtlas.x);\n" +
+            "  highp float base = uAtlas.z;\n" +
+            "  highp float inset = 0.5;\n" +
+            "  highp float span = base - 2.0 * inset;\n" +
+            "  highp float px = texCol * uAtlas.y + cx * base + inset + p.x * span;\n" +
+            "  highp float py = texRow * uAtlas.y + cy * base + inset + p.y * span;\n" +
+            "  return vec2(px / uAtlas.w, py / uAtlas.w);\n" +
+            "}\n" +
             "void main() {\n" +
             "  vec4 base;\n" +
             "  if (uWaterMode > 0.5) {\n" +
@@ -93,10 +169,25 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "    vec3 albedo = texture2D(uTex, vUV).rgb;\n" +
             "    if (vBlend > 0.001) {\n" +
             "      // Blend cells carry a second texture from the map's BlendInfo\n" +
-            "      // table. Both samples come from the same atlas, so this is one\n" +
-            "      // extra fetch, and only on the 20% of cells that have a blend.\n" +
-            "      vec3 albedoB = texture2D(uTex, vUVB).rgb;\n" +
-            "      albedo = mix(albedo, albedoB, vBlend);\n" +
+            "      // table. The LUT has one texel per map cell: R is the 6-bit\n" +
+            "      // BlendDirection, G the 8-bit weight, B/A the 16-bit secondary\n" +
+            "      // cell index. World position -> cell -> per-pixel mask, so the\n" +
+            "      // band shape and the secondary sample are exact even inside a\n" +
+            "      // quad that spans two cells.\n" +
+            "      highp float gx = vWorld.x * uGrid.z + uGrid.x;\n" +
+            "      highp float gz = vWorld.y * uGrid.z + uGrid.y;\n" +
+            "      highp vec2 cell = vec2(floor(gx), floor(gz));\n" +
+            "      vec4 lut = texture2D(uBlendLut,\n" +
+            "          vec2((cell.x + 0.5) / (uGrid.x * 2.0),\n" +
+            "               (cell.y + 0.5) / uGrid.w));\n" +
+            "      float mask = lut.g * blendMask(lut.r * 255.0,\n" +
+            "                                     vec2(fract(gx), fract(gz)));\n" +
+            "      if (mask > 0.001) {\n" +
+            "        vec3 albedoB = texture2D(uTex,\n" +
+            "            secUv(lut.b * 255.0 + lut.a * 65280.0,\n" +
+            "                  vec2(fract(gx), fract(gz)))).rgb;\n" +
+            "        albedo = mix(albedo, albedoB, min(mask, 1.0));\n" +
+            "      }\n" +
             "    }\n" +
             "    albedo *= vColor.rgb;\n" +
             "    base = vec4(albedo * vLight, vColor.a);\n" +
@@ -174,8 +265,6 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int quadGy0;
     private int quadCellsX;
     private int quadCellsY;
-    /** 6-bit BlendDirection of the current quad's anchor cell. */
-    private int quadDir;
     private volatile byte[] atlas;
     private volatile float[] tileUv;
     private volatile String[] objects;
@@ -406,6 +495,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int fogNearHandle;
     private int fogFarHandle;
     private int fogOnHandle;
+    private int blendLutHandle;
+    private int gridHandle;
+    private int atlasHandle;
+    /**
+     * Per-cell blend LUT texture: one RGBA texel per map cell, R = 6-bit
+     * BlendDirection, G = 8-bit weight, B/A = 16-bit secondary cell index.
+     * Created in {@link #buildMesh} from the data set by
+     * {@link #setTerrainBlends}; 0 means the map has no blend table (the
+     * shader still binds unit 2, sampling black which decodes to no blend).
+     */
+    private int blendLutId;
     private int textureId;
     private FloatBuffer mesh;
     /**
@@ -533,54 +633,6 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         this.blendWeights = weights;
         this.blendDirs = dirs;
         meshPending = true;
-    }
-
-    /**
-     * Spatial blend factor for one vertex from the cell's BlendDirection.
-     *
-     * <p>The retail enum names a band of the cell where the secondary texture
-     * intrudes: Left/Right/Top/Bottom are whole edges, TopLeft etc. are two
-     * edges, and ExceptTopLeft etc. are the opposite single corner. Measured
-     * against the neighbour cells on cannes and the imported PC map, the named
-     * edge matches the secondary texture 91-96% of the time. We use that to
-     * make the weight rise towards the named band and fall towards its opposite,
-     * so the six flags finally do more than set a flat average. This is still
-     * an approximation of the retail corner-mask atlas, which we do not have.
-     *
-     * @param dir  6-bit mask; bit i set when the i-th direction byte is 1
-     * @param x, y local position in the quad, 0..1 (map X and map Z)
-     * @return multiplier around 1, clamped to 0.6..1.4
-     */
-    private static float blendShape(int dir, float x, float y) {
-        // The 12 named retail values map to where the secondary tile actually
-        // appears in the 8 neighbours. Measured on cannes and the imported PC
-        // map (91-96% agreement), those bands are:
-        //   0x01 Left  -> +X    0x11 Right -> -X
-        //   0x02 Bottom-> +Z    0x12 Top   -> -Z
-        //   0x04 ExceptTopRight    -> SE   0x14 ExceptBottomRight -> NE
-        //   0x08 ExceptTopLeft     -> SW   0x18 ExceptBottomLeft  -> NW
-        //   0x24 BottomLeft -> E+S  0x28 BottomRight -> S+W
-        //   0x34 TopLeft    -> N+E  0x38 TopRight    -> N+W
-        // Store that as an (x,z) direction vector per named value.
-        float vx;
-        float vy;
-        switch (dir) {
-            case 0x01: vx =  1f; vy =  0f; break;
-            case 0x11: vx = -1f; vy =  0f; break;
-            case 0x02: vx =  0f; vy =  1f; break;
-            case 0x12: vx =  0f; vy = -1f; break;
-            case 0x04: vx =  1f; vy =  1f; break;
-            case 0x14: vx =  1f; vy = -1f; break;
-            case 0x08: vx = -1f; vy =  1f; break;
-            case 0x18: vx = -1f; vy = -1f; break;
-            case 0x24: vx =  1f; vy =  1f; break;
-            case 0x28: vx = -1f; vy =  1f; break;
-            case 0x34: vx =  1f; vy = -1f; break;
-            case 0x38: vx = -1f; vy = -1f; break;
-            default:   return 1f;
-        }
-        final float d = vx * (x - 0.5f) + vy * (y - 0.5f);
-        return 1f + 0.8f * Math.max(-1f, Math.min(1f, d));
     }
 
     /**
@@ -1383,6 +1435,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         fogNearHandle = GLES20.glGetUniformLocation(program, "uFogNear");
         fogFarHandle = GLES20.glGetUniformLocation(program, "uFogFar");
         fogOnHandle = GLES20.glGetUniformLocation(program, "uFogOn");
+        blendLutHandle = GLES20.glGetUniformLocation(program, "uBlendLut");
+        gridHandle = GLES20.glGetUniformLocation(program, "uGrid");
+        atlasHandle = GLES20.glGetUniformLocation(program, "uAtlas");
         status = "GL ready";
     }
 
@@ -1619,6 +1674,51 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
                     waterLutWidth, waterLutHeight, 0, GLES20.GL_RGBA,
                     GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(lut));
+        }
+
+        // Per-cell blend LUT: one RGBA texel per map cell, read back per pixel
+        // by the fragment shader (R = 6-bit BlendDirection, G = 8-bit weight,
+        // B/A = 16-bit secondary cell index). Built on the GL thread here
+        // because that is where the texture units live; setTerrainBlends may
+        // have run before or after this mesh build, so the data is read
+        // straight from the volatile fields. A cell index beyond the UV table
+        // is clipped, matching what emitQuad does for its vertex attribute.
+        final byte[] dirs = blendDirs;
+        final byte[] wts = blendWeights;
+        final short[] secs = blendTiles;
+        final int uvEntries = uv != null ? uv.length / 2 : 0;
+        if (dirs != null && wts != null && secs != null
+                && dirs.length >= w * ht && wts.length >= w * ht
+                && secs.length >= w * ht && uvEntries > 0) {
+            final ByteBuffer px = ByteBuffer
+                    .allocateDirect(w * ht * 4).order(ByteOrder.nativeOrder());
+            for (int i = 0, n = w * ht; i < n; ++i) {
+                final int sec = Math.min(secs[i] & 0xffff, uvEntries - 1);
+                px.put((byte) (dirs[i] & 0x3f));
+                px.put(wts[i]);
+                px.put((byte) (sec & 0xff));
+                px.put((byte) ((sec >> 8) & 0xff));
+            }
+            px.position(0);
+            if (blendLutId != 0) GLES20.glDeleteTextures(1, new int[]{blendLutId}, 0);
+            final int[] ids = new int[1];
+            GLES20.glGenTextures(1, ids, 0);
+            blendLutId = ids[0];
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blendLutId);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                    GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                    GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    GLES20.GL_NEAREST);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                    GLES20.GL_NEAREST);
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                    w, ht, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
+            final int blendCells = countBlendCells(wts, w * ht);
+            Log.i("ra3port", String.format(Locale.US,
+                    "blend LUT %dx%d, %d weighted cells (%.1f%% of grid)",
+                    w, ht, blendCells, 100f * blendCells / Math.max(1, w * ht)));
         }
 
         // The water plane has to be decided before the objects are stood on the
@@ -2723,8 +2823,6 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         quadGy0 = gy0;
         quadCellsX = Math.max(1, gx1 - gx0);
         quadCellsY = Math.max(1, gy1 - gy0);
-        quadDir = blendDirs != null && idx < blendDirs.length
-                ? (blendDirs[idx] & 0x3f) : 0;
         // tileValue = position + 64 * textureIndex, verified on all 371475 cells
         // of cannes. The low 6 bits are a positional code, not a cell index: the
         // texture's 256px sheet is laid over an 8x8 cell period (32px per cell)
@@ -2794,15 +2892,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // emitQuadInner and read by every vertex of it.
         final float uB = quadUvB[0];
         final float vB = quadUvB[1];
-        // Vary the weight across the quad: the BlendDirection says which edge
-        // the second texture intrudes from, so corners on that edge lean more
-        // towards it and the opposite corners stay on the primary. Without
-        // this the whole quad gets one flat average, losing the shape entirely.
-        final float lx = (gx - quadGx0) / (float) quadCellsX;
-        final float ly = (gy - quadGy0) / (float) quadCellsY;
-        final float blend = quadBlend > 0f && quadDir != 0
-                ? Math.min(1f, Math.max(0f, quadBlend * blendShape(quadDir, lx, ly)))
-                : quadBlend;
+        // The weight itself is now resolved per pixel by the fragment shader
+        // (blend LUT + BlendDirection mask); the vertex only carries the raw
+        // average so quads without any blend skip the whole branch.
+        final float blend = quadBlend;
         final int xm = Math.max(0, gx - 1);
         final int xp = Math.min(w - 1, gx + 1);
         final int ym = Math.max(0, gy - 1);
@@ -2872,6 +2965,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static float smoothstep(float edge0, float edge1, float x) {
         final float t = Math.max(0f, Math.min(1f, (x - edge0) / (edge1 - edge0)));
         return t * t * (3f - 2f * t);
+    }
+
+    private static int countBlendCells(byte[] wts, int n) {
+        int c = 0;
+        for (int i = 0; i < n && i < wts.length; ++i) {
+            if ((wts[i] & 0xff) > 0) ++c;
+        }
+        return c;
     }
 
     /**
@@ -9414,6 +9515,27 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glUniform1i(lutHandle, 1);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waterLutId);
+        // Per-cell blend LUT on unit 2. uGrid = (w/2, ht/2, max(w,ht)/2, ht):
+        // world -> cell is world * max(w,ht)/2 + half, and the sampler divides
+        // by the grid span to land on the texel centre. uAtlas carries the
+        // atlas layout the shader needs to turn the 16-bit secondary cell
+        // index into a UV: (texturesPerRow, textureSizePx, subCellPx,
+        // atlasWidth). No blend LUT yet (a map without a BlendInfo table)
+        // binds unit 2 anyway - black decodes to dir 0 / weight 0 / sec 0.
+        if (blendLutHandle != -1 && gridHandle != -1 && atlasHandle != -1) {
+            final int wG = Math.max(1, gridWidth);
+            final int htG = Math.max(1, gridHeight);
+            GLES20.glUniform1i(blendLutHandle, 2);
+            GLES20.glUniform4f(gridHandle,
+                    wG / 2f, htG / 2f, Math.max(wG, htG) / 2f, htG);
+            GLES20.glUniform4f(atlasHandle,
+                    atlasWidth > 0 ? atlasWidth / (8f * TILE_PX) : 1f,
+                    8f * TILE_PX, TILE_PX,
+                    atlasWidth > 0 ? atlasWidth : 1f);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blendLutId);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         // --- terrain -------------------------------------------------------
         final long tTerrain = System.nanoTime();

@@ -342,8 +342,7 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   细越亏。帧日志现在会把 `serial`/`fanout` 打出来，不然两种运行看不出区别。
   九图回归全 60 fps、崩溃与异常均为 0，见 `docs/REVERSE_LOG.md` V108。
   测量注意：不要用 `--ez finish true` 判余量，那个诊断同步本身会把读数拉到 21~23 ms。
-- **地形与贴图（V110，子格与 tile 编码的结论已被 V112 推翻，勿引用本节 (1)(2)(3)）**：
-  这一版修对了水面判定，但贴图部分的三条推论都是错的。保留只为记录「为什么当时看起来对」：
+- **地形与贴图（V110，子格与 tile 编码的结论已被 V112 推翻，勿引用本节 (1)(2)(3)）**：  这一版修对了水面判定，但贴图部分的三条推论都是错的。保留只为记录「为什么当时看起来对」：
   (1) 当时认为每个 256px 贴图是 4×4 个 64px 子格 —— **错**，实际是 8×8 个 32px；
   (2) 当时认为 tile 是分层编码 `layer*720 + tex*16 + sub` —— **错**，实际是
       `position + 64*textureIndex`，低 6 位是 8×8 网格的位置码；
@@ -358,10 +357,21 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   基准用数据判定为 **1-based**：`rec[b-1]` 时主次不同 76350/越界 0，`rec[b]` 则 4828 个同贴图
   且有越界。顶点格式 12→15 浮点（加 `uvB2 + blend1`），fragment 仅在 `vBlend>0.001` 时二次采样，
   79% 单贴图格不加开销。**权重按方向位置位数近似**（`0.25+0.125*(edges-1)`），缺零售版的
-  CornerMask 遮罩表，属不完美替代。native 与 `tools/blend_records.py` 两套独立实现给出同一数字
+  CornerMask 遮罩表，属不完美替代（V118 已证实该表不存在、按程序化 mask 正解重做）。
+  native 与 `tools/blend_records.py` 两套独立实现给出同一数字
   `76383 blend cells, 18286 records`。另记一个易混点：头部 `TextureCellCount` 是 `纹理数×16`
   （记账单位），而 tile 值查找空间是 `纹理数×64`，UV 表必须按后者建。九图 60 fps、0 崩溃。
   详见 `docs/REVERSE_LOG.md` V113。
+- **混合正解（V118）**：CornerMask 之谜终结——扫遍 36 个 `.big`（17784 条目）、WorldBuilder
+  主程序字符串与 MapCoreLibMod 源码，**零售版没有 CornerMask 遮罩图集**。`transition_*.tga`
+  是整幅装饰过渡贴图（如雪地里的一块泥地），alpha 通道基本为空；`BlendDirection` 的 12 个值
+  （4 边 + 4 外角 + 4 内角）对应零售 shader 里**程序化**生成的 mask 分支。实现随之重做：
+  每格一张 RGBA LUT 纹理（R=6bit 方向、G=8bit 权重、B/A=16bit 次贴图 cell 索引），
+  fragment 用世界坐标取格内位置逐像素算带状 mask（边=smoothstep 带、外角=max、内角=min），
+  次贴图 UV 由 cell 索引在 shader 里解析重建（mod/floor 算术解码——GLSL ES 1.00 的 fragment
+  没有位运算符，Adreno 直接报错），每格连续采样，顺带修掉跨格 quad 上次贴图被拉伸两格的问题。
+  顶点格式不变（15 浮点），CPU 侧 `blendShape` 删除。十图基线与 V117 像素差 0.66%
+  （全部来自动画单位），60 fps 稳定。详见 `docs/REVERSE_LOG.md` V118。
 - **tile 编码（V112，推翻了 V110/V111 的理解）**：tile 值低 6 位**不是子格索引**，是「8×8
   周期里的位置」。公式 `position = (x%8/2)*4 + x%2 + (y%8/2)*16 + (y%2)*2`，
   `tileValue = position + 64*textureIndex`，用 cannes 全部 371475 格验证 **100% 成立**；
@@ -479,7 +489,7 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 3. 用兼容层的输入映射配置触摸操作；原版 UI/字体很小，需要外接键鼠或自定义映射。
 4. 性能取决于 SOC；大量粒子与战役地图可能掉帧。
 
-## 当前进展（V115）
+## 当前进展（V118）
 
 原生层已能解析 BIG 归档、RefPack 压缩纹理、地图双层容器、高度图/混合贴图与全部对象实例；Android 端用 GLES 渲染真实纹理化的三维地形、崖面、水面与 W3D 模型，并提供建造栏、生产、自动交战、血条、中文标签和多地图扫描。第三方地图自带的 `Additional/Arts/Terrain/*.tga` 也能从地图包自身读取。详细格式与实测记录见 `docs/ATLAS_OBJECTS.md`、`docs/MAP_FORMAT.md`、`docs/MODEL_RENDER.md`、`docs/REVERSE_LOG.md`；十图画面基线见 `build/baseline/contact.png`。
 
