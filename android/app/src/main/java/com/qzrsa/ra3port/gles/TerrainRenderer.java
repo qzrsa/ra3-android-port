@@ -427,6 +427,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private FloatBuffer boxes;
     private ShortBuffer boxIndices;
     private FloatBuffer waterQuad;
+    /** Vertex count of {@link #waterQuad}; a standing area need not be a quad. */
+    private int waterVertexCount;
     /**
      * Standing water polygons from the map, one {@code Object[]} per area:
      * height, point count, then x/z pairs in map world units, then the type
@@ -2054,6 +2056,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Translucent water plane, only when the map really has water above the sea floor. */
     private void buildWater(int min, float span, int w, int ht) {
         waterQuad = null;
+        waterVertexCount = 0;
         // Area-based water comes first and stands on its own: a map that
         // describes its sea as polygons must not fall through to the global
         // plane below, because that plane is exactly what drowned cannes.
@@ -2103,14 +2106,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float y = mapY(level) - 0.001f;
         final float x0 = mapX(0, w, ht), x1 = mapX(w - 1, w, ht);
         final float z0 = mapZ(0, w, ht), z1 = mapZ(ht - 1, w, ht);
+        // Same 15-float layout as the ground: uvB and blend are zero because
+        // water is drawn untextured, but the stride must match the shader.
         final float[] quad = {
-                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f,
-                x1, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f,
-                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f,
-                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f,
-                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f,
-                x0, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f,
+                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x1, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x0, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
         };
+        waterVertexCount = 6;
         waterQuad = ByteBuffer.allocateDirect(quad.length * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
         waterQuad.put(quad).position(0);
@@ -2130,7 +2136,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * plane only covers the polygon instead of the entire map.
      */
     private void buildWaterAreas(int w, int ht) {
-        final int floatCount = 12;
+        final int floatCount = FLOATS_PER_VERTEX;
         int tris = 0;
         for (Object[] area : waterAreas) {
             if (area == null) continue;
@@ -2165,11 +2171,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
         if (drawn == 0) return;
+        waterVertexCount = at / floatCount;
         waterQuad = ByteBuffer.allocateDirect(at * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
         waterQuad.put(buf, 0, at).position(0);
         Log.i("ra3port", "water: " + waterAreas.length + " area(s), "
-                + drawn + " tris");
+                + drawn + " tris, " + waterVertexCount + " verts");
     }
 
     private int putWaterVertex(float[] out, int at, float x, float y, float z) {
@@ -2185,6 +2192,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         out[at++] = 0f;
         out[at++] = 1f;
         out[at++] = 0f;
+        out[at++] = 0f;  // uvB
+        out[at++] = 0f;
+        out[at++] = 0f;  // blend
         return at;
     }
 
@@ -9375,7 +9385,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
             GLES20.glDepthMask(false);
             bindVertexLayout(waterQuad, 0);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, waterVertexCount);
             GLES20.glDepthMask(true);
             GLES20.glDisable(GLES20.GL_BLEND);
         }
