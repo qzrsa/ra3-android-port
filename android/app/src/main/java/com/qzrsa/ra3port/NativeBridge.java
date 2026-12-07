@@ -43,6 +43,14 @@ public final class NativeBridge {
 
     public static native short[] nativeTerrainTiles(String mapBig, String mapName, String terrainBig);
 
+    /**
+     * The map's terrain texture names, in atlas order. Tile values are
+     * {@code textureIndex * 64 + subCell}, so a name is what lets the renderer
+     * say "this steep cell should use the gravel texture" without hardcoding a
+     * tile number that differs from map to map.
+     */
+    public static native String[] nativeTerrainTextureNames(String mapBig, String mapName, String terrainBig);
+
     public static native int[] nativeTerrainAtlasSize(String mapBig, String mapName, String terrainBig);
 
     public static native byte[] nativeTerrainAtlas(String mapBig, String mapName, String terrainBig);

@@ -81,6 +81,15 @@ struct TerrainData {
     std::vector<float> tile_v;          // normalized atlas V per blend cell
     std::vector<uint32_t> cell_starts;  // first cell of each named texture
     std::vector<uint32_t> cell_counts;  // cell count of each named texture
+    /**
+     * One line about where the textures came from: `tex 23/23 from
+     * Terrain.big`, plus every name that only matched under a different one
+     * (`Asphalt05=tmisc_asphalt05.tga(suffix)`) and every name that did not
+     * match at all. A palette-filled texture is a hole in the ground, so the
+     * count belongs in the log rather than in a screenshot someone has to
+     * recognise.
+     */
+    std::string texture_note;
     std::string error;
 };
 

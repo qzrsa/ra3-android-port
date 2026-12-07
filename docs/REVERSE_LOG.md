@@ -6907,3 +6907,100 @@ Java 内存拷进显存」。
 
 证据：`docs/v104_near_on/off.png`（地形剔除 A/B）、`docs/v104_wide_on/off.png`、
 `docs/v104_mid_on/off.png`（姿态冻结 A/B，固定动画第 5 帧）。
+
+## V105 — 崖面那条「紫带」不是崖面，是四张没加载的沥青贴图
+
+V102 把 `tutorial_advanced` 北缘那条淡紫带诊断成「陡坡上的地面贴图被沿坡拉直」，
+并登记为「按坡度换贴图或压暗」。这一版先去量坡度，量出来才发现判断是错的。
+
+### 1. 先量坡度：那条带根本不陡
+
+在 `buildMesh` 里给每个 quad 记一个 `1 - normal.y` 直方图：
+
+```
+terrain slope: 32041 quads - flat 96.5% gentle 1.2% steep 1.9% wall 0.4%
+```
+
+淡紫带占了画面很大一块，可全图只有 2.3% 的 quad 是陡的。把机位拉到那条带跟前
+（`--es lookat "-0.55,-0.6" --ef camdist 0.18`）放大看：**紫色区域是水平的、没有
+任何贴图细节**，边界是阶梯状但那是高度场的台阶，不是崖面的坡度。所以它不是「被
+拉长的贴图」，是一块**纯色地砖**。
+
+### 2. 纯色从哪来：按名字查贴图
+
+建图时数每个图集块被多少格用到、块内亮度标准差多少（`logTileStats`），每块只占
+1.0%，这张图 23 张纹理各 64 个 sub-cell，用得确实很散，统计本身没结论。换一条路：
+**查贴图在不在 Terrain.big 里**（`tools/terrain_tex_map.py`）：
+
+```
+[ 4] Asphalt05         MISSING -> palette
+[ 5] Asphalt02         MISSING -> palette
+[ 7] Pavement_Geneva02 MISSING -> palette
+[22] Asphalt03         MISSING -> palette
+```
+
+四张，覆盖 8 554 格 = 全图 6.6% 的格子。它们掉进 `palette_color()` 的兜底分支，
+而这条分支对认不出类别的名字给的是 **FNV 哈希出来的浅色**——于是「沥青」变成了
+淡紫。名字认不出有两层原因：
+
+- `Asphalt05` 在包里叫 `art\terrain\tmisc_asphalt05.tga`（多了 `misc_` 前缀）；
+- `Pavement_Geneva02` 在包里叫 `tpave_geneva02.tga`（`pavement` 缩成 `pave`）。
+
+### 3. 修法：两条改名规则 + 兜底色
+
+`find_terrain_tga` 原来是「归一化完全相同 / 加一个 `t` 前缀 / 同族首尾数字不同」。
+现在加了两条，且都要求唯一命中：
+
+1. **后缀命中**：包里的名字以地图里的名字结尾（`tmisc_asphalt05` ⊃ `asphalt05`），
+   且必须只有一个候选（`05` 单独会撞上一串族名）；
+2. **`pavement` → `pave` 改写**：`Pavement_Geneva02` → `pavegeneva02`。
+
+兜底颜色也从「哈希浅色」换成中性土灰 (124,118,106)，并打 `missing: …`。理由很直接：
+一块淡紫看着像「有意的地砖」，一块土灰看着像「缺了」，而缺了的事实写在日志里。
+
+修完九张图的命中率：
+
+| 地图 | 纹理 | 命中 | 靠改名/同族 |
+| --- | --- | --- | --- |
+| tutorial_controls | 18 | 18 | Heidel09(alias)、Gibraltar5(family) |
+| tutorial_basebuilding | 30 | 30 | Heidel09(alias)、SteelDeck01(suffix) |
+| tutorial_unitfunctions | 30 | 30 | CapeCod01(alias)、Asphalt02(suffix) |
+| tutorial_advanced | 23 | 23 | Asphalt05/02/03(suffix)、Geneva02(alias) |
+| tutorial_protocols | 34 | 34 | Gibraltar1/2/3(family) |
+| tutorial_aicommander | 28 | 28 | — |
+| cannes | 45 | 45 | Amsterdam03、Heidel07、Geneva01(alias) |
+| s01_leningrad | 40 | 40 | Geneva01/05(alias)、Asphalt01(suffix) |
+| mp_2_black1b | 46 | 46 | SteelDeck01(suffix) |
+
+### 4. 顺手把陡坡的贴图也换了
+
+淡紫带解决之后，`tutorial_aicommander` 中部那道真正的崖壁还在：近垂直的 quad 顶着
+脚下那张草皮贴图，被沿坡拉成竖条纹。地图自己通常带岩石/砾石/崖壁贴图，所以：
+
+- 坡度 `1 - normal.y > 0.38`（约 70°）的 quad 改用按名字找到的第一张
+  `cliff/rock/stone/gravel/boulder/rubble` 纹理，**保留原 cell 的 sub-cell**
+  （否则整面墙会平铺同一个 32 px 方块）；
+- 找不到这类贴图的地图（`tutorial_controls`、`tutorial_aicommander`）退回按坡度
+  压暗 + 去饱和，`1 - normal.y` 在 0.25~0.62 之间线性淡入。
+
+实测各图换贴图的 quad 占比：cannes 1.6%、s01 3.2%（那确实是真的 `Cliff_CapeCod01`）、
+mp_2 2.1%、advanced 0.4%、aicommander 0 张（退回着色）。`--ez nocliffshade true`
+把换贴图与着色一起关掉做 A/B。
+
+### 5. 代价
+
+顶点数、绘制次数、shader 一概没动，只有图集内容变了。cannes 整图机位（`--ez finish`）
+**19.3 ms（52 fps）**，与 V104 的 19.5~21.2 ms 同档；`res 0.25` 仍是 16.7 ms。
+建图时多一次「数块 + 查名」，实测在解码线程里看不出来。九图回归全部 60 fps。
+
+证据：`docs/v105_adv_on.png`（修复前）、`docs/v105_adv_tex.png`（修复后，同一机位）、
+`docs/v105_tex_pair.png`（上：修复前 下：修复后）、`docs/v105_cannes.png`、
+`docs/v105_cliff_pair.png`（aicommander 崖壁 关/开着色）。
+
+### 6. 剩下的
+
+- 阶梯边界还在：2 格一个 quad，高度台阶就是 2 格宽的斜条，这是网格步长 `step=2`
+  的直接结果，要更细就得把顶点数翻倍；
+- 崖面贴图仍是被沿坡拉长的（换的只是「拉长的草」变成「拉长的砾石」），真正的崖面
+  需要独立投影，属于下一档；
+- 填充仍是整图 19 ms 里最大的一块。

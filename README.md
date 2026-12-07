@@ -304,6 +304,18 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   帧率日志里 `held=190/190` 是「用冻结姿态的实例数 / 其中从显存画的实例数」。
   整图机位 33.5 ms（30 fps）→ 19.5~21.2 ms（47~51 fps），默认近景 `held=0`
   不受影响，见 `docs/REVERSE_LOG.md` V104。
+- 地形贴图对账：建图时打一行 `terrain tiles: 1342 of 1472 blocks used, 12 flat
+  covering 0.8% of cells`，以及一行 `tex 23/23 from Terrain.big …`。前者数「图集块里
+  有多少是纯色的」——纯色块意味着这块贴图没加载、被调色板颜色填了（V105 之前
+  `tutorial_advanced` 北缘那片淡紫平台就是四张沥青贴图掉进这条分支）；后者逐个列出
+  靠改名匹配到的贴图，例如 `Asphalt05=tmisc_asphalt05.tga(suffix)`。
+  实测九张图现在 100% 命中，见 `docs/REVERSE_LOG.md` V105。
+- 陡坡换崖面贴图：一格高度台阶在 2 格宽的 quad 上会变成近垂直的面，原来画的是脚下
+  那张地面贴图、被沿坡拉长成条纹。现在坡度 `1 - normal.y` 超过 0.62（约 70°）的 quad
+  改用这张地图自己的岩石/砾石/崖壁贴图（按 `cliff → rock → stone → gravel → boulder
+  → rubble` 找名字，保留原 cell 的 sub-cell）。日志 `cliff texture: Gravel_Yucatan01
+  base=192 on 124 quads (0.4%)`。没有这类贴图的地图（如 `tutorial_aicommander`）退回
+  按坡度压暗去饱和的着色。`--ez nocliffshade true` 把这两件事一起关掉做 A/B。
 
 ### 建造栏（可造、扣钱、出货）
 

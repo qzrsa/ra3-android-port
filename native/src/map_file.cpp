@@ -164,16 +164,18 @@ std::array<uint8_t, 3> palette_color(const std::string& name) {
         return {{221, 230, 234}};
     }
     if (lower.find("rock") != std::string::npos) return {{126, 121, 113}};
+    if (lower.find("asphalt") != std::string::npos) return {{96, 96, 98}};
     if (lower.find("pavement") != std::string::npos ||
+        lower.find("pave") != std::string::npos ||
         lower.find("concrete") != std::string::npos ||
         lower.find("road") != std::string::npos) {
         return {{150, 148, 140}};
     }
-    uint32_t hash = 2166136261u;
-    for (char c : name) hash = (hash ^ static_cast<uint8_t>(c)) * 16777619u;
-    return {{static_cast<uint8_t>(80 + hash % 120),
-             static_cast<uint8_t>(80 + (hash >> 8) % 120),
-             static_cast<uint8_t>(80 + (hash >> 16) % 120)}};
+    // Unknown names used to get a hash-derived pastel, which looked like a
+    // deliberate tile: the lavender shelf on `tutorial_advanced` was four
+    // asphalt textures that had fallen through to this branch. A neutral
+    // ground colour makes a miss look like a miss, and the log names it.
+    return {{124, 118, 106}};
 }
 
 std::string normalized_name(const std::string& name) {
@@ -184,11 +186,38 @@ std::string normalized_name(const std::string& name) {
     return out;
 }
 
-/** Find a terrain TGA by comparing normalized stems (with optional 't' prefix). */
-const BigEntry* find_terrain_tga(const BigArchive& big, const std::string& name) {
+/**
+ * Find a terrain TGA by comparing normalized stems.
+ *
+ * <p>The names in a map and the names in `Terrain.big` disagree in two ways,
+ * and both of them used to end in the palette fallback - which for a name the
+ * palette cannot classify is a hash-derived pastel, so the miss was invisible
+ * as a bug and visible only as a lavender shelf on the map:
+ *
+ *   - a family prefix: the map says `Asphalt05`, the archive holds
+ *     `art\terrain\tmisc_asphalt05.tga`
+ *   - a long-form family word: the map says `Pavement_Geneva02`, the archive
+ *     holds `tpave_geneva02.tga`
+ *
+ * <p>So: exact first (with or without the 't' prefix), then a unique suffix
+ * match, then the `pavement`/`pave` respelling, then the same-family sibling
+ * that the old code already had. `how` reports which rule answered, so the
+ * atlas can be audited from the log instead of by eye.
+ */
+const BigEntry* find_terrain_tga(const BigArchive& big, const std::string& name,
+                                 std::string* how) {
     const std::string want = normalized_name(name);
+    if (how) how->clear();
     if (want.empty()) return nullptr;
     const BigEntry* family = nullptr;
+    const BigEntry* suffix = nullptr;
+    int suffix_hits = 0;
+    // Alias for the long form: Pavement_Geneva02 in the map is tpave_geneva02
+    // in the archive, and the same is true of Pavement_Yucatan01.
+    std::string alias = want;
+    const std::string long_word = "pavement";
+    const size_t lw = alias.find(long_word);
+    if (lw != std::string::npos) alias.replace(lw, long_word.size(), "pave");
     // Two textures referenced by the tutorial map (Pavement_Heidel09,
     // Pavement_Gibraltar5) are absent from the retail Terrain.big, so remember a
     // same-family sibling (shared prefix without the trailing digits) as fallback.
@@ -204,7 +233,22 @@ const BigEntry* find_terrain_tga(const BigArchive& big, const std::string& name)
                                      ? path : path.substr(slash + 1);
         if (base.size() < 5 || base.substr(base.size() - 4) != ".tga") continue;
         const std::string stem = normalized_name(base.substr(0, base.size() - 4));
-        if (stem == want || stem == "t" + want) return &entry;
+        if (stem == want || stem == "t" + want) {
+            if (how) *how = "exact";
+            return &entry;
+        }
+        if (!alias.empty() && (stem == alias || stem == "t" + alias)) {
+            if (how) *how = "alias";
+            return &entry;
+        }
+        // An archive name like `tmisc_asphalt05` ends with the map's own name;
+        // only trust it when exactly one entry answers, because `05` alone
+        // would match a dozen families.
+        if (stem.size() > want.size() && stem.compare(stem.size() - want.size(),
+                                                      want.size(), want) == 0) {
+            suffix = &entry;
+            ++suffix_hits;
+        }
         if (!family && prefix.size() > 6) {
             const std::string with_t = "t" + prefix;
             if (stem.rfind(prefix, 0) == 0 || stem.rfind(with_t, 0) == 0) {
@@ -212,7 +256,16 @@ const BigEntry* find_terrain_tga(const BigArchive& big, const std::string& name)
             }
         }
     }
-    return family;
+    if (suffix && suffix_hits == 1) {
+        if (how) *how = "suffix";
+        return suffix;
+    }
+    if (family) {
+        if (how) *how = "family";
+        return family;
+    }
+    if (how) *how = "missing";
+    return nullptr;
 }
 
 std::vector<uint8_t> decode_texture(const std::vector<uint8_t>& packed) {
@@ -357,19 +410,35 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             catch (const std::exception&) { terrain.reset(); }
         }
         const size_t atlas_row_bytes = static_cast<size_t>(out.atlas_width) * 4;
+        int matched = 0;
+        int missing = 0;
+        std::string aliases;
         for (size_t i = 0; i < out.texture_names.size(); ++i) {
             const auto& name = out.texture_names[i];
             std::array<uint8_t, 3> color = palette_color(name);
             std::vector<uint8_t> pixels;
+            std::string how;
             if (terrain) {
-                if (const BigEntry* e = find_terrain_tga(*terrain, name)) {
+                if (const BigEntry* e = find_terrain_tga(*terrain, name, &how)) {
                     try {
                         pixels = decode_texture(terrain->read(*e));
                         if (pixels.size() != tex_size * tex_size * 4u) pixels.clear();
                     } catch (const std::exception&) {
                         pixels.clear();
                     }
+                    if (!pixels.empty()) {
+                        ++matched;
+                        if (how != "exact") {
+                            aliases += " " + name + "=" + e->name.substr(
+                                e->name.find_last_of("\\/") + 1) + "(" + how + ")";
+                        }
+                    }
                 }
+            }
+            if (pixels.empty()) {
+                ++missing;
+                if (missing == 1) out.texture_note = "missing:";
+                if (missing <= 6) out.texture_note += " " + name;
             }
             if (!pixels.empty()) {
                 const auto sampled = average_rgba(pixels);
@@ -395,6 +464,17 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                                 tex_size * 4);
                 }
             }
+        }
+
+        // One line per map: how many of its textures came out of the archive,
+        // and which ones had to be found under another name. A palette-filled
+        // texture is a hole in the ground, so the count belongs in the log.
+        {
+            char head[128];
+            std::snprintf(head, sizeof(head), "tex %d/%d from Terrain.big",
+                          matched, static_cast<int>(out.texture_names.size()));
+            out.texture_note = std::string(head) + aliases +
+                (out.texture_note.empty() ? "" : " " + out.texture_note);
         }
 
         // Expose the top-left UV of every tile value so the renderer can map a

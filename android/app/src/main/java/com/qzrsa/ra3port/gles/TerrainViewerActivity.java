@@ -645,6 +645,10 @@ public class TerrainViewerActivity extends Activity {
         // `--ez noterraincull true` draws every ground chunk, for the A/B that
         // proves the chunks leave no hole behind.
         renderer.setTerrainCull(!getIntent().getBooleanExtra("noterraincull", false));
+        // `--ez nocliffshade true` leaves the ground untinted, which is the A/B
+        // for the slope shading: same vertices, same draws, only the colour
+        // attribute differs.
+        renderer.setCliffShade(!getIntent().getBooleanExtra("nocliffshade", false));
         // `--ez nofarpose true` keeps re-skinning units that are only a few
         // pixels tall, the way it was before their poses were held.
         renderer.setFreezeFarPoses(!getIntent().getBooleanExtra("nofarpose", false));
@@ -1682,6 +1686,7 @@ public class TerrainViewerActivity extends Activity {
                 final float[] tileUv;
                 final String[] objects;
                 final String[] waypoints;
+                final String[] texNames;
                 synchronized (NativeBridge.TERRAIN_LOCK) {
                     summary = NativeBridge.nativeTerrainInfo(bigPath, finalMapName, finalTerrainBig);
                     Log.i(TAG, summary);
@@ -1699,6 +1704,8 @@ public class TerrainViewerActivity extends Activity {
                     atlas = NativeBridge.nativeTerrainAtlas(
                             bigPath, finalMapName, finalTerrainBig);
                     tileUv = NativeBridge.nativeTerrainTileUV(
+                            bigPath, finalMapName, finalTerrainBig);
+                    texNames = NativeBridge.nativeTerrainTextureNames(
                             bigPath, finalMapName, finalTerrainBig);
                     objects = NativeBridge.nativeMapObjects(bigPath, finalMapName);
                     waypoints = NativeBridge.nativeMapWaypoints(bigPath, finalMapName);
@@ -1725,6 +1732,7 @@ public class TerrainViewerActivity extends Activity {
                 final String packText = loadModelPack(finalModelPack);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
+                if (texNames != null) renderer.setTerrainTextureNames(texNames);
                 // Spawn points are map data, not a guess: the waypoint objects
                 // named Player_N_Start say where each seat opens. Handing them
                 // over before the first base is delivered is what lets the

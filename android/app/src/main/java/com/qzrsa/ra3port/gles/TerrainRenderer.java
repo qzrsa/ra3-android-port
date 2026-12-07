@@ -90,6 +90,14 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * them instead of paying for the whole map every frame.
      */
     private static final int TERRAIN_CHUNK_QUADS = 32;
+    /**
+     * Where a slope starts reading as a cliff, measured as {@code 1 - normal.y}:
+     * 0.25 is about 45 degrees (tile already stretched, still a lawn) and 0.62
+     * about 70 degrees (a wall). In between the tint eases in, so a bank fades
+     * from grass to dirt instead of switching at an edge.
+     */
+    private static final float CLIFF_SOFT = 0.25f;
+    private static final float CLIFF_HARD = 0.62f;
 
     /** Cap on how many health bars a box selection may draw. */
     private static final int MAX_HP_BARS = 48;
@@ -331,6 +339,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private float[] terrainChunkSphere = new float[0];   // cx, cy, cz, radius
     private final float[] terrainPlanes = new float[24];
     private boolean terrainCull = true;
+    private boolean cliffShade = true;
+    private String[] terrainTextureNames;
+    /** Atlas base of the map's steep-cell texture, or -1 when it has none. */
+    private int cliffTileBase = -1;
+    private String cliffTileName;
+    private int cliffQuads;
     private int terrainChunksDrawn;
     private int terrainVertsDrawn;
     private FloatBuffer boxes;
@@ -381,6 +395,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         java.util.Arrays.fill(aiOrderX, Float.NaN);
         java.util.Arrays.fill(aiOrderZ, Float.NaN);
         this.meshPending = true;
+    }
+
+    /**
+     * Hands over the map's terrain texture names, in atlas order.
+     *
+     * <p>Tile values are {@code textureIndex * 64 + subCell}, so names are the
+     * only stable way to find "the gravel texture" on a map that numbers its
+     * textures differently. Called before the mesh is built, because the answer
+     * decides what a steep cell draws.
+     */
+    public void setTerrainTextureNames(String[] names) {
+        terrainTextureNames = names;
+        meshPending = true;
     }
 
     /**
@@ -1224,6 +1251,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         terrainChunkFirst = new int[chunkTotal];
         terrainChunkCount = new int[chunkTotal];
         terrainChunkSphere = new float[chunkTotal * 4];
+        int flatQuads = 0, gentleQuads = 0, steepQuads = 0, wallQuads = 0;
+        // A near-vertical cell carrying the ground tile reads as a lawn stood
+        // on edge: the tile is stretched along the slope and its colour is
+        // wrong for a wall. Most maps ship a gravel or rock texture, and
+        // gravel stretched along a slope still reads as rock, so steep cells
+        // borrow it. Which texture that is differs per map, which is why this
+        // asks for the names rather than a tile number.
+        cliffTileBase = cliffShade ? pickCliffTile(uv) : -1;
+        cliffQuads = 0;
         int chunk = 0;
         for (int by = 0; by < rows; by += TERRAIN_CHUNK_QUADS) {
             final int yEnd = Math.min(rows, by + TERRAIN_CHUNK_QUADS);
@@ -1237,8 +1273,26 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                         final int gx0 = x * step;
                         final int gx1 = Math.min(w - 1, gx0 + step);
                         final int idx = gy0 * w + gx0;
-                        final int cell = t != null && t[idx] >= 0 && t[idx] < uv.length / 2
+                        // Slope first: it decides both the histogram band and
+                        // whether this quad draws the cliff texture.
+                        final float y00 = mapY(h[gy0 * w + gx0] & 0xffff);
+                        final float gdx = (mapY(h[gy0 * w + gx1] & 0xffff) - y00)
+                                / Math.max(mapX(gx1, w, ht) - mapX(gx0, w, ht), 1e-6f);
+                        final float gdz = (mapY(h[gy1 * w + gx0] & 0xffff) - y00)
+                                / Math.max(mapZ(gy1, w, ht) - mapZ(gy0, w, ht), 1e-6f);
+                        final float qny = (float) (1.0 / Math.sqrt(1.0 + gdx * gdx + gdz * gdz));
+                        if (qny >= 0.95f) ++flatQuads;
+                        else if (qny >= 1f - CLIFF_SOFT) ++gentleQuads;
+                        else if (qny >= 1f - CLIFF_HARD) ++steepQuads;
+                        else ++wallQuads;
+                        final int ground = t != null && t[idx] >= 0 && t[idx] < uv.length / 2
                                 ? (t[idx] & 0xffff) : 0;
+                        // Keep the sub-cell of the original so the cliff face
+                        // still varies from cell to cell instead of tiling one
+                        // 32px square across the whole wall.
+                        final int cell = cliffTileBase >= 0 && qny < 1f - CLIFF_HARD
+                                ? cliffTileBase + (ground & 63) : ground;
+                        if (cell != ground) ++cliffQuads;
                         final float u0 = uv[cell * 2] + halfU;
                         final float v0 = uv[cell * 2 + 1] + halfV;
                         final float u1 = u0 + spanU;
@@ -1336,6 +1390,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 waterEnabled ? String.format(Locale.US, "on@h%d", waterLevel) : "off",
                 fogEnabled ? String.format(Locale.US, "far%.0f", fogFar) : "off");
         Log.i("ra3port", status);
+        logTileStats(t, a, uv, w, ht);
+        final float q = Math.max(1, quadCount);
+        Log.i("ra3port", String.format(Locale.US,
+                "terrain slope: %d quads - flat %.1f%% gentle %.1f%% steep %.1f%% wall %.1f%%"
+                        + " (cliff tint %s)",
+                quadCount, 100f * flatQuads / q, 100f * gentleQuads / q,
+                100f * steepQuads / q, 100f * wallQuads / q,
+                cliffShade && cliffTileBase < 0 ? "on" : "off"));
+        Log.i("ra3port", cliffTileBase >= 0
+                ? String.format(Locale.US, "cliff texture: %s base=%d on %d quads (%.1f%%)",
+                        cliffTileName, cliffTileBase, cliffQuads, 100f * cliffQuads / q)
+                : "cliff texture: none on this map");
         meshPending = false;
         // `heights` is deliberately kept: placing a built unit needs the ground
         // height under an arbitrary point, and the map's own placements are the
@@ -2227,18 +2293,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    /** Append one vertex: position, white tint, atlas UV and height-field normal. */
+    /**
+     * Append one vertex: position, cliff tint, atlas UV and height-field normal.
+     *
+     * <p>A quad spans two map cells, so a height drop arrives as a near-vertical
+     * face carrying the ground tile of the cell under it, stretched along the
+     * slope and lit by whatever the sun happens to do to a wall. Steep cells
+     * normally borrow the map's gravel/rock texture (see {@link #pickCliffTile}),
+     * but a map without one gets a tint instead: a green that has lost most of
+     * its chroma and a third of its value, with blue pulled down harder than
+     * red, reads as a dirt bank instead of a lawn standing on edge. The factor
+     * is the normal the light already uses, so measuring the slope is free.
+     */
     private void emit(FloatBuffer out, short[] h, int w, int ht,
                              int min, float span, int gx, int gy, float u, float v) {
-        out.put(mapX(gx, w, ht));
-        out.put(mapY(h[gy * w + gx] & 0xffff));
-        out.put(mapZ(gy, w, ht));
-        out.put(1f);
-        out.put(1f);
-        out.put(1f);
-        out.put(1f);
-        out.put(u);
-        out.put(v);
         final int xm = Math.max(0, gx - 1);
         final int xp = Math.min(w - 1, gx + 1);
         final int ym = Math.max(0, gy - 1);
@@ -2253,9 +2321,115 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float nz = -dhz / Math.max(dz, 1e-6f);
         final float ny = 1f;
         final float inv = (float) (1.0 / Math.sqrt(nx * nx + ny * ny + nz * nz));
+        // 1 on level ground, 0 on a wall. The band starts where a bank is
+        // steep enough to stretch its tile into stripes and ends where the face
+        // is close to the drop itself.
+        // When the map has a rock texture to lend a wall, swapping the tile is
+        // the better answer and the tint stays out of the way; the tint is what
+        // is left for maps that have none.
+        final float cliff = cliffShade && cliffTileBase < 0
+                ? smoothstep(CLIFF_SOFT, CLIFF_HARD, 1f - inv) : 0f;
+        final float shade = 1f - 0.30f * cliff;
+        out.put(mapX(gx, w, ht));
+        out.put(mapY(h[gy * w + gx] & 0xffff));
+        out.put(mapZ(gy, w, ht));
+        out.put(shade);
+        out.put(shade * (1f - 0.22f * cliff));
+        out.put(shade * (1f - 0.32f * cliff));
+        out.put(1f);
+        out.put(u);
+        out.put(v);
         out.put(nx * inv);
         out.put(ny * inv);
         out.put(nz * inv);
+    }
+
+    /**
+     * The map's own rock or gravel texture as an atlas base ({@code index * 64}),
+     * or -1 when the map has neither.
+     */
+    private int pickCliffTile(float[] uv) {
+        final String[] names = terrainTextureNames;
+        if (names == null || uv == null || uv.length < 2) return -1;
+        final String[] order = {"cliff", "rock", "stone", "gravel", "boulder", "rubble"};
+        final int blocks = uv.length / 2;
+        for (String want : order) {
+            for (int i = 0; i < names.length; ++i) {
+                final String name = names[i];
+                if (name == null || !name.toLowerCase(Locale.US).contains(want)) continue;
+                final int base = i * 64;
+                if (base + 63 >= blocks) continue;
+                cliffTileName = name;
+                return base;
+            }
+        }
+        return -1;
+    }
+
+    private static float smoothstep(float edge0, float edge1, float x) {
+        final float t = Math.max(0f, Math.min(1f, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3f - 2f * t);
+    }
+
+    /**
+     * How many of the atlas blocks a map uses, and how many of those are flat.
+     *
+     * <p>A block that is one colour carries no detail, so a shelf of it reads as
+     * a painted rectangle - the lavender ledge north of `tutorial_advanced` was
+     * four textures that had fallen through to the palette and been given a
+     * hash colour, and nothing in the frame said so. The count is what says so:
+     * a flat block that covers a percent of the map is a texture the atlas
+     * filled instead of loaded.
+     */
+    private void logTileStats(short[] t, byte[] a, float[] uv, int w, int ht) {
+        if (t == null || a == null || uv == null || atlasWidth <= 0 || atlasHeight <= 0) return;
+        final int blocks = uv.length / 2;
+        final int[] cells = new int[blocks];
+        for (int i = 0, n = Math.min(t.length, w * ht); i < n; ++i) {
+            final int v = t[i] & 0xffff;
+            if (v < blocks) ++cells[v];
+        }
+        final int total = Math.max(1, w * ht);
+        int used = 0, flat = 0, flatCells = 0, worst = -1;
+        float worstSd = 1e9f;
+        for (int b = 0; b < blocks; ++b) {
+            if (cells[b] == 0) continue;
+            ++used;
+            final int x0 = Math.round(uv[b * 2] * atlasWidth);
+            final int y0 = Math.round(uv[b * 2 + 1] * atlasHeight);
+            long sr = 0, sg = 0, sb = 0, sq = 0;
+            int n = 0;
+            for (int y = y0; y < Math.min(y0 + 32, atlasHeight); y += 2) {
+                for (int x = x0; x < Math.min(x0 + 32, atlasWidth); x += 2) {
+                    final int o = (y * atlasWidth + x) * 4;
+                    final int r = a[o] & 0xff, g = a[o + 1] & 0xff, bl = a[o + 2] & 0xff;
+                    sr += r; sg += g; sb += bl;
+                    final int l = (r * 77 + g * 151 + bl * 28) >> 8;
+                    sq += l * l;
+                    ++n;
+                }
+            }
+            if (n == 0) continue;
+            final int ml = (int) (((sr / n) * 77 + (sg / n) * 151 + (sb / n) * 28) >> 8);
+            final float sd = (float) Math.sqrt(Math.max(0f, sq / (float) n - (float) ml * ml));
+            if (sd >= 5f) continue;
+            ++flat;
+            flatCells += cells[b];
+            if (sd < worstSd && cells[b] * 200 > total) {
+                worstSd = sd;
+                worst = b;
+            }
+        }
+        String name = "";
+        if (worst >= 0 && terrainTextureNames != null) {
+            final int tex = worst / 64;
+            if (tex < terrainTextureNames.length && terrainTextureNames[tex] != null) {
+                name = " (" + terrainTextureNames[tex] + ")";
+            }
+        }
+        Log.i("ra3port", String.format(Locale.US,
+                "terrain tiles: %d of %d blocks used, %d flat covering %.1f%% of cells%s",
+                used, blocks, flat, 100f * flatCells / total, name));
     }
 
     private static float[] multiply(float[] a, float[] b) {
@@ -2736,6 +2910,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public void setTerrainCull(boolean on) {
         terrainCull = on;
+    }
+
+    /**
+     * `--ez nocliffshade true` puts the old white tint back on the ground.
+     *
+     * <p>Cliff tinting is a look, not a speed-up, so the control is the same
+     * mesh with the same vertices and the same draw calls - every pixel that
+     * differs is the tint and nothing else.
+     */
+    public void setCliffShade(boolean on) {
+        cliffShade = on;
     }
 
     /**

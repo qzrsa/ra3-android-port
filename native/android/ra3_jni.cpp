@@ -311,6 +311,7 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainInfo(JNIEnv* env, jclass,
             << " rgba_crc32=" << hex32(ra3::crc32(terrain->rgba))
             << " atlas=" << terrain->atlas_width << "x" << terrain->atlas_height
             << " atlas_crc32=" << hex32(ra3::crc32(terrain->atlas));
+        if (!terrain->texture_note.empty()) oss << " | " << terrain->texture_note;
         return from_string(env, oss.str());
     } catch (const std::exception& exc) {
         return from_string(env, std::string("native terrain ERROR: ") + exc.what());
@@ -343,6 +344,25 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainAtlas(
         jbyteArray result = env->NewByteArray(count);
         env->SetByteArrayRegion(result, 0, count,
                                 reinterpret_cast<const jbyte*>(terrain->atlas.data()));
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainTextureNames(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->texture_names.empty()) return nullptr;
+        const jsize count = static_cast<jsize>(terrain->texture_names.size());
+        jclass string_class = env->FindClass("java/lang/String");
+        jobjectArray result = env->NewObjectArray(count, string_class, nullptr);
+        for (jsize i = 0; i < count; ++i) {
+            env->SetObjectArrayElement(result, i,
+                from_string(env, terrain->texture_names[static_cast<size_t>(i)]));
+        }
         return result;
     } catch (const std::exception&) {
         return nullptr;
