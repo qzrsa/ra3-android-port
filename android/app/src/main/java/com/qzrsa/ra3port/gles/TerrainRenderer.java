@@ -8921,7 +8921,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             Log.i("ra3port", String.format(Locale.US,
                     "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d"
                             + " verts=%d+%d (@%.2f res) chunks=%d/%d held=%d/%d"
-                            + " smt=%d/%.0fus n=%d/%.0fus"
+                            + " smt=%d/%.0fus %s n=%d/%.0fus"
                             + " seg=%.1f/%.1f/%.1f/%.1f head=%.1f mcpu=%d/gl=%d/bat=%d%s%s",
                     frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
                     modelPass.animatedCount(), modelPass.skinMicros(),
@@ -8930,6 +8930,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     terrainChunksDrawn, terrainChunkFirst.length,
                     modelPass.frozenPoseCount(), modelPass.heldPoseGpuCount(),
                     modelPass.skinThreads(), modelPass.skinWallMicros(),
+                    modelPass.skinPathReport(),
                     modelPass.skinCallsFrame(), modelPass.skinTotalMicros(),
                     segLogicNanos / segDiv, segTerrainNanos / segDiv,
                     segModelNanos / segDiv, segTailNanos / segDiv,

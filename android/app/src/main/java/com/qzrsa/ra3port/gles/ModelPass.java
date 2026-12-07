@@ -532,6 +532,8 @@ public final class ModelPass {
     private long skinNanosAtLog;
     private int skinCallsAtLog;
     private long skinWallNanos;  // real time spent in the pose phase this frame
+    /** Frames since the last log that skipped the fan-out and ran serial. */
+    private int skinSerialFrames;
     private int skinCalls;
 
     // V107: per-frame skin jobs. The native pose call is pure CPU work over a
@@ -745,7 +747,12 @@ public final class ModelPass {
             super("ra3-pose-" + index);
             this.owner = owner;
             this.index = index;
-            setPriority(Thread.NORM_PRIORITY - 1);
+            // Normal priority. Raising it to NORM+2 made the workers contend
+            // with the render thread it is supposed to help: 200 units went
+            // from 1346-1857 us to 1840-2028 us. Lowering it to NORM-1 pushed
+            // them onto the little cores instead. Neither is a fix, and both
+            // are evidence that the slice is too small to schedule well.
+            setPriority(Thread.NORM_PRIORITY);
             setDaemon(true);
         }
 
@@ -760,13 +767,50 @@ public final class ModelPass {
             while (running) {
                 final int gen = owner.skinGeneration;
                 if (gen == seen) {
-                    LockSupport.parkNanos(200_000L);
+                    // Woken by an explicit unpark from the render thread. The
+                    // timeout is only a safety net for a lost wake-up, and it
+                    // is deliberately short: when it did fire it cost a whole
+                    // frame, which showed up as a 3.5 ms pose phase against
+                    // 0.8 ms serial.
+                    LockSupport.parkNanos(this, 400_000L);
                     continue;
                 }
                 seen = gen;
                 owner.runSlice(index);
                 owner.skinDone.incrementAndGet();
             }
+        }
+    }
+
+    /**
+     * Performance cores on this SoC, for diagnostics.
+     *
+     * <p>Kept because the log's thread count is meaningless without it: three
+     * workers are a sensible ask on four 2.8 GHz cores and a bad one on eight
+     * cores split 4x2.0 + 3x2.8 + 1x3.36 GHz. Not used to pick the default any
+     * more - that is serial, on the measurement.
+     */
+    public static int performanceCores() {
+        int big = 0;
+        for (int i = 0; ; ++i) {
+            final String path = "/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq";
+            final String freq = readFirstLine(path);
+            if (freq == null) break;
+            try {
+                if (Long.parseLong(freq.trim()) >= 2_400_000L) ++big;
+            } catch (NumberFormatException ignored) {
+                // A core that will not say how fast it is does not count.
+            }
+        }
+        return big;
+    }
+
+    private static String readFirstLine(String path) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.FileReader(path))) {
+            return r.readLine();
+        } catch (java.io.IOException e) {
+            return null;
         }
     }
 
@@ -857,11 +901,42 @@ public final class ModelPass {
             return;
         }
         final int n = skinWorkers.length;
+        // Task granularity decides whether fanning out is a win at all. Waking
+        // a worker and collecting its result costs a few tens of microseconds,
+        // and a frame of scenery/MVP work is only a few hundred microseconds of
+        // arithmetic, so fanning out a light frame spends more on handoff than
+        // it saves. The threshold is a slice count, not a byte count: each
+        // thread wants at least a couple of pose calls and a decent run of
+        // matrices before the wake-up is paid for.
+        final int mvpPerThread = doMvp ? count / (n + 1) : 0;
+        // The matrix range is the only part large enough to matter: 300+
+        // instances of two trig calls each. Below that the measured cost of a
+        // fan-out exceeded the work it split, so stay serial.
+        final boolean worthIt = (jobCount >= 2 * n && mvpPerThread >= 128)
+                || mvpPerThread >= 256;
+        if (!worthIt) {
+            ++skinSerialFrames;
+            for (int j = 0; j < jobCount; ++j) {
+                final long t0 = System.nanoTime();
+                jobOk[j] = NativeBridge.nativeModelPackSkin(
+                        packPath, jobModel[j], jobClip[j], jobFrame[j], jobDst[j]);
+                jobNanos[j] = System.nanoTime() - t0;
+            }
+            commitSkinJobs();
+            if (doMvp) computeMvpRange(projection, count, scale, 0, count, skinScratch);
+            return;
+        }
         skinDone.set(0);
         ++skinGeneration;
-        // Spin for the workers while they finish. The work is 1-2 ms across
-        // four cores, so parking the render thread would cost more than the
-        // wait: a spin keeps the handoff in the microsecond range.
+        // Publish, then wake: a worker parked on its timeout would otherwise sit
+        // out the rest of a 2 ms interval while the render thread spins on the
+        // completion counter. The unpark is what makes the fan-out cheap; the
+        // timeout is only there so a lost wake-up cannot wedge the frame.
+        for (SkinWorker w : skinWorkers) LockSupport.unpark(w);
+        // The render thread keeps a slice instead of idling in the spin: with
+        // workers on slices 0..n-1 the render thread would otherwise burn one
+        // core waiting for work it could have done itself.
+        runSlice(n);
         final long deadline = System.nanoTime() + 8_000_000L;
         while (skinDone.get() < n) {
             if (System.nanoTime() > deadline) {
@@ -870,8 +945,6 @@ public final class ModelPass {
             }
             Thread.onSpinWait();
         }
-        // The render thread takes a slice too: leaving one core idle while three
-        // finish the same job would make the wait three times longer.
         commitSkinJobs();
     }
 
@@ -881,9 +954,12 @@ public final class ModelPass {
     private volatile float frameScale;
     private volatile boolean frameDoMvp;
 
-    /** One worker's share of this frame: its pose jobs, then its matrix slice. */
+    /** One slice of this frame's work: pose jobs, then a matrix range. */
     private void runSlice(int index) {
-        final int slices = skinWorkers.length;
+        // The render thread is slice `n`, so the divisor is one more than the
+        // number of workers. Getting this wrong makes the last worker and the
+        // render thread skin the same instances twice.
+        final int slices = skinWorkers.length + 1;
         final int jFrom = index * jobCount / slices;
         final int jTo = (index + 1) * jobCount / slices;
         for (int j = jFrom; j < jTo; ++j) {
@@ -1546,6 +1622,22 @@ public final class ModelPass {
     public void resetSkinFrameStats() {
         skinCallsAtLog = skinCalls;
         skinNanosAtLog = skinNanos;
+        skinSerialFrames = 0;
+    }
+
+    /**
+     * How the pose phase was actually run, for the log.
+     *
+     * <p>Without this a two-thread frame and a serial frame print the same
+     * wall time, so a run where the fan-out silently declined to engage looks
+     * exactly like a run where it engaged and did not help - and the two call
+     * for opposite fixes.
+     */
+    public String skinPathReport() {
+        if (skinWorkers == null) return "serial";
+        final int serial = skinSerialFrames;
+        if (serial == 0) return "fanout";
+        return "serial " + serial + "f";
     }
 
     public int animatedCount() {

@@ -653,11 +653,15 @@ public class TerrainViewerActivity extends Activity {
         // 2-cell ground mesh: the A/B for V106's subdivision alone.
         renderer.setCliffSubdivide(!getIntent().getBooleanExtra("nosubdiv", false));
         // `--ei skinthreads N` fans animation poses and per-instance matrices
-        // out to N-1 worker cores. Two is the default because the pose phase is
-        // only ~0.7 ms of a 16.7 ms frame: the second core takes most of it, and
-        // every extra thread adds ~0.6 ms of hand-off back to the render thread
-        // (measured: t1 259 us, t2 541 us, t4 1231 us, t8 1904 us).
-        renderer.setSkinThreads(getIntent().getIntExtra("skinthreads", 2));
+        // out to N worker cores, with the render thread taking the last slice.
+        // The default is one - serial on the render thread - because that is
+        // what measured fastest on every scene tried: a frame's pose work is
+        // one or two calls of ~170 us plus a matrix range, and the hand-off and
+        // big.LITTLE scheduling cost of splitting it exceeded the arithmetic
+        // saved. `--ei skinthreads 2` or `3` still reaches the parallel path for
+        // A/B, and the log now prints `serial`/`fanout` so the two are never
+        // confused. See REVERSE_LOG V108 for the numbers.
+        renderer.setSkinThreads(getIntent().getIntExtra("skinthreads", 1));
         // `--ez nofarpose true` keeps re-skinning units that are only a few
         // pixels tall, the way it was before their poses were held.
         renderer.setFreezeFarPoses(!getIntent().getBooleanExtra("nofarpose", false));
