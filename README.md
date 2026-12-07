@@ -1,9 +1,15 @@
 # RA3 Android Port（红警3 安卓移植工程）
 
-## 结论
+## 两条路线
 
-- **源码级原生移植不可行**：`D:\Command and Conquer Red Alert 3` 是零售 Windows 安装，只有 x86 PE 可执行文件和 9.6 GB `.big` 资源包，没有 SAGE 引擎源码；在合理时间内无法重写渲染、寻路、网络与游戏逻辑。
-- **兼容层路线可行**：在 ARM64 安卓上用 Box64/Wine（Winlator、Mobox 或 Termux+Box64）运行原版 `RA3.exe`。本仓库提供这条路线所需的资源解析工具、安卓启动器、启动脚本生成与验证记录。
+本仓库同时有两条互相独立的路线，不要混为一谈：
+
+| 路线 | 做什么 | 是否需要 Winlator/Mobox |
+| --- | --- | --- |
+| **原生路线（当前主线）** | 按文件格式逆向重写需要的部分：C++17 `.so` + Java GLES 直接读 BIG/RefPack/TGA/W3D，渲染地形与模型，实现建造栏、生产、自动交战、血条、中文标签和多地图 | **不需要**。不启动 `RA3.exe`，就是普通安卓 App |
+| **兼容层路线（旁支）** | 用 Box64/Wine（Winlator、Mobox 或 Termux+Box64）直接跑原版 `RA3.exe`；本仓库只提供资源解析工具、兼容层检测和启动脚本生成 | **需要**，APK 不捆绑运行库 |
+
+零售安装是 x86 PE + `.big` 资源包、没有 SAGE 引擎源码，所以**照源码 1:1 重写**不现实；这与上面原生路线按格式逆向重写是两回事。原生路线尚未完整覆盖任务脚本/胜利条件等逻辑，完整原版体验（尤其战役和联网）目前仍依赖兼容层。
 
 ## 已实测完成
 
@@ -467,18 +473,18 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 细节与字段表见 `docs/COMBAT.md`，截图 `docs/unit-combat.png`。
 `--ez combat false` 关掉自动交战，`--ei tracerms 3000` 把曳光带寿命拉到 3 秒便于抓图。
 
-## 真正跑起原版游戏还需要的条件
+## 兼容层路线：跑原版 `RA3.exe` 还需要的条件
 1. 安装 Winlator/Mobox 或 Termux + Box64 + Wine（含 D3D9 支持）；APK 只检测并生成脚本，不捆绑这些运行库。
 2. 把完整 Windows 游戏目录（约 10 GB）放到手机 `~/ra3`（或兼容层容器内对应路径）。
 3. 用兼容层的输入映射配置触摸操作；原版 UI/字体很小，需要外接键鼠或自定义映射。
 4. 性能取决于 SOC；大量粒子与战役地图可能掉帧。
 
-## 当前进展（V4）
+## 当前进展（V115）
 
-原生层已能解析 BIG 归档、RefPack 压缩纹理、地图双层容器、高度图/混合贴图与全部对象实例；Android 端可用 GLES 显示真实纹理化的三维地形（1024×1152 atlas）与 2,156 个对象标记。详细格式与实测记录见 `docs/ATLAS_OBJECTS.md`、`docs/MAP_FORMAT.md`、`docs/REVERSE_LOG.md`，截图见 `docs/terrain-atlas.png`。
+原生层已能解析 BIG 归档、RefPack 压缩纹理、地图双层容器、高度图/混合贴图与全部对象实例；Android 端用 GLES 渲染真实纹理化的三维地形、崖面、水面与 W3D 模型，并提供建造栏、生产、自动交战、血条、中文标签和多地图扫描。第三方地图自带的 `Additional/Arts/Terrain/*.tga` 也能从地图包自身读取。详细格式与实测记录见 `docs/ATLAS_OBJECTS.md`、`docs/MAP_FORMAT.md`、`docs/MODEL_RENDER.md`、`docs/REVERSE_LOG.md`；十图画面基线见 `build/baseline/contact.png`。
 
 ## 已知限制
 
 - 提取 `.big` 条目时默认给出**原始存储字节**；`.tga` 的 RefPack 压缩已在原生层解码（`native_probe decode` / `bigtex`），其他压缩条目（`.img`、`L280`/`L253` 等）尚未覆盖。
-- 没有实现 D3D9 → OpenGL ES/Vulkan 的转换，也没有重新实现游戏逻辑；这不是开源引擎重写。
-- 启动脚本需要用户自行准备 Box64/Wine 运行库与游戏文件，脚本本身会做存在性检查。
+- 没有把 Windows 版 `RA3.exe` 的 D3D9 调用转译到 GLES。原生路线是按文件格式与观测行为重写需要的部分，不是 SAGE 引擎源码移植；任务脚本/胜利条件等逻辑仍未完整覆盖。
+- 仅兼容层路线需要用户自行准备 Box64/Wine 运行库与游戏文件，生成的启动脚本只做存在性检查；原生路线不需要这些。

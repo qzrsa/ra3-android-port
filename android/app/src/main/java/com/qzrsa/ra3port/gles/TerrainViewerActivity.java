@@ -1710,6 +1710,8 @@ public class TerrainViewerActivity extends Activity {
                 final String[] objects;
                 final String[] waypoints;
                 final String[] texNames;
+                final byte[] lutPixels;
+                final int[] lutSize;
                 synchronized (NativeBridge.TERRAIN_LOCK) {
                     summary = NativeBridge.nativeTerrainInfo(bigPath, finalMapName, finalTerrainBig);
                     Log.i(TAG, summary);
@@ -1736,6 +1738,13 @@ public class TerrainViewerActivity extends Activity {
                             bigPath, finalMapName, finalTerrainBig);
                     texNames = NativeBridge.nativeTerrainTextureNames(
                             bigPath, finalMapName, finalTerrainBig);
+                    // Water colour comes from the map's own depth LUT,
+                    // not from a hardcoded blue.
+                    final String lutName = "art\\terrain\\lutdepthtint.tga";
+                    lutSize = NativeBridge.nativeTextureSize(finalTerrainBig, lutName);
+                    lutPixels = lutSize != null
+                            ? NativeBridge.nativeTexturePixels(finalTerrainBig, lutName)
+                            : null;
                     objects = NativeBridge.nativeMapObjects(bigPath, finalMapName);
                     waypoints = NativeBridge.nativeMapWaypoints(bigPath, finalMapName);
                     NativeBridge.nativeTerrainRelease();
@@ -1762,6 +1771,9 @@ public class TerrainViewerActivity extends Activity {
                 // and area water has to be known by then or cannes falls back to
                 // the global plane it should not use.
                 renderer.setWaterAreas(waterAreas);
+                if (lutPixels != null && lutSize != null && lutSize.length >= 2) {
+                    renderer.setWaterLut(lutPixels, lutSize[0], lutSize[1]);
+                }
                 final String packText = loadModelPack(finalModelPack);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);

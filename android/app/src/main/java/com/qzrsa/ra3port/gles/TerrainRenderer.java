@@ -64,7 +64,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final String FRAGMENT_SHADER =
             "precision mediump float;\n" +
             "uniform sampler2D uTex;\n" +
+            "uniform sampler2D uLut;\n" +
             "uniform float uTextured;\n" +
+            "uniform float uWaterMode;\n" +
+            "uniform float uTime;\n" +
             "uniform vec3 uFogColor;\n" +
             "uniform float uFogNear;\n" +
             "uniform float uFogFar;\n" +
@@ -77,7 +80,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             "varying float vFogDepth;\n" +
             "void main() {\n" +
             "  vec4 base;\n" +
-            "  if (uTextured > 0.5) {\n" +
+            "  if (uWaterMode > 0.5) {\n" +
+            "    // vUV.x is terrain-relative depth, vUV.y a world-space phase.\n" +
+            "    // LUTDepthTint.tga supplies the real shallow->deep colour ramp;\n" +
+            "    // the small sine offset is an approximation of the ripple bump.\n" +
+            "    float wave = 0.035 * sin(vUV.y * 26.0 + uTime * 2.2)\n" +
+            "               + 0.020 * sin(vUV.y * 61.0 - uTime * 1.4);\n" +
+            "    vec3 tint = texture2D(uLut,\n" +
+            "        vec2(clamp(vUV.x + wave, 0.0, 1.0), 0.5)).rgb;\n" +
+            "    base = vec4(mix(vColor.rgb, tint, 0.75), vColor.a);\n" +
+            "  } else if (uTextured > 0.5) {\n" +
             "    vec3 albedo = texture2D(uTex, vUV).rgb;\n" +
             "    if (vBlend > 0.001) {\n" +
             "      // Blend cells carry a second texture from the map's BlendInfo\n" +
@@ -370,6 +382,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private int blendHandle;
     private int mvpHandle;
     private int texHandle;
+    private int lutHandle;
+    private int waterModeHandle;
+    private int timeHandle;
     private int texturedHandle;
     private int lightDirHandle;
     private int ambientHandle;
@@ -429,6 +444,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private FloatBuffer waterQuad;
     /** Vertex count of {@link #waterQuad}; a standing area need not be a quad. */
     private int waterVertexCount;
+    /** LUTDepthTint.tga from Terrain.big; uploaded as the water colour ramp. */
+    private volatile byte[] waterLutPixels;
+    private volatile int waterLutWidth;
+    private volatile int waterLutHeight;
+    private int waterLutId;
     /**
      * Standing water polygons from the map, one {@code Object[]} per area:
      * height, point count, then x/z pairs in map world units, then the type
@@ -853,6 +873,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             this.fogEnabled = env[11] > 0.5f && env[12] > 0f;
             this.fogFar = env[12];
         }
+    }
+
+    /** LUTDepthTint.tga decoded from Terrain.big, used as the water colour ramp. */
+    public void setWaterLut(byte[] pixels, int width, int height) {
+        if (pixels == null || width <= 0 || height <= 0) return;
+        this.waterLutPixels = pixels;
+        this.waterLutWidth = width;
+        this.waterLutHeight = height;
+        Log.i("ra3port", "water: LUTDepthTint " + width + "x" + height);
     }
 
     /**
@@ -1281,6 +1310,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         blendHandle = GLES20.glGetAttribLocation(program, "aBlend");
         mvpHandle = GLES20.glGetUniformLocation(program, "uMvp");
         texHandle = GLES20.glGetUniformLocation(program, "uTex");
+        lutHandle = GLES20.glGetUniformLocation(program, "uLut");
+        waterModeHandle = GLES20.glGetUniformLocation(program, "uWaterMode");
+        timeHandle = GLES20.glGetUniformLocation(program, "uTime");
         texturedHandle = GLES20.glGetUniformLocation(program, "uTextured");
         lightDirHandle = GLES20.glGetUniformLocation(program, "uLightDir");
         ambientHandle = GLES20.glGetUniformLocation(program, "uAmbient");
@@ -1506,6 +1538,26 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
             int err = GLES20.glGetError();
             if (err != GLES20.GL_NO_ERROR) status = "atlas upload error " + err;
+        }
+
+        final byte[] lut = waterLutPixels;
+        if (lut != null && waterLutWidth > 0 && waterLutHeight > 0) {
+            if (waterLutId != 0) GLES20.glDeleteTextures(1, new int[]{waterLutId}, 0);
+            final int[] ids = new int[1];
+            GLES20.glGenTextures(1, ids, 0);
+            waterLutId = ids[0];
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waterLutId);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S,
+                    GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T,
+                    GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER,
+                    GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER,
+                    GLES20.GL_LINEAR);
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                    waterLutWidth, waterLutHeight, 0, GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(lut));
         }
 
         // The water plane has to be decided before the objects are stood on the
@@ -2109,12 +2161,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // Same 15-float layout as the ground: uvB and blend are zero because
         // water is drawn untextured, but the stride must match the shader.
         final float[] quad = {
-                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
-                x1, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
-                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
-                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
-                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
-                x0, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0.5f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x1, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0.5f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0.5f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x0, y, z0, 0.20f, 0.44f, 0.68f, 0.62f, 0.5f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x1, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0.5f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
+                x0, y, z1, 0.20f, 0.44f, 0.68f, 0.62f, 0.5f, 0f, 0f, 1f, 0f, 0f, 0f, 0f,
         };
         waterVertexCount = 6;
         waterQuad = ByteBuffer.allocateDirect(quad.length * 4)
@@ -2136,50 +2188,100 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * plane only covers the polygon instead of the entire map.
      */
     private void buildWaterAreas(int w, int ht) {
+        final short[] h = heights;
+        if (h == null || waterAreas == null) return;
         final int floatCount = FLOATS_PER_VERTEX;
-        int tris = 0;
-        for (Object[] area : waterAreas) {
-            if (area == null) continue;
-            final int n = ((Number) area[1]).intValue();
-            if (n >= 3) tris += n - 2;
-        }
-        if (tris == 0) return;
-        final float[] buf = new float[tris * 3 * floatCount];
-        int at = 0;
-        int drawn = 0;
+        final int step = 2;
+        int total = 0;
+        // Two passes so the buffer is exactly sized. A triangle fan over the
+        // area polygon gave four depth samples for s01's whole sea; sampling
+        // every submerged grid cell instead is what makes LUTDepthTint useful.
         for (Object[] area : waterAreas) {
             if (area == null) continue;
             final int n = ((Number) area[1]).intValue();
             if (n < 3) continue;
-            final float height = ((Number) area[0]).floatValue();
-            // Height is a heightmap unit like the rest of the terrain.
-            final float y = height * heightScale - 0.25f - 0.002f;
-            final float[] px = new float[n];
-            final float[] pz = new float[n];
+            final float surface = ((Number) area[0]).floatValue();
+            int minx = w, maxx = 0, miny = ht, maxy = 0;
             for (int i = 0; i < n; ++i) {
-                // World units to cells, then through the same mapping the
-                // terrain mesh uses, so the water lines up with the ground
-                // instead of floating at a slightly different scale.
-                px[i] = mapX(((Number) area[2 + i * 2]).floatValue() / WORLD_SCALE, w, ht);
-                pz[i] = mapZ(((Number) area[3 + i * 2]).floatValue() / WORLD_SCALE, w, ht);
+                final int gx = (int) (((Number) area[2 + i * 2]).floatValue() / WORLD_SCALE);
+                final int gy = (int) (((Number) area[3 + i * 2]).floatValue() / WORLD_SCALE);
+                minx = Math.min(minx, gx); maxx = Math.max(maxx, gx);
+                miny = Math.min(miny, gy); maxy = Math.max(maxy, gy);
             }
-            for (int i = 1; i + 1 < n; ++i) {
-                at = putWaterVertex(buf, at, px[0], y, pz[0]);
-                at = putWaterVertex(buf, at, px[i], y, pz[i]);
-                at = putWaterVertex(buf, at, px[i + 1], y, pz[i + 1]);
-                ++drawn;
+            minx = Math.max(0, minx / step * step);
+            miny = Math.max(0, miny / step * step);
+            maxx = Math.min(w - 1 - step, maxx / step * step);
+            maxy = Math.min(ht - 1 - step, maxy / step * step);
+            for (int gy = miny; gy + step <= maxy + step; gy += step) {
+                for (int gx = minx; gx + step <= maxx + step; gx += step) {
+                    final int cx = Math.min(w - 1, gx + step / 2);
+                    final int cy = Math.min(ht - 1, gy + step / 2);
+                    if ((h[cy * w + cx] & 0xffff) < surface) total += 6 * floatCount;
+                }
             }
         }
-        if (drawn == 0) return;
+        if (total == 0) { waterQuad = null; waterVertexCount = 0; return; }
+
+        final float[] buf = new float[total];
+        int at = 0;
+        int tris = 0;
+        for (Object[] area : waterAreas) {
+            if (area == null) continue;
+            final int n = ((Number) area[1]).intValue();
+            if (n < 3) continue;
+            final float surface = ((Number) area[0]).floatValue();
+            final float y = mapY(surface) - 0.002f;
+            int minx = w, maxx = 0, miny = ht, maxy = 0;
+            for (int i = 0; i < n; ++i) {
+                final int gx = (int) (((Number) area[2 + i * 2]).floatValue() / WORLD_SCALE);
+                final int gy = (int) (((Number) area[3 + i * 2]).floatValue() / WORLD_SCALE);
+                minx = Math.min(minx, gx); maxx = Math.max(maxx, gx);
+                miny = Math.min(miny, gy); maxy = Math.max(maxy, gy);
+            }
+            minx = Math.max(0, minx / step * step);
+            miny = Math.max(0, miny / step * step);
+            maxx = Math.min(w - 1 - step, maxx / step * step);
+            maxy = Math.min(ht - 1 - step, maxy / step * step);
+            for (int gy = miny; gy + step <= maxy + step; gy += step) {
+                for (int gx = minx; gx + step <= maxx + step; gx += step) {
+                    final int cx = Math.min(w - 1, gx + step / 2);
+                    final int cy = Math.min(ht - 1, gy + step / 2);
+                    if ((h[cy * w + cx] & 0xffff) >= surface) continue;
+                    final int x1 = Math.min(w - 1, gx + step);
+                    final int y1 = Math.min(ht - 1, gy + step);
+                    at = putWaterVertex(buf, at, mapX(gx, w, ht), y, mapZ(gy, w, ht),
+                            waterDepth(h, w, ht, gx, gy, surface), gx * 0.13f + gy * 0.07f);
+                    at = putWaterVertex(buf, at, mapX(x1, w, ht), y, mapZ(gy, w, ht),
+                            waterDepth(h, w, ht, x1, gy, surface), x1 * 0.13f + gy * 0.07f);
+                    at = putWaterVertex(buf, at, mapX(x1, w, ht), y, mapZ(y1, w, ht),
+                            waterDepth(h, w, ht, x1, y1, surface), x1 * 0.13f + y1 * 0.07f);
+                    at = putWaterVertex(buf, at, mapX(gx, w, ht), y, mapZ(gy, w, ht),
+                            waterDepth(h, w, ht, gx, gy, surface), gx * 0.13f + gy * 0.07f);
+                    at = putWaterVertex(buf, at, mapX(x1, w, ht), y, mapZ(y1, w, ht),
+                            waterDepth(h, w, ht, x1, y1, surface), x1 * 0.13f + y1 * 0.07f);
+                    at = putWaterVertex(buf, at, mapX(gx, w, ht), y, mapZ(y1, w, ht),
+                            waterDepth(h, w, ht, gx, y1, surface), gx * 0.13f + y1 * 0.07f);
+                    tris += 2;
+                }
+            }
+        }
+        if (tris == 0) { waterQuad = null; waterVertexCount = 0; return; }
         waterVertexCount = at / floatCount;
         waterQuad = ByteBuffer.allocateDirect(at * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
         waterQuad.put(buf, 0, at).position(0);
         Log.i("ra3port", "water: " + waterAreas.length + " area(s), "
-                + drawn + " tris, " + waterVertexCount + " verts");
+                + tris + " tris, " + waterVertexCount + " verts");
     }
 
-    private int putWaterVertex(float[] out, int at, float x, float y, float z) {
+    private float waterDepth(short[] h, int w, int ht, int gx, int gy, float surface) {
+        final int cx = Math.max(0, Math.min(w - 1, gx));
+        final int cy = Math.max(0, Math.min(ht - 1, gy));
+        return Math.max(0f, Math.min(1f, (surface - (h[cy * w + cx] & 0xffff)) / 256f));
+    }
+
+    private int putWaterVertex(float[] out, int at, float x, float y, float z,
+                               float depthU, float phase) {
         out[at++] = x;
         out[at++] = y;
         out[at++] = z;
@@ -2187,8 +2289,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         out[at++] = 0.44f;
         out[at++] = 0.68f;
         out[at++] = 0.62f;
-        out[at++] = 0f;
-        out[at++] = 0f;
+        out[at++] = depthU;
+        out[at++] = phase;
         out[at++] = 0f;
         out[at++] = 1f;
         out[at++] = 0f;
@@ -9232,6 +9334,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId);
         GLES20.glUniform1f(texturedHandle, textureId != 0 ? 1f : 0f);
+        GLES20.glUniform1f(waterModeHandle, 0f);
+        GLES20.glUniform1f(timeHandle, (float) (System.nanoTime() * 1e-9));
+        GLES20.glUniform1i(lutHandle, 1);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, waterLutId);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         // --- terrain -------------------------------------------------------
         final long tTerrain = System.nanoTime();
         if (skipTerrain) {
@@ -9381,6 +9489,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // --- water ---------------------------------------------------------
         if (waterQuad != null) {
             GLES20.glUniform1f(texturedHandle, 0f);
+            if (waterLutId != 0) GLES20.glUniform1f(waterModeHandle, 1f);
             GLES20.glEnable(GLES20.GL_BLEND);
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
             GLES20.glDepthMask(false);
@@ -9388,6 +9497,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, waterVertexCount);
             GLES20.glDepthMask(true);
             GLES20.glDisable(GLES20.GL_BLEND);
+            GLES20.glUniform1f(waterModeHandle, 0f);
         }
 
         // --- placement ghost -----------------------------------------------
