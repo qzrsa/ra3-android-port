@@ -708,25 +708,65 @@ MapEnvironment parse_environment(const std::vector<uint8_t>& packed) {
             env.water_enabled = le32(water->second.data.data()) != 0;
             env.water_height = lf32(water->second.data.data() + 4);
         }
-        // StandingWaterAreas: u32 count, then per area a u32 id, a u16-length
-        // name, a float depth and a few length-prefixed strings. Only the
-        // presence and type of the areas matters here, not their geometry, so
-        // the scan just looks for the ocean type name in the blob.
+        // StandingWaterAreas: u32 count, then per area
+        //   u32 id, u16-len name, f32 depth, 3 unknown bytes,
+        //   u16-len ripple bump name, u16-len environment,
+        //   u32 vertexCount, vertexCount * (x, z) f32,
+        //   u32 surfaceHeight, u16-len type name, u16-len depth LUT
+        // Layout recovered by consuming cannes' 222-byte blob to the last byte;
+        // the 3 unknown bytes are the trailing 75 3d 00 of a field whose exact
+        // width does not matter here, only its size.
         const auto areas = chunks.find("StandingWaterAreas");
         if (areas != chunks.end() && areas->second.data.size() >= 4) {
             const auto& d = areas->second.data;
-            const uint32_t count = le32(d.data());
-            if (count > 0 && count < 4096) {
+            size_t p = 0;
+            const auto rd32 = [&](uint32_t& out) {
+                if (p + 4 > d.size()) return false;
+                out = le32(d.data() + p); p += 4; return true;
+            };
+            const auto rdstr = [&](std::string& out) {
+                if (p + 2 > d.size()) return false;
+                const uint16_t n = static_cast<uint16_t>(d[p] | (d[p + 1] << 8));
+                p += 2;
+                if (p + n > d.size()) return false;
+                out.assign(reinterpret_cast<const char*>(d.data() + p), n);
+                p += n;
+                return true;
+            };
+            uint32_t count = 0;
+            if (rd32(count) && count > 0 && count < 4096) {
                 env.water_area_count = static_cast<int>(count);
-                const char* begin = reinterpret_cast<const char*>(d.data());
-                const char* end = begin + d.size();
-                // FXOceanRA3 / FXOcean are the ocean area types. A local area
-                // of that type means the map draws its sea area-by-area.
-                const std::string blob(begin, static_cast<size_t>(d.size()));
-                if (blob.find("Ocean") != std::string::npos) {
-                    env.water_areal = true;
+                for (uint32_t i = 0; i < count; ++i) {
+                    uint32_t id = 0;
+                    std::string name, bump, environment, type, lut;
+                    if (!rd32(id) || !rdstr(name)) break;
+                    if (p + 4 + 3 > d.size()) break;
+                    p += 4 + 3;                   // depth, then 3 unknown bytes
+                    if (!rdstr(bump) || !rdstr(environment)) break;
+                    uint32_t verts = 0;
+                    if (!rd32(verts) || verts < 3 || verts > 8192) break;
+                    if (p + static_cast<size_t>(verts) * 8 > d.size()) break;
+                    MapEnvironment::WaterArea area;
+                    area.points.resize(static_cast<size_t>(verts) * 2);
+                    for (uint32_t v = 0; v < verts; ++v) {
+                        area.points[v * 2] = lf32(d.data() + p);
+                        area.points[v * 2 + 1] = lf32(d.data() + p + 4);
+                        p += 8;
+                    }
+                    uint32_t height = 0;
+                    if (!rd32(height) || !rdstr(type) || !rdstr(lut)) break;
+                    area.height = static_cast<float>(height);
+                    area.type = type;
+                    env.water_areas.push_back(std::move(area));
                 }
-                (void)end;
+                // The ocean type is what marks a map as area-based. A plain
+                // pond does not need the global plane suppressed.
+                for (const auto& a : env.water_areas) {
+                    if (a.type.find("Ocean") != std::string::npos) {
+                        env.water_areal = true;
+                        break;
+                    }
+                }
             }
         }
 

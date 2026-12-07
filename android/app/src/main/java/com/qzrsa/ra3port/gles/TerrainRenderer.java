@@ -400,6 +400,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private FloatBuffer boxes;
     private ShortBuffer boxIndices;
     private FloatBuffer waterQuad;
+    /**
+     * Standing water polygons from the map, one {@code Object[]} per area:
+     * height, point count, then x/z pairs in map world units, then the type
+     * name. See {@link com.qzrsa.ra3port.NativeBridge#nativeWaterAreas}.
+     */
+    private Object[][] waterAreas;
     private FloatBuffer selection;
 
     // Health bars over the selected units. Rebuilt only when the selection or
@@ -805,11 +811,30 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // are meshed, the honest thing is to leave the plane off.
         if (env.length >= 14 && env[13] > 0.5f && waterOverride == null) {
             this.waterEnabled = false;
-            Log.i("ra3port", "water: map uses standing areas, global plane off");
+            Log.i("ra3port", "water: global plane off, map uses standing areas");
         }
         if (env.length >= 13) {
             this.fogEnabled = env[11] > 0.5f && env[12] > 0f;
             this.fogFar = env[12];
+        }
+    }
+
+    /**
+     * Hands over the map's standing water polygons before the mesh is built.
+     *
+     * <p>Not part of {@link #setEnvironment} because the renderer needs the
+     * geometry, not just a flag: cannes' sea is a 16-point polygon, and the
+     * whole reason the global plane had to be suppressed is that the polygon
+     * covers a fraction of the map while the plane covered all of it.
+     */
+    public void setWaterAreas(Object[][] areas) {
+        this.waterAreas = areas;
+        if (areas != null && areas.length > 0) {
+            // Belt and braces: setEnvironment may have run before the areas were
+            // known, and the global plane must be off before the mesh build
+            // chooses which water to draw.
+            if (waterOverride == null) this.waterEnabled = false;
+            Log.i("ra3port", "water: " + areas.length + " standing area(s) from map");
         }
     }
 
@@ -1993,6 +2018,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Translucent water plane, only when the map really has water above the sea floor. */
     private void buildWater(int min, float span, int w, int ht) {
         waterQuad = null;
+        // Area-based water comes first and stands on its own: a map that
+        // describes its sea as polygons must not fall through to the global
+        // plane below, because that plane is exactly what drowned cannes.
+        if (waterAreas != null && waterAreas.length > 0) {
+            buildWaterAreas(w, ht);
+            return;
+        }
         if (!waterEnabled || waterHeight <= 0f) return;
         // GlobalWaterSettings stores a world height (200 on the tutorial map)
         // while the heightmap is a 1/32 fixed point, so the two need converting
@@ -2046,6 +2078,78 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         waterQuad = ByteBuffer.allocateDirect(quad.length * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer();
         waterQuad.put(quad).position(0);
+    }
+
+    /**
+     * Triangulates the map's standing water polygons into one buffer.
+     *
+     * <p>Each area is a simple polygon in map world units, not closed (the last
+     * point does not repeat the first). A triangle fan from vertex 0 is enough
+     * for the convex-ish shapes RA3 ships for open sea, and it costs one vertex
+     * per edge instead of a full ear-clipping pass.
+     *
+     * <p>The surface height for each area is the u32 stored right after its
+     * vertex list - 200 on cannes, the same number GlobalWaterSettings carries.
+     * It is used per area rather than globally, which is the whole point: the
+     * plane only covers the polygon instead of the entire map.
+     */
+    private void buildWaterAreas(int w, int ht) {
+        final int floatCount = 12;
+        int tris = 0;
+        for (Object[] area : waterAreas) {
+            if (area == null) continue;
+            final int n = ((Number) area[1]).intValue();
+            if (n >= 3) tris += n - 2;
+        }
+        if (tris == 0) return;
+        final float[] buf = new float[tris * 3 * floatCount];
+        int at = 0;
+        int drawn = 0;
+        for (Object[] area : waterAreas) {
+            if (area == null) continue;
+            final int n = ((Number) area[1]).intValue();
+            if (n < 3) continue;
+            final float height = ((Number) area[0]).floatValue();
+            // Height is a heightmap unit like the rest of the terrain.
+            final float y = height * heightScale - 0.25f - 0.002f;
+            final float[] px = new float[n];
+            final float[] pz = new float[n];
+            for (int i = 0; i < n; ++i) {
+                // World units to cells, then through the same mapping the
+                // terrain mesh uses, so the water lines up with the ground
+                // instead of floating at a slightly different scale.
+                px[i] = mapX(((Number) area[2 + i * 2]).floatValue() / WORLD_SCALE, w, ht);
+                pz[i] = mapZ(((Number) area[3 + i * 2]).floatValue() / WORLD_SCALE, w, ht);
+            }
+            for (int i = 1; i + 1 < n; ++i) {
+                at = putWaterVertex(buf, at, px[0], y, pz[0]);
+                at = putWaterVertex(buf, at, px[i], y, pz[i]);
+                at = putWaterVertex(buf, at, px[i + 1], y, pz[i + 1]);
+                ++drawn;
+            }
+        }
+        if (drawn == 0) return;
+        waterQuad = ByteBuffer.allocateDirect(at * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        waterQuad.put(buf, 0, at).position(0);
+        Log.i("ra3port", "water: " + waterAreas.length + " area(s), "
+                + drawn + " tris");
+    }
+
+    private int putWaterVertex(float[] out, int at, float x, float y, float z) {
+        out[at++] = x;
+        out[at++] = y;
+        out[at++] = z;
+        out[at++] = 0.20f;
+        out[at++] = 0.44f;
+        out[at++] = 0.68f;
+        out[at++] = 0.62f;
+        out[at++] = 0f;
+        out[at++] = 0f;
+        out[at++] = 0f;
+        out[at++] = 1f;
+        out[at++] = 0f;
+        return at;
     }
 
     /** Bright outline box drawn around the currently picked object. */

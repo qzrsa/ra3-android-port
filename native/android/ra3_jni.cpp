@@ -396,6 +396,68 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainRelease(JNIEnv*, jclass) {
     g_terrain_key.clear();
 }
 
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeWaterAreas(
+        JNIEnv* env, jclass, jstring path, jstring name) {
+    // Each area is packed into one Object[]: [Float height, Integer pointCount,
+    // Float x0, Float z0, ..., String type]. Floats and Integers rather than a
+    // float[] so the type name can ride along in the same array.
+    try {
+        ra3::BigArchive big(to_string(env, path));
+        const ra3::BigEntry* entry = big.find(to_string(env, name));
+        if (!entry) return nullptr;
+        const auto env_data = ra3::parse_environment(big.read(*entry));
+        if (env_data.water_areas.empty()) return nullptr;
+
+        jclass obj_class = env->FindClass("java/lang/Object");
+        jclass float_class = env->FindClass("java/lang/Float");
+        jclass int_class = env->FindClass("java/lang/Integer");
+        jclass string_class = env->FindClass("java/lang/String");
+        // The Java side declares Object[][], so the outer array's element class
+        // has to be Object[] and not Object - a cast from Object[] to Object[][]
+        // fails at runtime even though the contents are identical.
+        jclass row_class = env->FindClass("[Ljava/lang/Object;");
+        if (!obj_class || !row_class || !float_class || !int_class || !string_class)
+            return nullptr;
+        const jmethodID float_init =
+            env->GetStaticMethodID(float_class, "valueOf", "(F)Ljava/lang/Float;");
+        const jmethodID int_init =
+            env->GetStaticMethodID(int_class, "valueOf", "(I)Ljava/lang/Integer;");
+        if (!float_init || !int_init) return nullptr;
+
+        jobjectArray result = env->NewObjectArray(
+            static_cast<jsize>(env_data.water_areas.size()), row_class, nullptr);
+        if (!result) return nullptr;
+
+        for (size_t i = 0; i < env_data.water_areas.size(); ++i) {
+            const auto& area = env_data.water_areas[i];
+            const size_t count = area.points.size() / 2;
+            jobjectArray one = env->NewObjectArray(
+                static_cast<jsize>(2 + area.points.size() + 1), obj_class, nullptr);
+            if (!one) continue;
+            env->SetObjectArrayElement(one, 0,
+                env->CallStaticObjectMethod(float_class, float_init, area.height));
+            env->SetObjectArrayElement(one, 1,
+                env->CallStaticObjectMethod(int_class, int_init,
+                                            static_cast<jint>(count)));
+            for (size_t p = 0; p < area.points.size(); ++p) {
+                env->SetObjectArrayElement(one, static_cast<jsize>(2 + p),
+                    env->CallStaticObjectMethod(float_class, float_init,
+                                                area.points[p]));
+            }
+            jstring type = env->NewStringUTF(area.type.c_str());
+            env->SetObjectArrayElement(one, static_cast<jsize>(2 + area.points.size()),
+                                       type);
+            env->DeleteLocalRef(type);
+            env->SetObjectArrayElement(result, static_cast<jsize>(i), one);
+            env->DeleteLocalRef(one);
+        }
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainEnvironment(
         JNIEnv* env, jclass, jstring path, jstring name) {

@@ -348,6 +348,14 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   它实际的用 `StandingWaterAreas`(FXOceanRA3) + 4 个 `StandingWaveAreas` 表达海面，
   现在检测到局部水域就不画全局平面（s01 与教程图不受影响）。九图仍 60 fps、0 崩溃，
   详见 `docs/REVERSE_LOG.md` V110。
+- **局部水域（V111）**：V110 关掉全局平面后 cannes 连海也没了，这版按地图自己的多边形补回来。
+  `StandingWaterAreas` 结构已完整解出（`u32 count` + 每区 `id / name / depth / 3字节 / bump /
+  environment / vertexCount / (x,z)对 / surfaceHeight / type / depthLut`，cannes 的 222 字节
+  精确消耗完），16 顶点三角扇形 → 14 个三角形，坐标按 `WORLD_SCALE` 换成格数后走和地形相同的
+  `mapX/mapZ`，高度用**每区自己的** `surfaceHeight`（200）而不是全局值。实测镜头移到地图边缘可见
+  淡蓝海面与正确海岸线。另核清了「贴图条纹」的疑虑：16 个子格接缝处像素差（17.7/19.1/15.1）
+  与纹理内部相邻像素（18.1）同量级，说明是无缝裁切；斜纹是 `Pavement_SaintPetersburg02`
+  铺装贴图自身的美术，不是 UV 问题。九图 60 fps、0 崩溃，详见 `docs/REVERSE_LOG.md` V111。
 - **联机就绪（确定性模拟）**：多人联网的前提是各端算出的状态完全一致，V109 把这个前提
   补上了。模拟改为固定 **30 Hz tick**（`advanceSimClock`），返回值永远是 1/30 的整数倍，
   不再跟着帧率走；`timeScale` 改为控制每秒走几步而不是步长，免得 2 倍速变成另一套物理。

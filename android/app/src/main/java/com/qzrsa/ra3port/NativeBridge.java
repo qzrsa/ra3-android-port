@@ -69,6 +69,16 @@ public final class NativeBridge {
     /** ambient rgb, diffuse rgb, sun xyz, water flag, water height, fog flag, fog far. */
     public static native float[] nativeTerrainEnvironment(String mapBig, String mapName);
 
+    /**
+     * Water polygons from StandingWaterAreas, as a flat description per area:
+     * {@code [height, pointCount, x0, z0, x1, z1, ..., typeName]}, all in map
+     * world units. Returns null when the map has no standing water areas.
+     *
+     * <p>The polygon is not closed - the last point does not repeat the first -
+     * and a map may carry more than one.
+     */
+    public static native Object[][] nativeWaterAreas(String mapBig, String mapName);
+
     public static native void nativeTerrainRelease();
 
     /**

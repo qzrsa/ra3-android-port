@@ -125,6 +125,25 @@ struct MapEnvironment {
      */
     bool water_areal = false;
     int water_area_count = 0;
+
+    /**
+     * One water polygon, in map world coordinates.
+     *
+     * <p>Field layout, recovered from cannes' StandingWaterAreas and confirmed
+     * by consuming the blob exactly: u32 id, u16-length name, float depth,
+     * u8 flag, u16-length ripple bump texture, u16-length tex, u16-length
+     * environment, u32 vertex count, then that many (x, z) float pairs, then
+     * u32 surface height, u16-length type name, u16-length depth LUT.
+     *
+     * <p>The polygon is not closed: the last point is not a repeat of the
+     * first. Coordinates are map world units (thousands per map), not cells.
+     */
+    struct WaterArea {
+        float height = 0.0f;
+        std::string type;
+        std::vector<float> points;   // x0, z0, x1, z1, ...
+    };
+    std::vector<WaterArea> water_areas;
     // FogSettings: flag, u32 reserved, far distance, RGB colour.
     bool fog_enabled = false;
     float fog_far = 0.0f;

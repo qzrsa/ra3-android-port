@@ -1697,6 +1697,7 @@ public class TerrainViewerActivity extends Activity {
                 // someone else is halfway through replacing.
                 final String summary;
                 final float[] environment;
+                final Object[][] waterAreas;
                 final short[] heights;
                 final byte[] pixels;
                 final short[] tiles;
@@ -1711,6 +1712,8 @@ public class TerrainViewerActivity extends Activity {
                     summary = NativeBridge.nativeTerrainInfo(bigPath, finalMapName, finalTerrainBig);
                     Log.i(TAG, summary);
                     environment = NativeBridge.nativeTerrainEnvironment(bigPath, finalMapName);
+                    waterAreas = (Object[][]) NativeBridge.nativeWaterAreas(
+                            bigPath, finalMapName);
                     heights = NativeBridge.nativeTerrainHeights(
                             bigPath, finalMapName, finalTerrainBig);
                     pixels = NativeBridge.nativeTerrainPixels(
@@ -1749,6 +1752,10 @@ public class TerrainViewerActivity extends Activity {
                 }
                 Log.i(TAG, sample.toString());
                 if (environment != null) renderer.setEnvironment(environment);
+                // Before setTerrain: the mesh build decides which water to draw,
+                // and area water has to be known by then or cannes falls back to
+                // the global plane it should not use.
+                renderer.setWaterAreas(waterAreas);
                 final String packText = loadModelPack(finalModelPack);
                 renderer.setTerrain(heights, pixels, tiles, size[0], size[1],
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
