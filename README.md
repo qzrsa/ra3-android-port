@@ -336,6 +336,15 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   细越亏。帧日志现在会把 `serial`/`fanout` 打出来，不然两种运行看不出区别。
   九图回归全 60 fps、崩溃与异常均为 0，见 `docs/REVERSE_LOG.md` V108。
   测量注意：不要用 `--ez finish true` 判余量，那个诊断同步本身会把读数拉到 21~23 ms。
+- **联机就绪（确定性模拟）**：多人联网的前提是各端算出的状态完全一致，V109 把这个前提
+  补上了。模拟改为固定 **30 Hz tick**（`advanceSimClock`），返回值永远是 1/30 的整数倍，
+  不再跟着帧率走；`timeScale` 改为控制每秒走几步而不是步长，免得 2 倍速变成另一套物理。
+  单位初始冷却从 `Math.random()` 换成按槽位取值的 splitmix64（整数运算，跨架构逐位相同），
+  战斗仲裁与 AI 节拍改成整数计数。新增 `stateHash()` 每秒打一次状态指纹（位置量化到
+  1/1024 世界单位，吸收 `Math.sin` 的 1 ulp 跨平台差异），`tools/lockstep_check.sh` 实测
+  同种子两次运行 tick 630/660 哈希逐位相同、异种子必然分叉。这仍是**前提而非法功能**：
+  指令队列、帧同步、房间与 NAT 穿透、断线重连都还没做，见 `docs/REVERSE_LOG.md` V109。
+  开关：`--el seed N`、`--ez nohash true`。
 
 ### 建造栏（可造、扣钱、出货）
 

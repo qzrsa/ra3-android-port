@@ -662,6 +662,13 @@ public class TerrainViewerActivity extends Activity {
         // A/B, and the log now prints `serial`/`fanout` so the two are never
         // confused. See REVERSE_LOG V108 for the numbers.
         renderer.setSkinThreads(getIntent().getIntExtra("skinthreads", 1));
+        // `--el seed N` sets the seed every simulated random draw derives from.
+        // Networking needs two devices to agree exactly, and the spawn-time
+        // weapon cooldown was the one place the simulation read a global
+        // random stream. Fixed default so a replay of the same map is
+        // reproducible; a real lobby will carry the host's value here.
+        renderer.setMatchSeed(getIntent().getLongExtra("seed", 0x524133L));
+        renderer.setStateHash(!getIntent().getBooleanExtra("nohash", false));
         // `--ez nofarpose true` keeps re-skinning units that are only a few
         // pixels tall, the way it was before their poses were held.
         renderer.setFreezeFarPoses(!getIntent().getBooleanExtra("nofarpose", false));

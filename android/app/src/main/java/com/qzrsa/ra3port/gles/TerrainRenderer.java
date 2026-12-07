@@ -175,6 +175,31 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private long lastFrameNanos;
     private long frameNanos;
     private int frameCount;
+    // --- simulation clock ------------------------------------------------
+    // The simulation runs on a fixed tick, never on the frame delta. This is
+    // not an optimisation: a variable step makes the outcome depend on how
+    // fast the device draws, so two phones watching the same match diverge
+    // within seconds. Networking needs every peer to compute the same state
+    // from the same inputs, which is only possible if the step is a constant.
+    //
+    // 30 Hz matches the retail logic rate and costs nothing: the costs that
+    // matter (skinning, terrain, draw submission) are per frame, not per tick.
+    static final int TICK_HZ = 30;
+    static final float TICK_SECONDS = 1f / TICK_HZ;
+    /** Real time not yet spent by the simulation, in nanoseconds. */
+    private long tickAccumNanos;
+    /** Ticks simulated since the match started; the network's frame number. */
+    private int simTick;
+    /** Ticks simulated in the current frame, for the log. */
+    private int ticksThisFrame;
+    private int tickClampCount;
+    /** How often to log a state fingerprint; 0 disables it. */
+    private int hashEveryTicks = TICK_HZ;
+    /**
+     * Longest run of catch-up ticks allowed in one frame. Without a cap a slow
+     * frame asks for more ticks, which makes the next frame slower still.
+     */
+    private static final int MAX_TICKS_PER_FRAME = 4;
     // Where the frame actually goes. The multi-core question cannot be answered
     // from a total: 20 ms of GPU wait and 20 ms of Java both print as 20 ms, and
     // only one of them can be fixed with threads.
@@ -2743,7 +2768,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private float[] unitHarvLoad;      // $ in the hold
     private int[] unitHarvNode;        // index into oreNodes while travelling/mining
     private float[] unitHarvHold;      // time accumulator for mining ticks
-    private float combatClock;
+    private int combatClockTicks;
     private boolean combatOn = true;
     private int kills;
     /** Kills credited to each side, index 0 allied / 1 soviet / 2 japan. */
@@ -2761,7 +2786,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private FloatBuffer tracerBuf;
     private static final int MAX_TRACERS = 64;
     /** How often target acquisition runs; 5 Hz is plenty for a viewer. */
-    private static final float COMBAT_STEP = 0.2f;
+    /**
+     * Combat arbitration runs every 6 ticks (5 Hz at 30 Hz logic).
+     *
+     * <p>Counted in ticks, not in seconds. A float accumulator would be fine
+     * on one device, but {@code clock += dt} with dt = 1/30 does not land on
+     * exactly 0.2, so the tick on which a shot is arbitrated can come out one
+     * step earlier or later depending on rounding. Two peers then fire on
+     * different ticks and the match diverges. An integer counter has no such
+     * question: 6 ticks is 6 ticks.
+     */
+    private static final int COMBAT_STEP_TICKS = Math.max(1, Math.round(0.2f * TICK_HZ));
     /** How long a shot stays on screen; `--ei tracerms` overrides it. */
     private float tracerLife = 0.35f;
     /** Lobby game speed; multiplies the frame delta (see {@link #setTimeScale}). */
@@ -2893,10 +2928,104 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     }
 
     /**
-     * Match pace, chosen in the lobby. 1.0 is the pace every earlier build ran
-     * at; it multiplies the frame delta, so movement, mining, weapon cooldowns
-     * and animation sampling all speed up or slow down together. The camera is
-     * driven by pointer events rather than dt, so panning stays finger-accurate.
+     * Lobby game speed, as a multiple of the normal tick rate.
+     *
+     * <p>1.0 is the pace every earlier build ran at. It scales how much real
+     * time goes into the tick accumulator, so movement, mining, cooldowns and
+     * animation sampling all speed up together while no single step grows.
+     * The camera is driven by pointer events rather than dt, so panning stays
+     * finger-accurate.
+     */
+    /**
+     * Turns elapsed real time into whole simulation ticks.
+     *
+     * <p>Returns the amount of time the simulation should advance by this
+     * frame: always an exact multiple of {@link #TICK_SECONDS}, never a raw
+     * frame delta. That property is what makes two devices agree, and it is
+     * also why {@code timeScale} cannot simply multiply the delta - a 2x match
+     * that ran each step at twice the length would produce different physics
+     * from a 1x match. Instead the scale decides how much real time is fed to
+     * the accumulator, so a step is always the same size and only the number
+     * of steps per second changes.
+     */
+    private float advanceSimClock(long elapsedNanos) {
+        // A frame that took longer than half a second is a pause (app switch,
+        // shader compile, debugger), not 500 ms of game time: dropping it is
+        // both the honest reading and what keeps catch-up from snowballing.
+        if (elapsedNanos > 500_000_000L) elapsedNanos = 500_000_000L;
+        tickAccumNanos += (long) (elapsedNanos * timeScale);
+        final long tickNanos = (long) (TICK_SECONDS * 1.0e9f);
+        int ticks = 0;
+        while (tickAccumNanos >= tickNanos) {
+            tickAccumNanos -= tickNanos;
+            ++ticks;
+            if (ticks >= MAX_TICKS_PER_FRAME) {
+                // Keep at most one tick of debt; the rest is dropped so a
+                // device that cannot keep up falls behind in time rather than
+                // spiralling into an ever-growing catch-up queue.
+                if (tickAccumNanos > tickNanos) {
+                    tickAccumNanos = tickNanos;
+                    ++tickClampCount;
+                }
+                break;
+            }
+        }
+        ticksThisFrame = ticks;
+        simTick += ticks;
+        return ticks * TICK_SECONDS;
+    }
+
+    /** Simulation ticks since the match started: the number the netcode uses. */
+    public int simTick() {
+        return simTick;
+    }
+
+    /**
+     * A fingerprint of the simulation state, for comparing two peers.
+     *
+     * <p>This is the one tool that makes a desync debuggable. Two devices that
+     * disagree about tick 400 of the same match will otherwise only show it as
+     * "his tanks were somewhere else", which is useless. With a hash per tick
+     * the first divergent tick names itself and the search collapses to a
+     * hundred lines of code.
+     *
+     * <p>Positions are quantised before hashing. {@code Math.sin} and friends
+     * are allowed to differ in the last bit between ARM and x86 — the Java
+     * spec asks for 1 ulp, not for bit-exactness — so hashing raw floats would
+     * report a desync on two machines that are actually in agreement to
+     * 1e-7. Quantising to 1/1024 of a world unit (a unit is ~0.015 world
+     * units tall, so this is a fraction of a pixel) absorbs that while still
+     * catching anything that would matter.
+     *
+     * <p>Only integer and quantised state is folded in: no absolute time, no
+     * frame counters, nothing that legitimately differs between peers.
+     */
+    public long stateHash() {
+        long h = 0xCBF29CE484222325L;   // FNV-1a, 64 bit
+        h = (h ^ simTick) * 0x100000001B3L;
+        if (instanceData != null && unitTeam != null) {
+            final int n = instanceCount;
+            h = (h ^ n) * 0x100000001B3L;
+            for (int i = 0; i < n; ++i) {
+                final int o = i * 5;
+                h = (h ^ Math.round(instanceData[o + 1] * 1024f)) * 0x100000001B3L;
+                h = (h ^ Math.round(instanceData[o + 3] * 1024f)) * 0x100000001B3L;
+                h = (h ^ unitTeam[i]) * 0x100000001B3L;
+                if (unitHp != null) {
+                    // Health to 1/64: enough to catch a missed shot, coarse
+                    // enough to survive float summation order.
+                    h = (h ^ Math.round(unitHp[i] * 64f)) * 0x100000001B3L;
+                }
+            }
+        }
+        return h;
+    }
+
+    /**
+     * Lobby game speed, as a multiple of the normal tick rate.
+     *
+     * <p>It changes how many ticks a second of real time buys, not the size of
+     * a tick. See {@link #advanceSimClock} for why that distinction matters.
      */
     public void setTimeScale(float scale) {
         timeScale = scale <= 0.1f ? 1f : Math.min(2f, scale);
@@ -3409,7 +3538,54 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (unitStructure != null) unitStructure[i] = GameData.isStructure(name);
         if (unitYard != null) unitYard[i] = GameData.isConstructionYard(name);
         if (unitTarget != null && i < unitTarget.length) unitTarget[i] = -1;
-        unitCool[i] = (float) (Math.random() * WeaponData.cadence(WeaponData.weapon(name)));
+        // Deterministic, not Math.random(): a unit spawns with a random amount
+        // of its weapon cadence already elapsed, and if that number differed
+        // between peers the two simulations would desync on the very first
+        // frame that unit fires. Seeded by the match seed plus the instance
+        // index, so the same spawn order draws the same numbers everywhere.
+        unitCool[i] = (float) (unitRandomAt(i)
+                * WeaponData.cadence(WeaponData.weapon(name)));
+    }
+
+    // --- deterministic randomness ----------------------------------------
+    // Every random number the simulation consumes has to be reproducible from
+    // the match seed alone. A splitmix64 step over (seed, stream) gives that:
+    // it is exact integer arithmetic, so it is bit-identical on any JVM, ARM
+    // or x86 target, unlike Math.random() which draws from a global stream
+    // whose position nobody can reproduce.
+    private long matchSeed = 0x9E3779B97F4A7C15L;
+
+    /** Sets the seed every simulated random draw derives from. */
+    public void setMatchSeed(long seed) {
+        matchSeed = seed;
+        Log.i("ra3port", "match seed " + Long.toHexString(seed));
+    }
+
+    public long matchSeed() {
+        return matchSeed;
+    }
+
+    /** {@code --ez nohash true}: turns off the once-a-second state fingerprint. */
+    public void setStateHash(boolean on) {
+        hashEveryTicks = on ? TICK_HZ : 0;
+    }
+
+    /**
+     * The draw for spawn slot {@code index}: a pure function of seed and slot.
+     *
+     * <p>Indexed rather than streamed on purpose. A sequential PRNG would make
+     * the value a unit gets depend on how many other random numbers were
+     * consumed before it - spawn order, deploy timing - so a replay that
+     * skipped one draw would shift every later number. Deriving it from the
+     * index keeps each draw independent.
+     */
+    private float unitRandomAt(int index) {
+        long z = matchSeed + (index + 1L) * 0x9E3779B97F4A7C15L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        z = z ^ (z >>> 31);
+        // Top 24 bits: exactly representable, so no rounding differences.
+        return (float) ((z >>> 40) / (float) (1 << 24));
     }
 
     /** Debug: stretches the shot flash so it survives a screenshot. */
@@ -4245,7 +4421,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             AI_BARRACKS = 3, AI_FACTORY = 4, AI_DEFENSE = 5;
 
     /** Seconds between two decisions; the sidebar polls at 100 ms, a base does not need to. */
-    private static final float AI_TICK = 1f;
+    private static final int AI_TICK_TICKS = TICK_HZ;
     /**
      * Credits per second with no refinery. This is the floor a base cannot
      * lose - enough to put a yard back up after a raid - and deliberately not
@@ -4348,7 +4524,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
     private final boolean[] aiOn = new boolean[3];
     private final float[] aiBank = new float[3];
-    private final float[] aiThinkClock = new float[3];
+    private final int[] aiThinkClock = new int[3];
     private final float[] aiWaveClock = new float[3];
     private final float[] aiStatusClock = new float[3];
     private final boolean[] aiPushed = new boolean[3];
@@ -4779,11 +4955,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (matchResult != 0 || unitHp == null) return;
         for (int t = 0; t < 3; ++t) {
             if (!aiOn[t]) continue;
-            aiThinkClock[t] += dt;
-            if (aiThinkClock[t] < AI_TICK) continue;
-            final float step = aiThinkClock[t];
-            aiThinkClock[t] = 0f;
-            aiThink(t, step);
+            aiThinkClock[t] += 1;
+            if (aiThinkClock[t] < AI_TICK_TICKS) continue;
+            aiThinkClock[t] = 0;
+            // The AI still reasons in seconds internally; what changed is only
+            // when it is allowed to run, so income and cooldowns keep their
+            // old meaning.
+            aiThink(t, AI_TICK_TICKS * TICK_SECONDS);
         }
     }
 
@@ -5898,13 +6076,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
     }
 
-    private void stepCombat(float dt) {
+    /**
+     * Combat arbitration. Takes no delta: it is gated by {@link
+     * #COMBAT_STEP_TICKS} and always advances by exactly one step, which is
+     * what makes two peers agree on which tick a shot lands.
+     */
+    private void stepCombat() {
         if (matchResult != 0) return;
         if (!combatOn || unitHp == null || modelScale <= 0f) return;
-        combatClock += dt;
-        if (combatClock < COMBAT_STEP) return;
-        final float step = combatClock;
-        combatClock = 0f;
+        combatClockTicks += 1;
+        if (combatClockTicks < COMBAT_STEP_TICKS) return;
+        combatClockTicks = 0;
+        final float step = COMBAT_STEP_TICKS * TICK_SECONDS;
         decayPowerTimers(step);
 
         final int n = instanceCount;
@@ -8749,17 +8932,18 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             clearUnitSelection();
         }
         float dt = 0f;
+        ticksThisFrame = 0;
         if (lastFrameNanos != 0) {
-            frameNanos += frameStart - lastFrameNanos;
-            dt = (frameStart - lastFrameNanos) / 1.0e9f;
+            final long elapsed = frameStart - lastFrameNanos;
+            frameNanos += elapsed;
             ++frameCount;
+            // Accumulate real time, then spend it in whole ticks. `dt` below is
+            // the number of ticks times TICK_SECONDS, so the simulation only
+            // ever advances in exact multiples of one step regardless of the
+            // frame rate.
+            dt = advanceSimClock(elapsed);
         }
         lastFrameNanos = frameStart;
-        // Lobby game speed. Applied to the simulation delta only: the frame
-        // itself is still drawn every vsync, and the camera reads pointer
-        // deltas rather than dt, so a slow match does not turn into a slow
-        // camera.
-        dt *= timeScale;
         // Sky reads off the map's own ambient: the clear colour used to be a
         // fixed dark navy, which under a daylight terrain looked like a night
         // sky pasted over a sunny map. Night maps keep their dark clear because
@@ -8882,9 +9066,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     wipeTeam = 0;
                 }
                 stepAi(dt);
-                stepCombat(dt);
+                stepCombat();
                 checkVictory(dt);
                 ageTracers(dt);
+                // Once a second of game time, publish the state fingerprint.
+                // Keyed on the absolute tick, not on "30 ticks since the last
+                // log": the latter starts wherever the first frame landed, so
+                // two runs end up reporting tick 571 and tick 570 and there is
+                // nothing to compare. Aligned to a multiple, the same tick is
+                // reported on every machine and the strings can be diffed.
+                if (hashEveryTicks > 0 && simTick > 0 && simTick % hashEveryTicks == 0) {
+                    Log.i("ra3port", String.format(Locale.US,
+                            "state tick=%d hash=%016x units=%d",
+                            simTick, stateHash(), instanceCount));
+                }
             }
             modelPass.setTeamTint(teamTint, unitTeam);
             // Merge the scenery once per map, here: the teams are known by now
@@ -8922,6 +9117,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d"
                             + " verts=%d+%d (@%.2f res) chunks=%d/%d held=%d/%d"
                             + " smt=%d/%.0fus %s n=%d/%.0fus"
+                            + " tick=%d/%d%s"
                             + " seg=%.1f/%.1f/%.1f/%.1f head=%.1f mcpu=%d/gl=%d/bat=%d%s%s",
                     frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
                     modelPass.animatedCount(), modelPass.skinMicros(),
@@ -8932,6 +9128,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     modelPass.skinThreads(), modelPass.skinWallMicros(),
                     modelPass.skinPathReport(),
                     modelPass.skinCallsFrame(), modelPass.skinTotalMicros(),
+                    ticksThisFrame, simTick,
+                    tickClampCount > 0 ? " clamp" : "",
                     segLogicNanos / segDiv, segTerrainNanos / segDiv,
                     segModelNanos / segDiv, segTailNanos / segDiv,
                     segHeadNanos / segDiv,
