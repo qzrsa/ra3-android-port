@@ -307,6 +307,22 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainBlendTiles(
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainBlendDirs(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->blend_dir.empty()) return nullptr;
+        const jsize count = static_cast<jsize>(terrain->blend_dir.size());
+        jbyteArray result = env->NewByteArray(count);
+        env->SetByteArrayRegion(result, 0, count,
+                reinterpret_cast<const jbyte*>(terrain->blend_dir.data()));
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainBlendWeights(
         JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
     try {

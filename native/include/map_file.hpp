@@ -102,6 +102,13 @@ struct TerrainData {
      */
     std::vector<uint16_t> blend_tile;   // per cell, secondary tile value
     std::vector<uint8_t> blend_weight;  // per cell, 0..255
+    /**
+     * Per-cell BlendDirection as a 6-bit mask (bit i set when byte i == 1).
+     * The retail enum has 12 named values: four single edges, four outer
+     * corners and four "Except" inner corners. The renderer uses this to vary
+     * the blend weight across a quad instead of a flat average.
+     */
+    std::vector<uint8_t> blend_dir;     // per cell, 0..63
     /** One line about the blend table, for the log. */
     std::string blend_note;
     /**

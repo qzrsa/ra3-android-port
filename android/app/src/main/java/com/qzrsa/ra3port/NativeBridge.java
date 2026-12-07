@@ -52,6 +52,8 @@ public final class NativeBridge {
 
     public static native byte[] nativeTerrainBlendWeights(String mapBig, String mapName, String terrainBig);
 
+    public static native byte[] nativeTerrainBlendDirs(String mapBig, String mapName, String terrainBig);
+
     /**
      * The map's terrain texture names, in atlas order. Tile values are
      * {@code textureIndex * 64 + subCell}, so a name is what lets the renderer

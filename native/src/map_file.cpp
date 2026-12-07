@@ -448,7 +448,9 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
 
         // BlendInfo table: two magic u32s, then `blendsCount` 18-byte records of
         //   i32  secondaryTextureTile
-        //   u8[6] blendDirection  (one byte per cell edge, each 0 or 1)
+        //   u8[6] blendDirection  (six byte flags, 1 = active; other values
+        //                          such as 2/3 are ignored by the retail
+        //                          ToBlendDirection, which tests == 1)
         //   u32  i3, u32 i4
         // Record width and count confirmed by consuming cannes' tail exactly:
         // 18286 * 18 + 8 = 329156 bytes, and the header's "blends+1" field is
@@ -457,6 +459,7 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         {
             out.blend_tile.assign(area, 0);
             out.blend_weight.assign(area, 0);
+            out.blend_dir.assign(area, 0);
             const size_t rec_start = bo + 8;
             const size_t remain = bd.size() > rec_start ? bd.size() - rec_start : 0;
             const uint32_t rec_count = static_cast<uint32_t>(remain / 18);
@@ -476,8 +479,12 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                         (static_cast<uint32_t>(rec[3]) << 24));
                     if (secondary < 0) continue;
                     int edges = 0;
+                    uint8_t dir_mask = 0;
                     for (int e = 0; e < 6; ++e) {
-                        if (rec[4 + e] == 1) ++edges;
+                        if (rec[4 + e] == 1) {
+                            ++edges;
+                            dir_mask |= static_cast<uint8_t>(1u << e);
+                        }
                     }
                     if (edges == 0) continue;
                     // 1 edge -> 1/4 coverage, 4 edges -> 3/4. Kept below 1 on
@@ -485,6 +492,7 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                     // what the tile value itself should be, not a blend.
                     const float w = 0.25f + 0.125f * static_cast<float>(edges - 1);
                     out.blend_tile[i] = static_cast<uint16_t>(secondary);
+                    out.blend_dir[i] = dir_mask;
                     out.blend_weight[i] = static_cast<uint8_t>(
                         std::min(1.0f, std::max(0.0f, w)) * 255.0f);
                     ++blending;

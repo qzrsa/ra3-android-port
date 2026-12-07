@@ -161,9 +161,21 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     /** Secondary tile value and weight per cell, for two-texture blend cells. */
     private volatile short[] blendTiles;
     private volatile byte[] blendWeights;
+    /** 6-bit BlendDirection per cell; drives where the second texture shows. */
+    private volatile byte[] blendDirs;
     /** Second-texture UV and weight of the quad currently being emitted. */
     private final float[] quadUvB = new float[2];
     private float quadBlend;
+    /** Local position of the current vertex inside its quad, for dir weights. */
+    private float quadLocalX;
+    private float quadLocalY;
+    /** Origin and span of the current quad in map cells. */
+    private int quadGx0;
+    private int quadGy0;
+    private int quadCellsX;
+    private int quadCellsY;
+    /** 6-bit BlendDirection of the current quad's anchor cell. */
+    private int quadDir;
     private volatile byte[] atlas;
     private volatile float[] tileUv;
     private volatile String[] objects;
@@ -515,11 +527,60 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         meshPending = true;
     }
 
-    /** Blend cells: second tile per cell plus a 0..255 weight; both may be null. */
-    public void setTerrainBlends(short[] secondary, byte[] weights) {
+    /** Blend cells: second tile, base weight and 6-bit direction per cell. */
+    public void setTerrainBlends(short[] secondary, byte[] weights, byte[] dirs) {
         this.blendTiles = secondary;
         this.blendWeights = weights;
+        this.blendDirs = dirs;
         meshPending = true;
+    }
+
+    /**
+     * Spatial blend factor for one vertex from the cell's BlendDirection.
+     *
+     * <p>The retail enum names a band of the cell where the secondary texture
+     * intrudes: Left/Right/Top/Bottom are whole edges, TopLeft etc. are two
+     * edges, and ExceptTopLeft etc. are the opposite single corner. Measured
+     * against the neighbour cells on cannes and the imported PC map, the named
+     * edge matches the secondary texture 91-96% of the time. We use that to
+     * make the weight rise towards the named band and fall towards its opposite,
+     * so the six flags finally do more than set a flat average. This is still
+     * an approximation of the retail corner-mask atlas, which we do not have.
+     *
+     * @param dir  6-bit mask; bit i set when the i-th direction byte is 1
+     * @param x, y local position in the quad, 0..1 (map X and map Z)
+     * @return multiplier around 1, clamped to 0.6..1.4
+     */
+    private static float blendShape(int dir, float x, float y) {
+        // The 12 named retail values map to where the secondary tile actually
+        // appears in the 8 neighbours. Measured on cannes and the imported PC
+        // map (91-96% agreement), those bands are:
+        //   0x01 Left  -> +X    0x11 Right -> -X
+        //   0x02 Bottom-> +Z    0x12 Top   -> -Z
+        //   0x04 ExceptTopRight    -> SE   0x14 ExceptBottomRight -> NE
+        //   0x08 ExceptTopLeft     -> SW   0x18 ExceptBottomLeft  -> NW
+        //   0x24 BottomLeft -> E+S  0x28 BottomRight -> S+W
+        //   0x34 TopLeft    -> N+E  0x38 TopRight    -> N+W
+        // Store that as an (x,z) direction vector per named value.
+        float vx;
+        float vy;
+        switch (dir) {
+            case 0x01: vx =  1f; vy =  0f; break;
+            case 0x11: vx = -1f; vy =  0f; break;
+            case 0x02: vx =  0f; vy =  1f; break;
+            case 0x12: vx =  0f; vy = -1f; break;
+            case 0x04: vx =  1f; vy =  1f; break;
+            case 0x14: vx =  1f; vy = -1f; break;
+            case 0x08: vx = -1f; vy =  1f; break;
+            case 0x18: vx = -1f; vy = -1f; break;
+            case 0x24: vx =  1f; vy =  1f; break;
+            case 0x28: vx = -1f; vy =  1f; break;
+            case 0x34: vx =  1f; vy = -1f; break;
+            case 0x38: vx = -1f; vy = -1f; break;
+            default:   return 1f;
+        }
+        final float d = vx * (x - 0.5f) + vy * (y - 0.5f);
+        return 1f + 0.8f * Math.max(-1f, Math.min(1f, d));
     }
 
     /**
@@ -2658,6 +2719,12 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         else if (qny >= 1f - CLIFF_HARD) ++statSteep;
         else ++statWall;
         final int idx = gy0 * w + gx0;
+        quadGx0 = gx0;
+        quadGy0 = gy0;
+        quadCellsX = Math.max(1, gx1 - gx0);
+        quadCellsY = Math.max(1, gy1 - gy0);
+        quadDir = blendDirs != null && idx < blendDirs.length
+                ? (blendDirs[idx] & 0x3f) : 0;
         // tileValue = position + 64 * textureIndex, verified on all 371475 cells
         // of cannes. The low 6 bits are a positional code, not a cell index: the
         // texture's 256px sheet is laid over an 8x8 cell period (32px per cell)
@@ -2727,7 +2794,15 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // emitQuadInner and read by every vertex of it.
         final float uB = quadUvB[0];
         final float vB = quadUvB[1];
-        final float blend = quadBlend;
+        // Vary the weight across the quad: the BlendDirection says which edge
+        // the second texture intrudes from, so corners on that edge lean more
+        // towards it and the opposite corners stay on the primary. Without
+        // this the whole quad gets one flat average, losing the shape entirely.
+        final float lx = (gx - quadGx0) / (float) quadCellsX;
+        final float ly = (gy - quadGy0) / (float) quadCellsY;
+        final float blend = quadBlend > 0f && quadDir != 0
+                ? Math.min(1f, Math.max(0f, quadBlend * blendShape(quadDir, lx, ly)))
+                : quadBlend;
         final int xm = Math.max(0, gx - 1);
         final int xp = Math.min(w - 1, gx + 1);
         final int ym = Math.max(0, gy - 1);

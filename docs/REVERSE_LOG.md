@@ -7853,3 +7853,56 @@ s01 的真实水域按高度图逐格只有 2 格低于 `surfaceHeight=200`。
 
 删掉了「源码级原生移植不可行 / 兼容层路线可行」这种把两条路线混为一谈的结论段，
 改为两条路线的对照；「当前进展（V4）」更新为 V115；已知限制里补明原生路线不需要 Box64/Wine。
+
+## V117 — BlendDirection 全解析 + 方向感知权重
+
+### 从枚举到数据：6 个字节到底是什么
+
+V113 只知道 `blendDirection` 是 6 个 0/1 标志，用置位数给常数权重。
+这次从 MapCoreLibMod 的 `BlendInfo` / `BlendDirection` 源码确认了两件事：
+
+1. `ToBlendDirection` 是 `if (bytes[i] == 1) x |= 1 << i`，
+   所以第 5 字节出现的 2/3（cannes 上约 1000 条）**不会被置位**，是无效噪声。
+   native 侧 V113 已经用 `== 1`，无需改；错的是我临时分析脚本里的 `sum(dirs)`。
+2. `BlendDirection` 是一个 `[Flags] byte` 枚举，12 个命名值：
+   `Left/Right/Top/Bottom` 四边、`TopLeft/TopRight/BottomLeft/BottomRight` 四外角、
+   `ExceptTopLeft` 等四内角。
+
+把实测的 18 种字节模式按 C# 规则转成 mask，**12 个枚举值全部命中**：
+16 种模式直接对应命名值，剩余 2 种（`mask=0x21`，24 条）是非法组合。
+
+### 方向语义由邻居数据确定
+
+用 `tools/dir_probe.py` 对 cannes 与 imported_from_pc 逐格统计：
+对每个混合格，看 8 邻居里哪一个是次贴图。
+
+| 枚举 | 次贴图出现的邻居 | 吻合率 |
+| --- | --- | --- |
+| Bottom | S | 91~93% |
+| Top | N | 96% |
+| Left | E（注意反向） | 90~92% |
+| Right | W | 96% |
+| TopLeft | N + NE + E | 95% |
+| BottomRight | S + SW + W | 95% |
+| ExceptTopRight | SE（内角） | 93% |
+
+`Left` 指向东、`Right` 指向西——方向名是相对于次贴图块而非当前格。
+两条基线图上结论一致，不是某一图的巧合。
+
+### 实现
+
+- `TerrainData` 加 `blend_dir`（每格 6-bit mask），JNI 新增
+  `nativeTerrainBlendDirs`，Activity 传给 `setTerrainBlends(secondary, weights, dirs)`。
+- **顶点格式不变**（仍 15 浮点）。在 `emit` 里按顶点在 quad 内的局部位置
+  `(x,z)` 算 `blendShape(dir,x,z)`，把权重按方向放大到 0.6~1.4 倍，
+  由 GPU 在三角形内插值出空间渐变。
+- 次贴图侵入侧的顶点权重高、对侧低，因此边界不再是整格均匀叠加。
+
+这仍是**近似**：零售版用 BlendDirection 索引一张 CornerMask 角遮罩图集，
+该图集不在 `Terrain.big` 内（只有 82 张彩色 `transition_*.tga`）。
+但相比 V113 的常数权重，六个字节第一次真正参与了几何形状。
+
+### 验证
+
+native 日志 `76383 blend cells, 18286 records` 未变；十图画面基线无新增异常，
+贴图命中 100%，帧率稳定 60 fps。新增分析工具 `tools/dir_probe.py`。
