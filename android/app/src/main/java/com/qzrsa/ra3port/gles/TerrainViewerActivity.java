@@ -1963,6 +1963,30 @@ public class TerrainViewerActivity extends Activity {
                         atlas, atlasSize[0], atlasSize[1], tileUv, objects);
                 if (texNames != null) renderer.setTerrainTextureNames(texNames);
                 renderer.setTerrainBlends(blendTiles, blendWeights, blendDirs);
+                // Trigger-area outlines are map logic made visible: the same
+                // polygons the retail script engine tests units against. They
+                // ride the mesh rebuild, so hand them over before setTerrain's
+                // build triggers.
+                float[] areaPacked = null;
+                String[] areaNames = null;
+                try {
+                    areaPacked = NativeBridge.nativeTriggerAreas(
+                            bigPath, finalMapName, finalTerrainBig);
+                    areaNames = NativeBridge.nativeTriggerAreaNames(
+                            bigPath, finalMapName, finalTerrainBig);
+                } catch (Throwable t) {
+                    Log.w(TAG, "trigger areas read failed: " + t.getMessage());
+                }
+                if (areaPacked != null) {
+                    renderer.setTriggerAreas(areaPacked);
+                    final StringBuilder names = new StringBuilder();
+                    for (String n : areaNames) {
+                        names.append(' ').append(n);
+                    }
+                    Log.i(TAG, "trigger areas: " + areaNames.length + names);
+                } else {
+                    Log.i(TAG, "trigger areas: none");
+                }
                 // Spawn points are map data, not a guess: the waypoint objects
                 // named Player_N_Start say where each seat opens. Handing them
                 // over before the first base is delivered is what lets the

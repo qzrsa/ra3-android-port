@@ -413,6 +413,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final float SPAWN_LIFT = 0.001f;
     private static final int MARK_SEGMENTS = 48;
     private FloatBuffer markBuffer;
+    /** Trigger area polygons: packed source data and the built line vertices. */
+    private volatile float[] areaPacked;
+    private FloatBuffer areaBuffer;
+    private int areaVertCount;
+    private int areaFillVerts;
 
     /**
      * Vertical field of view, radians.
@@ -632,6 +637,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         this.blendTiles = secondary;
         this.blendWeights = weights;
         this.blendDirs = dirs;
+        meshPending = true;
+    }
+
+    /**
+     * Trigger area polygons, packed as [count, then per area: pointCount,
+     * flag, unk, x,y pairs in SAGE world units (10 per heightmap cell)].
+     * Drawn as outlines on the terrain once the mesh is rebuilt.
+     */
+    public void setTriggerAreas(float[] packed) {
+        this.areaPacked = packed;
         meshPending = true;
     }
 
@@ -1724,6 +1739,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // The water plane has to be decided before the objects are stood on the
         // map: a structure placed on a water cell needs to know the surface to
         // stand on. Measuring the placements first breaks that circle.
+        buildTriggerAreas(h, w, ht);
         measurePlacements(h, w, ht);
         buildWater(min, span, w, ht);
         buildObjects(h, w, ht, min, span);
@@ -2550,7 +2566,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final float y = ground + 0.003f;
         final float tall = Math.max(modelPass.topOf(model) * modelScale, r * 1.4f);
         if (ghostBuffer == null) {
-            ghostBuffer = ByteBuffer.allocateDirect(128 * 12 * 4)
+            ghostBuffer = ByteBuffer.allocateDirect(128 * FLOATS_PER_VERTEX * 4)
                     .order(ByteOrder.nativeOrder()).asFloatBuffer();
         }
         ghostBuffer.clear();
@@ -2576,7 +2592,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         for (int k = 0; k < 4; ++k) {
             ghostPost(px[k], y, y + tall, pz[k], rx, rz, post, cr, cg, cb, 0.55f);
         }
-        final int verts = ghostBuffer.position() / 12;
+        final int verts = ghostBuffer.position() / FLOATS_PER_VERTEX;
         if (verts == 0) return;
         ghostBuffer.position(0);
         GLES20.glUniform1f(texturedHandle, 0f);
@@ -2594,6 +2610,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         ghostBuffer.put(r).put(g).put(b).put(a);
         ghostBuffer.put(0f).put(0f);
         ghostBuffer.put(0f).put(1f).put(0f);
+        ghostBuffer.put(0f).put(0f).put(0f);
     }
 
     private void ghostQuad(float ax, float ay, float az, float bx, float by, float bz,
@@ -2621,7 +2638,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (unitHp == null || unitMove == null || modelScale <= 0f) return;
         final int n = Math.min(instanceCount, unitHp.length);
         // Seven quads per unit at most: trough, three fill rows, three chevrons.
-        final int maxVerts = Math.min(n, MAX_HP_BARS) * 12 * 7;
+        final int maxVerts = Math.min(n, MAX_HP_BARS) * 6 * 7;
         if (maxVerts == 0) return;
         if (hpBars == null || hpBars.capacity() < maxVerts * FLOATS_PER_VERTEX) {
             hpBars = ByteBuffer.allocateDirect(maxVerts * FLOATS_PER_VERTEX * 4)
@@ -2705,7 +2722,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             // is the fill inside it, from the right edge leftwards, so the
             // empty part of a bar reads as empty rather than as missing.
             putBarQuad(cx, cy, cz, rx, rz, hw, hh, 0f, 0f, 0f, 0.94f);
-            written += 12;
+            written += 6;
             final float row = hh * 2f / 5f;          // one of the five pixels
             final float fill = hw * frac;
             // Anchored so the bar empties from the right. The offset is
@@ -2725,7 +2742,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                         rx, rz, fill, row, mr, mg, mb, 1f);
                 putBarQuad(cx + rx * shift, cy - row, cz + rz * shift,
                         rx, rz, fill, row, dr, dg, db, 1f);
-                written += 36;
+                written += 18;
             }
             // Chevrons above the bar, one per rank past the first: one pip is a
             // 老兵, two a 精锐, three a 英雄 - the same count the retail badge
@@ -2742,7 +2759,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     final float off = start + k * gap;
                     putBarQuad(cx + rx * off, py, cz + rz * off, rx, rz,
                             pw, pw * 0.6f, 1f, 0.80f, 0.22f, 0.98f);
-                    written += 12;
+                    written += 6;
                 }
             }
         }
@@ -2774,6 +2791,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             hpBars.put(r).put(g).put(b).put(a);
             hpBars.put(0f).put(0f);
             hpBars.put(0f).put(1f).put(0f);
+            hpBars.put(0f).put(0f).put(0f);
         }
     }
 
@@ -6908,6 +6926,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 tracerBuf.put(1f).put(0.95f).put(0.55f).put(a);
                 tracerBuf.put(0f).put(0f);
                 tracerBuf.put(0f).put(1f).put(0f);
+                tracerBuf.put(0f).put(0f).put(0f);
             }
             ++quads;
         }
@@ -8226,6 +8245,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         deckBuffer.put(r).put(g).put(b).put(1f);
         deckBuffer.put(0f).put(0f);
         deckBuffer.put(0f).put(1f).put(0f);
+        deckBuffer.put(0f).put(0f).put(0f);
     }
 
     /** One quad of a vertical skirt or pile face, wound outward. */
@@ -8240,6 +8260,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             deckBuffer.put(ar).put(ag).put(ab).put(1f);
             deckBuffer.put(0f).put(0f);
             deckBuffer.put(nx).put(0f).put(nz);
+            deckBuffer.put(0f).put(0f).put(0f);
         }
     }
 
@@ -9424,6 +9445,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         markBuffer.put(r).put(g).put(b).put(1f);
         markBuffer.put(0f).put(0f);
         markBuffer.put(0f).put(1f).put(0f);
+        markBuffer.put(0f).put(0f).put(0f);
     }
 
     @Override
@@ -9563,7 +9585,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
         }
 
-        // --- objects -------------------------------------------------------
+        // --- trigger area outlines --------------------------------------------
+        drawTriggerAreas();
+
+    // --- objects -------------------------------------------------------
         segTerrainNanos += System.nanoTime() - tTerrain;
         final long tTail = System.nanoTime();
         if (boxes != null && boxIndexCount > 0) {
@@ -9734,6 +9759,141 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         buffer.position(offsetFloats + 14);
         GLES20.glVertexAttribPointer(blendHandle, 1, GLES20.GL_FLOAT, false, STRIDE, buffer);
         GLES20.glEnableVertexAttribArray(blendHandle);
+    }
+
+        /**
+     * Builds the GL_LINES vertices for the trigger-area polygons. Points come
+     * in SAGE world units (10 per heightmap cell), so each is divided by 10,
+     * clamped into the grid, bilinearly sampled against the heightmap and
+     * lifted a hair so the outline rides on the ground instead of inside it.
+     */
+    private void buildTriggerAreas(short[] h, int w, int ht) {
+        areaBuffer = null;
+        areaVertCount = 0;
+        final float[] packed = areaPacked;
+        if (packed == null || packed.length < 5 || h == null) return;
+        final int count = (int) packed[0];
+        // First pass: measure each polygon. Concave periphery shapes (cannes'
+        // "Intro - Reveal Shroud" wraps the whole map edge) would fan-fill
+        // their entire convex hull over the map, so only compact polygons
+        // get a translucent fill; outlines always draw.
+        final int[] ptsOf = new int[count];
+        final boolean[] fillOk = new boolean[count];
+        int edges = 0;
+        int fillTris = 0;
+        int o = 1;
+        for (int a = 0; a < count && o + 3 <= packed.length; ++a) {
+            final int npts = (int) packed[o++];
+            ptsOf[a] = npts;
+            o += 2;  // flag, unk
+            float gxMin = 1e9f, gxMax = -1e9f, gzMin = 1e9f, gzMax = -1e9f;
+            boolean ok = npts >= 3 && o + npts * 2 <= packed.length;
+            for (int k = 0; k < npts && ok; ++k) {
+                final float gx = Math.max(0f, Math.min(w - 1f, packed[o++] / 10f));
+                final float gz = Math.max(0f, Math.min(ht - 1f, packed[o++] / 10f));
+                gxMin = Math.min(gxMin, gx);
+                gxMax = Math.max(gxMax, gx);
+                gzMin = Math.min(gzMin, gz);
+                gzMax = Math.max(gzMax, gz);
+            }
+            edges += npts;
+            if (ok && gxMax - gxMin < 200f && gzMax - gzMin < 200f) {
+                fillOk[a] = true;
+                fillTris += Math.max(0, npts - 2);
+            }
+            Log.i("ra3port", String.format(Locale.US,
+                    "area[%d] bbox grid x %.0f..%.0f z %.0f..%.0f fill %b",
+                    a, gxMin, gxMax, gzMin, gzMax, fillOk[a]));
+        }
+        if (edges == 0 || count == 0) return;
+        areaBuffer = ByteBuffer.allocateDirect(
+                        (edges * 2 + fillTris * 3) * FLOATS_PER_VERTEX * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        o = 1;
+        int built = 0;
+        for (int a = 0; a < count && o + 3 <= packed.length; ++a) {
+            final int npts = (int) packed[o++];
+            o += 2;  // flag, unk
+            if (npts < 2 || o + npts * 2 > packed.length) break;
+            final float[] xs = new float[npts];
+            final float[] zs = new float[npts];
+            final float[] ys = new float[npts];
+            for (int k = 0; k < npts; ++k) {
+                final float gx = Math.max(0f, Math.min(w - 1f, packed[o++] / 10f));
+                final float gz = Math.max(0f, Math.min(ht - 1f, packed[o++] / 10f));
+                xs[k] = mapX(gx, w, ht);
+                zs[k] = mapZ(gz, w, ht);
+                ys[k] = mapY(sampleHeight(h, w, ht, gx, gz)) + 0.0045f;
+            }
+            for (int k = 0; k < npts; ++k) {
+                final int k2 = (k + 1) % npts;
+                putAreaVertex(xs[k], ys[k], zs[k]);
+                putAreaVertex(xs[k2], ys[k2], zs[k2]);
+            }
+            if (fillOk[a]) {
+                for (int k = 1; k + 1 < npts; ++k) {
+                    putAreaFillVertex(xs[0], ys[0], zs[0]);
+                    putAreaFillVertex(xs[k], ys[k], zs[k]);
+                    putAreaFillVertex(xs[k + 1], ys[k + 1], zs[k + 1]);
+                }
+            }
+            ++built;
+        }
+        areaVertCount = edges * 2;
+        areaFillVerts = fillTris * 3;
+        areaBuffer.position(0);
+        Log.i("ra3port", String.format(Locale.US,
+                "trigger areas: %d polygons, %d line verts", built, areaVertCount));
+    }
+
+    /** Bilinear heightmap sample at a fractional grid position. */
+    private static float sampleHeight(short[] h, int w, int ht, float gx, float gz) {
+        final int x0 = Math.min((int) gx, w - 1);
+        final int z0 = Math.min((int) gz, ht - 1);
+        final int x1 = Math.min(x0 + 1, w - 1);
+        final int z1 = Math.min(z0 + 1, ht - 1);
+        final float fx = gx - x0;
+        final float fz = gz - z0;
+        final float h00 = h[z0 * w + x0] & 0xffff;
+        final float h10 = h[z0 * w + x1] & 0xffff;
+        final float h01 = h[z1 * w + x0] & 0xffff;
+        final float h11 = h[z1 * w + x1] & 0xffff;
+        return (h00 * (1f - fx) + h10 * fx) * (1f - fz)
+                + (h01 * (1f - fx) + h11 * fx) * fz;
+    }
+
+    /** One outline endpoint: magenta, flat, in the full terrain vertex layout. */
+    private void putAreaVertex(float x, float y, float z) {
+        areaBuffer.put(x).put(y).put(z);
+        areaBuffer.put(1f).put(0.35f).put(0.85f).put(1f);
+        areaBuffer.put(0f).put(0f);
+        areaBuffer.put(0f).put(1f).put(0f);
+        areaBuffer.put(0f).put(0f).put(0f);
+    }
+
+    /** One fill triangle corner: same hue, translucent. */
+    private void putAreaFillVertex(float x, float y, float z) {
+        areaBuffer.put(x).put(y).put(z);
+        areaBuffer.put(1f).put(0.35f).put(0.85f).put(0.30f);
+        areaBuffer.put(0f).put(0f);
+        areaBuffer.put(0f).put(1f).put(0f);
+        areaBuffer.put(0f).put(0f).put(0f);
+    }
+
+    private void drawTriggerAreas() {
+        if (areaBuffer == null || areaVertCount == 0) return;
+        GLES20.glUniform1f(texturedHandle, 0f);
+        bindVertexLayout(areaBuffer, 0);
+        // Translucent fill first (fan per polygon), so an area reads as a tinted
+        // patch and not just a hairline; the fill never writes depth.
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
+        GLES20.glDepthMask(false);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, areaVertCount, areaFillVerts);
+        GLES20.glDepthMask(true);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glLineWidth(2f);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, areaVertCount);
     }
 
     /**

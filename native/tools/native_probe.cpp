@@ -655,6 +655,26 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "areas") {
+            // areas <big> <entry> [terrainbig] - dump TriggerAreas polygons
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const std::string terrain_big = argc > 4 ? argv[4] : "";
+            const auto terrain = parse_terrain(big.read(*entry), terrain_big, {});
+            std::cout << "areas count=" << terrain.trigger_areas.size() << "\n";
+            for (const auto& a : terrain.trigger_areas) {
+                std::cout << "  \"" << a.name << "\" unk=" << a.unk
+                          << " flag=" << a.flag << " npts=" << a.pts.size() / 2
+                          << " pts=";
+                for (size_t k = 0; k < a.pts.size(); k += 2) {
+                    std::cout << "(" << a.pts[k] << "," << a.pts[k + 1] << ")";
+                }
+                std::cout << "\n";
+            }
+            return 0;
+        }
         if (cmd == "csf") {
             // csf <file> [filter] - decode a raw or RefPack-packed CSF stream
             if (argc < 3) return 2;

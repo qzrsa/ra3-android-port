@@ -433,6 +433,59 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainTextureNames(
     }
 }
 
+// Trigger area geometry, one packed float[]:
+//   [0] = area count, then per area: pointCount, flag, unk, x,y pairs.
+// Points are SAGE world units (10 per heightmap cell); Java converts.
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTriggerAreas(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->trigger_areas.empty()) return nullptr;
+        size_t total = 1;
+        for (const auto& a : terrain->trigger_areas) {
+            total += 3 + a.pts.size();
+        }
+        std::vector<jfloat> values(total);
+        size_t o = 0;
+        values[o++] = static_cast<jfloat>(terrain->trigger_areas.size());
+        for (const auto& a : terrain->trigger_areas) {
+            values[o++] = static_cast<jfloat>(a.pts.size() / 2);
+            values[o++] = static_cast<jfloat>(a.flag);
+            values[o++] = static_cast<jfloat>(a.unk);
+            for (const float f : a.pts) values[o++] = f;
+        }
+        jfloatArray result = env->NewFloatArray(static_cast<jsize>(total));
+        env->SetFloatArrayRegion(result, 0, static_cast<jsize>(total),
+                                 values.data());
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+// Trigger area editor captions, aligned with nativeTriggerAreas' float[].
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeTriggerAreaNames(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->trigger_areas.empty()) return nullptr;
+        jclass string_class = env->FindClass("java/lang/String");
+        jobjectArray result = env->NewObjectArray(
+                static_cast<jsize>(terrain->trigger_areas.size()),
+                string_class, nullptr);
+        jsize i = 0;
+        for (const auto& a : terrain->trigger_areas) {
+            env->SetObjectArrayElement(result, i++,
+                from_string(env, a.name));
+        }
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeMissionObjectives(
         JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {

@@ -84,6 +84,17 @@ public final class NativeBridge {
      */
     public static native String[] nativeCsfStrings(String csfBig, String entryName);
 
+    /**
+     * Trigger area polygons from the map's TriggerAreas chunk, packed as
+     * {@code [count, then per area: pointCount, flag, unk, x,y pairs]}.
+     * Coordinates are SAGE world units (10 per heightmap cell); null when
+     * the map has no chunk or the parse failed.
+     */
+    public static native float[] nativeTriggerAreas(String mapBig, String mapName, String terrainBig);
+
+    /** Editor captions of the trigger areas, aligned with {@link #nativeTriggerAreas}. */
+    public static native String[] nativeTriggerAreaNames(String mapBig, String mapName, String terrainBig);
+
     public static native String[] nativeMapObjects(String mapBig, String mapName);
 
     /**

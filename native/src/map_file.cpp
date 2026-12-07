@@ -742,6 +742,48 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                 // Objectives are optional decoration; ignore malformed ones.
             }
         }
+
+        // TriggerAreas v1: u32 count, then per record u16-len name,
+        // u16 pad, u32 unk, u32 pointCount, pointCount * (x, y) float,
+        // u32 flag. Consumed to the last byte on cannes (996/996) and
+        // s01 (1220/1220). Same deal as objectives: optional, so a bad
+        // chunk must not fail the terrain.
+        const auto areas = chunks.find("TriggerAreas");
+        if (areas != chunks.end() && areas->second.data.size() >= 4) {
+            try {
+                const auto& d = areas->second.data;
+                size_t p = 0;
+                const uint32_t count = le32(d.data());
+                p += 4;
+                for (uint32_t i = 0; i < count && p + 2 <= d.size(); ++i) {
+                    const uint16_t nl =
+                        static_cast<uint16_t>(d[p] | (d[p + 1] << 8));
+                    p += 2;
+                    if (p + nl + 10 > d.size()) break;
+                    TerrainData::TriggerArea a;
+                    a.name.assign(reinterpret_cast<const char*>(d.data()) + p,
+                                  nl);
+                    p += nl;
+                    // u16 pad skipped implicitly; unk and point count follow.
+                    a.unk = le32(d.data() + p + 2);
+                    const uint32_t npts = le32(d.data() + p + 6);
+                    p += 10;
+                    if (p + 8ull * npts + 4 > d.size()) break;
+                    a.pts.resize(static_cast<size_t>(npts) * 2);
+                    for (uint32_t k = 0; k < npts * 2; ++k) {
+                        float f;
+                        std::memcpy(&f, d.data() + p + k * 4, 4);
+                        a.pts[k] = f;
+                    }
+                    p += 8ull * npts;
+                    a.flag = le32(d.data() + p);
+                    p += 4;
+                    out.trigger_areas.push_back(std::move(a));
+                }
+            } catch (const std::exception&) {
+                // Trigger areas are optional decoration; ignore malformed ones.
+            }
+        }
         out.ok = true;
     } catch (const std::exception& exc) {
         out.error = exc.what();

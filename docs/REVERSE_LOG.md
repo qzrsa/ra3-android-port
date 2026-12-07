@@ -8009,3 +8009,71 @@ RefPack——两种都要兼容。MapCoreLibMod 没解析这个资产,格式全�
   全部在后台线程;标签查找忽略大小写。
 - 卡片加载完 1.2 秒自动弹出,10 秒后自动收起,点卡片收起,大厅旁的「目标」chip
   可随时唤回; skirmish/自定义图无 chunk 时 chip 不出现。
+
+## V120 - TriggerAreas 多边形叠加层 + 修复五个扁平色绘制器的 V115 遗留 stride bug
+
+### 新逆向：TriggerAreas chunk
+
+Sage 地图的触发区域资产，此前未解析。结构（八图逐字节精确对账：cannes 996/996、
+s01 1220/1220）：
+
+- `u32 count`，随后每条记录：
+  - `u16 名长 + 名`（编辑器标题，如 "TRIG - Island B"）
+  - `u16 pad`（八图全部为 0）
+  - `u32 unk`（递减的 id 型计数器，用途不明）
+  - `u32 顶点数 npts`
+  - `npts × (x, y) float`——SAGE 世界单位，**每格 10 单位**（cannes 坐标最大
+    4704/5878，除以 10 后全部落在 585×635 网格内；除以 8 会越界，据此定标）
+  - `u32 flag`（八图全部为 0）
+- 典型区域：InfoBox 提示框（4 点矩形）、岛屿判定（3 点三角形）、"Intro -
+  Reveal Shroud"（7 点**凹多边形**，环绕全图外围）。
+
+顺带确认 **WaypointsList 只有 u32 ID 对（count + count×2 个 u32），无坐标无名字**
+——真正带位置的 waypoint 对象在 ObjectsList 里，渲染用不上，暂不解析。
+
+### 实现
+
+- **native**（map_file.cpp）：TriggerAreas 解析加入 parse_terrain 尾部容错块
+  （坏块不拖垮地形）；TerrainData 增加 TriggerArea 结构。
+- **JNI**：`nativeTriggerAreas`（打包 float[]：count + 每区域 npts/flag/unk/坐标对）
+  + `nativeTriggerAreaNames`（String[] 对齐）。load_terrain 有全局缓存，两次调用
+  零额外解析。
+- **渲染**（TerrainRenderer）：`buildTriggerAreas` 在 buildMesh 里把每个顶点
+  `/10` 转格坐标、钳进网格、对高度图**双线性采样**再 `mapY + 0.0045` 抬升，
+  保证轮廓贴地（terrain mesh 画在 2x2 格 quad 中点上，精确格高会沉进面下）。
+  每区域输出 GL_LINES 轮廓 + 扇形三角半透明填充（alpha 0.30），绘制在
+  地形之后、对象之前，开深度测试。
+- **凹多边形处理**：第一遍扫描先量 bbox，跨度 >= 200 格的区域（如 Reveal
+  Shroud）**跳过填充只画轮廓**——扇形三角化会把凹多边形的凸包整个填满，
+  首测时把全图染成了洋红。
+
+### 顺带修复：V115 顶点格式 12→15 的漏改（五个绘制器全中）
+
+V115 把地形顶点从 12 浮点扩到 15 浮点（STRIDE 60），但五个扁平色绘制器仍按
+旧 12 浮点写入，从第二个顶点起全部错位：
+
+| 绘制器 | 影响 |
+|---|---|
+| drawPlacementGhost | 摆放幽灵框错位 + `/12` 顶点数错 |
+| drawHpBars | 血条错位，且 `written += 12` 对 6 顶点 quad **双倍计数**，多画一倍垃圾三角形 |
+| drawTracers | 曳光带错位 |
+| deckVert/deckSide | 甲板错位 |
+| putMarkVertex | 选中环/路径错位 |
+
+全部补齐 `uvB2+blend1` 三个零浮点，HP 条计数改 `+= 6/18`，ghost 顶点数改
+`/FLOATS_PER_VERTEX`。基线跑 combat false 从来看不到它们——正是"基线覆盖不
+到的路径"类 bug。
+
+### 调试过程中的坑
+
+- 第一遍扫描初版漏写 `o++`（读了 npts 不前进），`ok` 判定全 false、o 错位
+  级联，线顶点数瞬间爆炸到 14354——靠 bbox 日志立即定位。
+- 相机/小地图驱动测试：小地图控件 bounds 用 uiautomator 拿（[1632,84]
+  [1896,363]）；「目标」chip 与小地图右上重叠，点小地图东北角会误开目标卡。
+
+### 验证
+
+- 实机：跳转大会堂区域，洋红半透明色块精确覆盖其 bbox（网格 150..256,
+  451..536），轮廓线贴合地面，建筑位于块内。
+- 十图基线 10/10 shot-ok，terrain rgba_crc32 与既往完全一致，零回归。
+- cannes 14 区域 / s01 19 区域全部解析，142/112 线顶点符合 npts 总和。

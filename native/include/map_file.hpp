@@ -130,6 +130,22 @@ struct TerrainData {
         uint32_t type = 0;      // u32, 0..4 (3 = hidden path, 4 = tutorial)
     };
     std::vector<MissionObjective> mission_objectives;
+    /**
+     * One trigger area polygon from the map's TriggerAreas chunk.
+     *
+     * <p>Layout reverse engineered in V120: u32 count, then per record
+     * u16-len name, u16 pad (always 0), u32 unk (a descending id-like
+     * counter, purpose unknown), u32 point count, pointCount * (x, y)
+     * float pairs, u32 flag (0 on every record seen). Points are SAGE
+     * world units, 10 per heightmap cell, so grid = value / 10.
+     */
+    struct TriggerArea {
+        std::string name;
+        uint32_t unk = 0;
+        uint32_t flag = 0;
+        std::vector<float> pts;  // x, y pairs in world units
+    };
+    std::vector<TriggerArea> trigger_areas;
     std::string error;
 };
 
