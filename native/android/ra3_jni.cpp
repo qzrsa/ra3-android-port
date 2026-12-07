@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 
 #include <jni.h>
 #include <android/log.h>
@@ -617,6 +618,11 @@ struct PackData {
 
 const PackData* load_pack(const std::string& path) {
     static std::map<std::string, PackData*> cache;
+    // V107: skin jobs run on several Java threads. A first touch of a pack used
+    // to race on this map; the pool is warm by play time, so the lock is only
+    // ever taken on the miss path and costs nothing per frame.
+    static std::mutex cache_mutex;
+    std::lock_guard<std::mutex> lock(cache_mutex);
     auto it = cache.find(path);
     if (it != cache.end()) return it->second;
 
@@ -850,10 +856,14 @@ struct CachedModel {
 };
 
 std::map<std::string, CachedModel*> g_models;  // heap held: addresses must stay stable
+static std::mutex g_models_mutex;
 
 CachedModel* cached_model(const std::string& path, int index) {
     if (index < 0) return nullptr;
     const std::string key = path + '#' + std::to_string(index);
+    // Same reason as load_pack: concurrent skin workers must never insert into
+    // the same std::map. Once every model is warm this is one uncontended lock.
+    std::lock_guard<std::mutex> lock(g_models_mutex);
     auto it = g_models.find(key);
     if (it != g_models.end()) return it->second;
 
@@ -1103,16 +1113,21 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackSkin(JNIEnv* env, jclass, jst
                                                         jobject dst) {
     CachedModel* cached = cached_model(to_string(env, path), index);
     if (cached == nullptr) return -1;
+    // V107: one scratch buffer per worker thread. CachedModel::scratch was
+    // shared by every caller, so four threads skinning four units would write
+    // the same vector and each draw the last one's pose. thread_local keeps the
+    // hot path allocation-free after the first frame on each worker.
+    static thread_local std::vector<float> scratch;
     const bool posed =
             clip >= 0 && frame >= 0
                     ? ra3::skin_frame(cached->model, static_cast<size_t>(clip),
-                                      static_cast<uint32_t>(frame), cached->scratch)
-                    : ra3::skin_rest(cached->model, cached->scratch);
+                                      static_cast<uint32_t>(frame), scratch)
+                    : ra3::skin_rest(cached->model, scratch);
     if (!posed) return -1;
     void* raw = env->GetDirectBufferAddress(dst);
     const jlong capacity = env->GetDirectBufferCapacity(dst);
-    const size_t bytes = cached->scratch.size() * sizeof(float);
+    const size_t bytes = scratch.size() * sizeof(float);
     if (raw == nullptr || capacity < 0 || static_cast<size_t>(capacity) < bytes) return -1;
-    std::memcpy(raw, cached->scratch.data(), bytes);
+    std::memcpy(raw, scratch.data(), bytes);
     return static_cast<jint>(cached->model.vertex_count());
 }

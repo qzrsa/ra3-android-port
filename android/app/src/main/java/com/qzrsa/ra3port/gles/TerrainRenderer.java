@@ -175,6 +175,19 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private long lastFrameNanos;
     private long frameNanos;
     private int frameCount;
+    // Where the frame actually goes. The multi-core question cannot be answered
+    // from a total: 20 ms of GPU wait and 20 ms of Java both print as 20 ms, and
+    // only one of them can be fixed with threads.
+    private long segLogicNanos;
+    private long segTerrainNanos;
+    private long segModelNanos;
+    private long segTailNanos;
+    // Inside the model segment: CPU-side transform and uniform work versus the
+    // draw submission itself. Threads can only help the first half.
+    private long segPoseNanos;
+    private long segMatrixNanos;
+    private long segDrawNanos;
+    private long segHeadNanos;
     private volatile String packPath;
     private volatile String[] packNames = new String[0];
     private volatile float[][] packVerts;
@@ -2987,6 +3000,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      */
     public void setCliffSubdivide(boolean on) {
         cliffSubdivide = on;
+    }
+
+    /** `--ei skinthreads N` sets the CPU threads used for animation poses. */
+    public void setSkinThreads(int n) {
+        modelPass.setSkinThreads(n);
     }
 
     /**
@@ -8748,7 +8766,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // their ambient is low.
         final float sky = Math.min(0.78f, 0.26f + ambient[0] * 0.88f);
         GLES20.glClearColor(sky * 0.84f, sky * 0.93f, sky * 1.06f, 1.0f);
+        // glClear on a tile GPU blocks until the previous frame's draws have
+        // retired, so this interval is really "how far behind the GPU am I".
+        final long tHead = System.nanoTime();
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
+        segHeadNanos += System.nanoTime() - tHead;
         if (program == 0) return;
         if (meshPending) buildMesh();
         if (pendingFocus != null && instanceCount > 0) {
@@ -8797,6 +8819,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId);
         GLES20.glUniform1f(texturedHandle, textureId != 0 ? 1f : 0f);
         // --- terrain -------------------------------------------------------
+        final long tTerrain = System.nanoTime();
         if (skipTerrain) {
             terrainVertsDrawn = 0;
             terrainChunksDrawn = 0;
@@ -8822,6 +8845,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
 
         // --- objects -------------------------------------------------------
+        segTerrainNanos += System.nanoTime() - tTerrain;
+        final long tTail = System.nanoTime();
         if (boxes != null && boxIndexCount > 0) {
             GLES20.glUniform1f(texturedHandle, 0f);
             bindVertexLayout(boxes, 0);
@@ -8848,6 +8873,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         if (instanceCount > 0 && modelPass.ready()) {
             GLES20.glUniform1f(texturedHandle, 0f);
+            final long tLogic = System.nanoTime();
             if (!skipLogic) {
                 updateUnits(dt);
                 stepBuilds(dt);
@@ -8872,6 +8898,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 // Pads go down before the models they carry, so the depth
                 // buffer lets a building stand on its deck rather than through
                 // it.
+                final long tModel = System.nanoTime();
+                segLogicNanos += tModel - tLogic;
                 drawDecks();
                 prepareBuildVisuals();
                 modelPass.draw(mvp, instanceData, instanceCount, modelScale,
@@ -8883,21 +8911,42 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 drawUnitMarkers();
                 drawHpBars();
                 drawTracers();
+                segModelNanos += System.nanoTime() - tModel;
+            } else {
+                segLogicNanos += System.nanoTime() - tLogic;
             }
         }
         if (frameCount >= 120) {
+            final float segDiv = 1.0e6f * frameCount;
             Log.i("ra3port", String.format(Locale.US,
                     "frame %.1f ms (%.0f fps) animated=%d skin=%.0f us skinned=%d drawn=%d/%d"
-                            + " verts=%d+%d (@%.2f res) chunks=%d/%d held=%d/%d%s",
+                            + " verts=%d+%d (@%.2f res) chunks=%d/%d held=%d/%d"
+                            + " smt=%d/%.0fus n=%d/%.0fus"
+                            + " seg=%.1f/%.1f/%.1f/%.1f head=%.1f mcpu=%d/gl=%d/bat=%d%s%s",
                     frameNanos / 1.0e6 / frameCount, 1.0e9 * frameCount / frameNanos,
                     modelPass.animatedCount(), modelPass.skinMicros(),
                     modelPass.animationFrames(), modelPass.instanceCount(), instanceCount,
                     modelPass.drawnVerts(), terrainVertsDrawn, renderScale,
                     terrainChunksDrawn, terrainChunkFirst.length,
                     modelPass.frozenPoseCount(), modelPass.heldPoseGpuCount(),
+                    modelPass.skinThreads(), modelPass.skinWallMicros(),
+                    modelPass.skinCallsFrame(), modelPass.skinTotalMicros(),
+                    segLogicNanos / segDiv, segTerrainNanos / segDiv,
+                    segModelNanos / segDiv, segTailNanos / segDiv,
+                    segHeadNanos / segDiv,
+                    modelPass.drawCpuMicros(), modelPass.drawGlMicros(),
+                    modelPass.drawBatchMicros(),
+                    modelPass.batchSplitReport(),
                     modelPass.batchReport()));
             frameNanos = 0;
             frameCount = 0;
+            segLogicNanos = 0;
+            segTerrainNanos = 0;
+            segModelNanos = 0;
+            segTailNanos = 0;
+            segHeadNanos = 0;
+            modelPass.resetDrawSplit();
+            modelPass.resetSkinFrameStats();
         }
 
         // --- water ---------------------------------------------------------
@@ -8926,6 +8975,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
 
         // Diagnostic only: wait for the GPU here, so the interval the next
         // frame measures is real work rather than the next vsync.
+        segTailNanos += System.nanoTime() - tTail;
         if (gpuFinish) GLES20.glFinish();
     }
 

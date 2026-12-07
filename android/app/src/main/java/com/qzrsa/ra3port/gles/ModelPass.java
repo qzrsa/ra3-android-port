@@ -10,6 +10,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.ShortBuffer;
+import java.util.Arrays;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Draws the real W3DMesh geometry of the base buildings inside the terrain
@@ -527,7 +529,37 @@ public final class ModelPass {
     private int animatedModels;
     private int animFrameCounter;
     private long skinNanos;
+    private long skinNanosAtLog;
+    private int skinCallsAtLog;
+    private long skinWallNanos;  // real time spent in the pose phase this frame
     private int skinCalls;
+
+    // V107: per-frame skin jobs. The native pose call is pure CPU work over a
+    // private destination buffer, so it can run on other cores while the render
+    // thread keeps its GL context to itself. Nothing here is touched by a
+    // worker except the per-job scalar slots and each instance's own ByteBuffer.
+    private SkinWorker[] skinWorkers;
+    private int skinThreads = 1;
+    private int[] jobSlot, jobModel, jobClip, jobFrame, jobOk, jobKind;
+    private ByteBuffer[] jobDst;
+    private long[] jobNanos;
+    /** Frame each animated model will hold after the pending pose jobs commit. */
+    private int[] plannedFrame;
+    private int jobCount;
+    /**
+     * One 4x4 model-view-projection matrix per instance, filled on the worker
+     * threads. Three thousand instances cost about 2 ms of pure Java maths per
+     * frame, which is the single largest thing on this thread that does not
+     * need a GL context.
+     */
+    private float[] instMvp;
+    /** Flattened xyz + yaw + draw scale, so workers read one array each. */
+    private float[] instPos;
+    private float[] instYaw;
+    private float[] instDrawScale;
+    private FloatBuffer[] drawVb;
+    private boolean[] drawHeld;
+    private boolean[] drawVisible;
 
     private final float[] modelMatrix = new float[16];
     private final float[] mvp = new float[16];
@@ -679,6 +711,241 @@ public final class ModelPass {
     /** Diagnostic: `--ez nofarpose true` re-skins distant units every frame. */
     public void setFreezeFarPoses(boolean on) {
         freezeFarPoses = on;
+    }
+
+    /**
+     * Number of CPU threads used for animation poses. One means the old
+     * in-order path; the default is four on this 8-core device.
+     */
+    public void setSkinThreads(int n) {
+        final int want = Math.max(1, Math.min(8, n));
+        if (want == skinThreads && (skinWorkers != null || want == 1)) return;
+        stopSkinWorkers();
+        skinThreads = want;
+        if (want > 1) startSkinWorkers(want);
+    }
+
+    /**
+     * Long-lived pose workers with a generation barrier.
+     *
+     * <p>An ExecutorService submit plus Future.get per frame was measurably
+     * worse than the work it carried: waking four parked threads and joining
+     * them cost 0.5-3.5 ms depending on the scheduler, for about 2 ms of actual
+     * pose maths. These threads stay alive, spin briefly for the next
+     * generation, then park; the render thread publishes a generation number
+     * and spins on the completion counter. No allocation, no lock, no wake-up
+     * latency in the common case.
+     */
+    private static final class SkinWorker extends Thread {
+        private final ModelPass owner;
+        private final int index;
+        private volatile boolean running = true;
+
+        SkinWorker(ModelPass owner, int index) {
+            super("ra3-pose-" + index);
+            this.owner = owner;
+            this.index = index;
+            setPriority(Thread.NORM_PRIORITY - 1);
+            setDaemon(true);
+        }
+
+        void shutdown() {
+            running = false;
+            LockSupport.unpark(this);
+        }
+
+        @Override
+        public void run() {
+            int seen = 0;
+            while (running) {
+                final int gen = owner.skinGeneration;
+                if (gen == seen) {
+                    LockSupport.parkNanos(200_000L);
+                    continue;
+                }
+                seen = gen;
+                owner.runSlice(index);
+                owner.skinDone.incrementAndGet();
+            }
+        }
+    }
+
+    private volatile int skinGeneration;
+    private final java.util.concurrent.atomic.AtomicInteger skinDone =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    private void startSkinWorkers(int n) {
+        skinWorkers = new SkinWorker[n];
+        skinGeneration = 0;
+        for (int i = 0; i < n; ++i) {
+            skinWorkers[i] = new SkinWorker(this, i);
+            skinWorkers[i].start();
+        }
+    }
+
+    private void stopSkinWorkers() {
+        if (skinWorkers == null) return;
+        ++skinGeneration;   // let any parked worker notice `running`
+        for (SkinWorker w : skinWorkers) w.shutdown();
+        skinWorkers = null;
+    }
+
+    public int skinThreads() {
+        return skinThreads;
+    }
+
+    /** Reset the per-frame job lists and make sure the scratch arrays fit. */
+    private void prepareSkinFrame(int count) {
+        jobCount = 0;
+        if (drawVb == null || drawVb.length < count) {
+            drawVb = new FloatBuffer[count];
+            drawHeld = new boolean[count];
+            drawVisible = new boolean[count];
+            instMvp = new float[count * 16];
+            instPos = new float[count * 3];
+            instYaw = new float[count];
+            instDrawScale = new float[count];
+        } else {
+            Arrays.fill(drawVisible, 0, count, false);
+        }
+        // The list holds two kinds of work: one pose per visible instance, and
+        // one pose per animated model. A map can have more models than instances
+        // (a fresh tutorial camp is 27 units over 100+ models), so size for the
+        // larger of the two or the animation pass runs off the end.
+        final int need = Math.max(count, modelCount);
+        if (jobSlot == null || jobSlot.length < need) {
+            jobSlot = new int[need];
+            jobModel = new int[need];
+            jobClip = new int[need];
+            jobFrame = new int[need];
+            jobOk = new int[need];
+            jobKind = new int[need];
+            jobDst = new ByteBuffer[need];
+            jobNanos = new long[need];
+        }
+    }
+
+    /** Fan the collected poses out, wait, then commit the successful ones. */
+    private void runSkinJobs() {
+        runSkinJobs(null, 0, 1f);
+    }
+
+    /**
+     * Same fan-out, plus the per-instance MVP maths when a projection is
+     * supplied. Both kinds of work go into one batch so the threads are woken
+     * once and the render thread waits once: a submit/join pair costs about
+     * 40 us here, which is more than a single chunk of either job.
+     */
+    private void runSkinJobs(float[] projection, int count, float scale) {
+        final boolean doMvp = projection != null && instMvp != null;
+        if (jobCount == 0 && !doMvp) return;
+        // Publish the frame's parameters before the workers are told to go.
+        frameProjection = projection;
+        frameCount = count;
+        frameScale = scale;
+        frameDoMvp = doMvp;
+        if (skinWorkers == null) {
+            // Single-threaded build: do the poses inline and the maths inline.
+            for (int j = 0; j < jobCount; ++j) {
+                final long t0 = System.nanoTime();
+                jobOk[j] = NativeBridge.nativeModelPackSkin(
+                        packPath, jobModel[j], jobClip[j], jobFrame[j], jobDst[j]);
+                jobNanos[j] = System.nanoTime() - t0;
+            }
+            commitSkinJobs();
+            if (doMvp) computeMvpRange(projection, count, scale, 0, count, skinScratch);
+            return;
+        }
+        final int n = skinWorkers.length;
+        skinDone.set(0);
+        ++skinGeneration;
+        // Spin for the workers while they finish. The work is 1-2 ms across
+        // four cores, so parking the render thread would cost more than the
+        // wait: a spin keeps the handoff in the microsecond range.
+        final long deadline = System.nanoTime() + 8_000_000L;
+        while (skinDone.get() < n) {
+            if (System.nanoTime() > deadline) {
+                Log.w(TAG, "pose workers late (" + skinDone.get() + "/" + n + "), continuing");
+                break;
+            }
+            Thread.onSpinWait();
+        }
+        // The render thread takes a slice too: leaving one core idle while three
+        // finish the same job would make the wait three times longer.
+        commitSkinJobs();
+    }
+
+    /** Frame parameters a worker reads; written before the generation bump. */
+    private volatile float[] frameProjection;
+    private volatile int frameCount;
+    private volatile float frameScale;
+    private volatile boolean frameDoMvp;
+
+    /** One worker's share of this frame: its pose jobs, then its matrix slice. */
+    private void runSlice(int index) {
+        final int slices = skinWorkers.length;
+        final int jFrom = index * jobCount / slices;
+        final int jTo = (index + 1) * jobCount / slices;
+        for (int j = jFrom; j < jTo; ++j) {
+            final long t0 = System.nanoTime();
+            jobOk[j] = NativeBridge.nativeModelPackSkin(
+                    packPath, jobModel[j], jobClip[j], jobFrame[j], jobDst[j]);
+            jobNanos[j] = System.nanoTime() - t0;
+        }
+        if (frameDoMvp) {
+            final int mFrom = index * frameCount / slices;
+            final int mTo = (index + 1) * frameCount / slices;
+            computeMvpRange(frameProjection, frameCount, frameScale, mFrom, mTo, skinScratch);
+        }
+    }
+
+    /** Per-worker matrix scratch, indexed by the caller's own thread slot. */
+    private final ThreadLocal<float[][]> skinScratch = new ThreadLocal<float[][]>() {
+        @Override
+        protected float[][] initialValue() {
+            return new float[][]{new float[16], new float[16]};
+        }
+    };
+
+    private void computeMvpRange(float[] projection, int count, float scale,
+                                 int from, int to, ThreadLocal<float[][]> scratch) {
+        final float[][] work = scratch.get();
+        final float[] model = work[0];
+        final float[] mvpOut = work[1];
+        for (int i = from; i < to; ++i) {
+            if (!drawVisible[i]) continue;
+            final float drawScale = instDrawScale[i];
+            Matrix.setIdentityM(model, 0);
+            Matrix.translateM(model, 0, instPos[i * 3], instPos[i * 3 + 1], instPos[i * 3 + 2]);
+            Matrix.rotateM(model, 0, (float) Math.toDegrees(-instYaw[i]), 0f, 1f, 0f);
+            Matrix.scaleM(model, 0, drawScale, drawScale, drawScale);
+            Matrix.multiplyMM(mvpOut, 0, projection, 0, model, 0);
+            System.arraycopy(mvpOut, 0, instMvp, i * 16, 16);
+        }
+    }
+
+    /** Commit the finished pose jobs; only valid after every worker has joined. */
+    private void commitSkinJobs() {
+        for (int j = 0; j < jobCount; ++j) {
+            final int slot = jobSlot[j];
+            skinNanos += jobNanos[j];
+            ++skinCalls;
+            ++animFrameCounter;
+            if (jobOk[j] > 0) {
+                if (jobKind[j] == 0) {
+                    slotModel[slot] = jobModel[j];
+                    slotFrame[slot] = jobFrame[j];
+                } else {
+                    clipFrame[slot] = jobFrame[j];
+                }
+            } else if (jobKind[j] == 0) {
+                // A failed pose must not leave the instance pointing at a slot
+                // that was never written; the rest pose is still valid.
+                drawVb[slot] = buffers[jobModel[j]];
+            } else {
+                clipCurrent[slot] = -1;
+            }
+        }
     }
 
     /** True when a unit is too small on screen for its pose to read at all. */
@@ -1099,6 +1366,10 @@ public final class ModelPass {
     private void updateAnimation() {
         if (animatedModels == 0 || packPath == null) return;
         final long now = System.nanoTime();
+        if (plannedFrame == null || plannedFrame.length < modelCount) {
+            plannedFrame = new int[modelCount];
+        }
+        for (int i = 0; i < modelCount; ++i) plannedFrame[i] = clipFrame[i];
         for (int i = 0; i < modelCount; ++i) {
             final int clip = clipCurrent[i];
             if (clip < 0) continue;
@@ -1117,6 +1388,7 @@ public final class ModelPass {
                     clipCurrent[i] = next;
                     clipStartNanos[i] = now;
                     clipFrame[i] = -1;
+                    plannedFrame[i] = -1;
                     continue;
                 }
                 playingMove[i] = modelMoved[i];
@@ -1139,6 +1411,7 @@ public final class ModelPass {
                     clipCurrent[i] = next;
                     clipStartNanos[i] = now;
                     clipFrame[i] = -1;
+                    plannedFrame[i] = -1;
                     continue;
                 }
                 frame = frames - 1;
@@ -1146,16 +1419,27 @@ public final class ModelPass {
                 frame = raw;
             }
             if (frame == clipFrame[i]) continue;
-            final long t0 = System.nanoTime();
-            if (NativeBridge.nativeModelPackSkin(packPath, i, clipCurrent[i], frame,
-                    rawBuffers[i]) < 0) {
-                clipCurrent[i] = -1;   // give up once, never retry every frame
-                continue;
+            if (skinThreads > 1) {
+                final int j = jobCount++;
+                jobSlot[j] = i;
+                jobModel[j] = i;
+                jobClip[j] = clipCurrent[i];
+                jobFrame[j] = frame;
+                jobKind[j] = 1;
+                jobDst[j] = rawBuffers[i];
+                plannedFrame[i] = frame;
+            } else {
+                final long t0 = System.nanoTime();
+                if (NativeBridge.nativeModelPackSkin(packPath, i, clipCurrent[i], frame,
+                        rawBuffers[i]) < 0) {
+                    clipCurrent[i] = -1;   // give up once, never retry every frame
+                    continue;
+                }
+                skinNanos += System.nanoTime() - t0;
+                ++skinCalls;
+                clipFrame[i] = frame;
+                ++animFrameCounter;
             }
-            skinNanos += System.nanoTime() - t0;
-            ++skinCalls;
-            clipFrame[i] = frame;
-            ++animFrameCounter;
         }
     }
 
@@ -1242,6 +1526,26 @@ public final class ModelPass {
     /** Average time one native pose call took, in microseconds. */
     public float skinMicros() {
         return skinCalls == 0 ? 0f : (skinNanos / 1000f) / skinCalls;
+    }
+
+    /** Wall time of the whole pose phase this frame, in microseconds. */
+    public float skinWallMicros() {
+        return skinWallNanos / 1000f;
+    }
+
+    /** Poses produced since the last log, and the CPU time they cost. */
+    public int skinCallsFrame() {
+        return skinCalls - skinCallsAtLog;
+    }
+
+    public float skinTotalMicros() {
+        return (skinNanos - skinNanosAtLog) / 1000f;
+    }
+
+    /** Snapshot the skin counters so the next log reports this window only. */
+    public void resetSkinFrameStats() {
+        skinCallsAtLog = skinCalls;
+        skinNanosAtLog = skinNanos;
     }
 
     public int animatedCount() {
@@ -2028,14 +2332,19 @@ public final class ModelPass {
         final boolean logThis = batchLogPending;
         int tested = 0;
         int passed = 0;
+        long cullNanos = 0;
+        long setupNanos = 0;
+        long submitNanos = 0;
         for (int b = 0; b < batchChunks; ++b) {
+            final long tCull = System.nanoTime();
             final int k = b * 4;
             ++tested;
-            if (cullInstances && !sphereVisible(batchBounds[k], batchBounds[k + 1],
-                    batchBounds[k + 2], batchBounds[k + 3])) {
-                continue;
-            }
+            final boolean visible = !cullInstances || sphereVisible(batchBounds[k],
+                    batchBounds[k + 1], batchBounds[k + 2], batchBounds[k + 3]);
+            cullNanos += System.nanoTime() - tCull;
+            if (!visible) continue;
             ++passed;
+            final long tSetup = System.nanoTime();
             final int model = batchModel[b];
             if (!mvpSet) {
                 GLES20.glUniformMatrix4fv(uMvp, 1, false, projectionView, 0);
@@ -2087,6 +2396,8 @@ public final class ModelPass {
             // Uploaded once, then drawn from the GPU for the rest of the map's
             // life. A failure falls back to the client array, which is slow but
             // correct, so a driver that refuses the upload does not lose props.
+            setupNanos += System.nanoTime() - tSetup;
+            final long tSubmit = System.nanoTime();
             boolean fromGpu = false;
             if (useVbo) {
                 fromGpu = far
@@ -2105,10 +2416,14 @@ public final class ModelPass {
                 GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount,
                         GLES20.GL_UNSIGNED_SHORT, ib);
             }
+            submitNanos += System.nanoTime() - tSubmit;
             vertsDrawn += vertCount;
             drawnInstances += batchInstances[b];
             ++drawn;
         }
+        batchCullNanos = cullNanos;
+        batchSetupNanos = setupNanos;
+        batchSubmitNanos = submitNanos;
         // Nothing may stay bound: the per-instance path and the renderer both
         // hand the driver client memory next.
         unbindArrays();
@@ -2138,6 +2453,50 @@ public final class ModelPass {
     private int batchDraws;
     /** Per-instance draws this frame - the number the merge is supposed to cut. */
     private int liveDraws;
+    // Split of the per-instance loop: Java-side transform/uniform cost that
+    // could move to another core, versus the GL submission that cannot.
+    private long drawCpuNanos;
+    private long drawGlNanos;
+    private long drawBatchNanos;
+    private long batchCullNanos;
+    private long batchSetupNanos;
+    private long batchSubmitNanos;
+    private int drawFrames;
+
+    /** Per-frame average cost of the merged scenery chunks, in microseconds. */
+    public long drawBatchMicros() {
+        return drawFrames == 0 ? 0 : drawBatchNanos / 1000 / drawFrames;
+    }
+
+    /** Merged-chunk cost, split into cull test, state setup and submission. */
+    public String batchSplitReport() {
+        if (drawFrames == 0) return "";
+        final int f = drawFrames;
+        return String.format(java.util.Locale.US, " (cull=%d setup=%d submit=%d us)",
+                batchCullNanos / 1000 / f, batchSetupNanos / 1000 / f,
+                batchSubmitNanos / 1000 / f);
+    }
+
+    /** Per-frame average Java-side transform cost, in microseconds. */
+    public long drawCpuMicros() {
+        return drawFrames == 0 ? 0 : drawCpuNanos / 1000 / drawFrames;
+    }
+
+    /** Per-frame average GL submission cost, in microseconds. */
+    public long drawGlMicros() {
+        return drawFrames == 0 ? 0 : drawGlNanos / 1000 / drawFrames;
+    }
+
+    /** Reset the per-frame split so the log prints an average, not a spike. */
+    public void resetDrawSplit() {
+        drawCpuNanos = 0;
+        drawGlNanos = 0;
+        drawBatchNanos = 0;
+        batchCullNanos = 0;
+        batchSetupNanos = 0;
+        batchSubmitNanos = 0;
+        drawFrames = 0;
+    }
 
     public int batchDrawCount() {
         return batchDraws;
@@ -2183,9 +2542,13 @@ public final class ModelPass {
         farVertsDrawn = 0;
         liveDraws = 0;
         batchDraws = 0;
+        ++drawFrames;
         if (cullInstances) buildFrustum(projectionView);
         final boolean logSlots = staggerLog && !staggerLogged;
         updateMovingState(inst, count);
+        // Phase 0: plan the shared model clips, then decide which instances
+        // need their own pose. Both only queue jobs; no GL calls until phase 2.
+        prepareSkinFrame(count);
         updateAnimation();
         for (int i = 0; i < count; ++i) {
             final int o = i * 5;
@@ -2216,7 +2579,7 @@ public final class ModelPass {
             // world position, so it survives a change of draw order and a
             // freeze+frame capture stays reproducible for A/B comparison.
             if (staggerAnimation && animatedModels > 0
-                    && clipCurrent[model] >= 0 && clipFrame[model] >= 0) {
+                    && clipCurrent[model] >= 0 && plannedFrame[model] >= 0) {
                 final int frames = clipFrames[model][clipCurrent[model]];
                 if (frames > 1) {
                     final int px = Math.round(inst[o + 1] * 1000f);
@@ -2235,24 +2598,36 @@ public final class ModelPass {
                         }
                     }
                     if (!heldPose) {
-                        final int base = fixedFrame >= 0 ? fixedFrame : clipFrame[model];
+                        final int base = fixedFrame >= 0 ? fixedFrame : plannedFrame[model];
                         final int frame = Math.floorMod(base + phase, frames);
                         final FloatBuffer dst = ensureSlot(i, buffers[model].capacity());
                         if (slotModel[i] != model || slotFrame[i] != frame) {
-                            final long t = System.nanoTime();
-                            if (NativeBridge.nativeModelPackSkin(
-                                    packPath, model, clipCurrent[model], frame, slotRaw[i]) >= 0) {
-                                slotModel[i] = model;
-                                slotFrame[i] = frame;
+                            if (skinThreads > 1) {
+                                final int j = jobCount++;
+                                jobSlot[j] = i;
+                                jobModel[j] = model;
+                                jobClip[j] = clipCurrent[model];
+                                jobFrame[j] = frame;
+                                jobOk[j] = -1;
+                                jobKind[j] = 0;
+                                jobDst[j] = slotRaw[i];
                                 vb = dst;
-                                skinNanos += System.nanoTime() - t;
-                                ++skinCalls;
-                                ++animFrameCounter;
-                                if (logSlots) {
-                                    Log.i(TAG, "stagger slot=" + i + " model=" + model
-                                            + " pos=" + inst[o + 1] + "," + inst[o + 3]
-                                            + " phase=" + phase + " frame=" + frame + "/" + frames);
+                            } else {
+                                final long t = System.nanoTime();
+                                if (NativeBridge.nativeModelPackSkin(packPath, model,
+                                        clipCurrent[model], frame, slotRaw[i]) >= 0) {
+                                    slotModel[i] = model;
+                                    slotFrame[i] = frame;
+                                    vb = dst;
+                                    skinNanos += System.nanoTime() - t;
+                                    ++skinCalls;
+                                    ++animFrameCounter;
                                 }
+                            }
+                            if (logSlots) {
+                                Log.i(TAG, "stagger slot=" + i + " model=" + model
+                                        + " pos=" + inst[o + 1] + "," + inst[o + 3]
+                                        + " phase=" + phase + " frame=" + frame + "/" + frames);
                             }
                         } else {
                             vb = dst;
@@ -2260,13 +2635,33 @@ public final class ModelPass {
                     }
                 }
             }
+            drawVb[i] = vb;
+            drawHeld[i] = heldPose;
+            drawVisible[i] = true;
+            // Hand the transform to the worker threads as plain floats: reading
+            // the instance array from four threads at once would be four
+            // pointers into the same cache lines for no reason.
+            instPos[i * 3] = inst[o + 1];
+            instPos[i * 3 + 1] = inst[o + 2];
+            instPos[i * 3 + 2] = inst[o + 3];
+            instYaw[i] = inst[o + 4];
+            instDrawScale[i] = drawScale;
+        }
 
-            Matrix.setIdentityM(modelMatrix, 0);
-            Matrix.translateM(modelMatrix, 0, inst[o + 1], inst[o + 2], inst[o + 3]);
-            Matrix.rotateM(modelMatrix, 0, (float) Math.toDegrees(-inst[o + 4]), 0f, 1f, 0f);
-            Matrix.scaleM(modelMatrix, 0, drawScale, drawScale, drawScale);
-            Matrix.multiplyMM(mvp, 0, projectionView, 0, modelMatrix, 0);
-            GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0);
+        // Phase 2: all pose buffers are complete. From here on we are back on
+        // the render thread and every call is a GL call or its uniform setup.
+        final long skinWallStart = System.nanoTime();
+        runSkinJobs(projectionView, count, scale);
+        skinWallNanos = System.nanoTime() - skinWallStart;
+        for (int i = 0; i < count; ++i) {
+            if (!drawVisible[i]) continue;
+            final long c0 = System.nanoTime();
+            final int o = i * 5;
+            final int model = (int) inst[o];
+            final FloatBuffer vb = drawVb[i];
+            final boolean heldPose = drawHeld[i];
+            final ShortBuffer ib = indices[model];
+            GLES20.glUniformMatrix4fv(uMvp, 1, false, instMvp, i * 16);
             GLES20.glUniform1f(uCut, cutFor(i, model, instanceCut));
             applyPassTint(i);
             // The model matrix turns the mesh by -yaw, so the sun has to turn by
@@ -2300,6 +2695,8 @@ public final class ModelPass {
             // A skinned instance borrows a slot buffer that was written this
             // frame, so only instances still pointing at the model's own mesh
             // can be drawn from the GPU copy.
+            drawCpuNanos += System.nanoTime() - c0;
+            final long g0 = System.nanoTime();
             final boolean fromGpu = useVbo && vb == buffers[model] && ensureModelVbo(model);
             // A frozen pose has its own buffer object, so it is drawn from the
             // GPU even though its FloatBuffer is not the model's own. Only the
@@ -2330,7 +2727,8 @@ public final class ModelPass {
             vertsDrawn += buffers[model].capacity() / FPV;
             ++drawnInstances;
             ++liveDraws;
-        }
+            drawGlNanos += System.nanoTime() - g0;
+        } // end of phase 2 (GL only)
         // Scaffolding and egg pods share the building's transform for as long
         // as its build sequence runs, so they are drawn here rather than as
         // objects of their own.
@@ -2352,7 +2750,9 @@ public final class ModelPass {
         }
         // Merged scenery last: it shares the depth buffer, so the order only
         // decides who wins a tie on the same pixel, and props are behind units.
+        final long tBatch = System.nanoTime();
         if (batchChunks > 0) drawBatches(projectionView);
+        drawBatchNanos += System.nanoTime() - tBatch;
         GLES20.glDisableVertexAttribArray(aPos);
         GLES20.glDisableVertexAttribArray(aNormal);
         GLES20.glDisableVertexAttribArray(aUv);

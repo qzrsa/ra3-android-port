@@ -327,6 +327,12 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   `data\maps\custom\imported_from_pc.map` 实测打开成功。前提是标准 BIG4/BIGF +
   双层 RefPack 的 RA3 地图，且 `Terrain.big` 里有它引用的地形贴图；模型包不匹配时
   地图照样能开，但单位会退回占位盒。任务脚本/胜利条件等尚未完整移植。
+- 多核：蒙皮（每帧约 1462 次）和逐实例矩阵（每个实例一次 `rotateM`，含两次三角函数）
+  一起投到工作线程，`--ei skinthreads N` 选 1–8，默认 2。实测这里的活只有 0.2–0.7 ms，
+  而每多一线程要多花约 0.6 ms 交接（`wall`：1→259 µs、2→541、4→1231、8→1904），
+  所以 2 是最优点。帧时间不受影响，因为这台设备本来就锁在 60 fps 上；要看真实余量
+  不能用 `--ez finish true`——那个诊断同步本身会把读数拉到 21~23 ms。九图回归全
+  60 fps 且零崩溃，见 `docs/REVERSE_LOG.md` V107。
 
 ### 建造栏（可造、扣钱、出货）
 

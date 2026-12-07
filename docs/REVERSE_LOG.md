@@ -7069,3 +7069,92 @@ cliff mesh: 1765 quads split into 4 (+5295 quads, 5.7% more vertices)
 
 证据：`docs/v106_sub_on.png`、`docs/v106_sub_off.png`、`docs/v106_sub_pair.png`、
 `docs/v106_import3.png`。
+
+## V107 — 多核：先量清哪一段是 CPU、哪一段是 GPU
+
+用户问「手机端能不能尽量用多核」。先回答事实：PC 零售版的 SAGE/RNA 老引擎主要吃
+一到两个核，Android 这边原本的 GL 线程一条到底，native 层也没有 OpenMP/pthread。
+所以「多核」在这个移植里有明确边界——能被拆的只有 CPU 侧的活，GL 提交必须留在
+渲染线程。
+
+### 先证明热点，别猜
+
+第一版直接把「逐实例蒙皮」投进线程池，结果 `skin` 只有 140 µs，而 4 线程分发本身
+花了 855 µs，帧时间一点没动。这是抓错了对象。加分段计时后拿到真实分布
+（cannes，camdist 3.0）：
+
+| 阶段 | 耗时 | 能否并行 |
+| --- | --- | --- |
+| 逻辑/游戏更新 | 0.0–0.1 ms | 是，但几乎为零 |
+| 地形 | 0.1–0.2 ms | 已批处理，无收益 |
+| 模型（含蒙皮、矩阵、GL 提交） | 6.6–7.2 ms | 部分 |
+| 尾段（含诊断用 `glFinish`） | 7.0–7.5 ms | 不能 |
+
+第二版补上「每帧蒙皮调用次数」才看清：蒙皮是**每帧 1462 次、共 2.0 ms**，之前看到的
+159 µs 是单次均值。4 线程把它压到 0.84 ms，并行确实有效，只是总量不大。
+
+再把逐实例矩阵也算进同一批任务（每个实例一次 `rotateM`，每次两个三角函数，3553 个
+实例就是七千多次三角运算）。这一步把 Java 侧 `mcpu` 从 722 µs 降到 590 µs。
+
+### 线程协调比活本身贵
+
+四种线程数对比（同场景、三轮均值，`wall` 是整段姿态阶段的墙钟）：
+
+| skinthreads | wall | mcpu | frame |
+| --- | --- | --- | --- |
+| 1 | 259 µs | 223 µs | 16.70 ms |
+| 2 | 541 µs | 218 µs | 16.67 ms |
+| 4 | 1231 µs | 160 µs | 16.70 ms |
+| 8 | 1904 µs | 207 µs | 16.70 ms |
+
+结论反直觉：**线程越多，这一段整体越慢**。活只有 0.2–0.7 ms，而每多一线程就多约
+0.6 ms 的唤醒与回收。所以默认值定成 2：第二个核吃掉大部分，开销还压得住。
+
+### 一个必须记住的测量陷阱
+
+我一度用 `glFinish` 观察「GPU 落后多少」，读到 21–23 ms / 47 fps，差点得出「性能不够」。
+但关掉这个诊断开关后帧时间立刻回到 16.7 ms。**47 fps 是测量工具造出来的**，不是游戏
+本身。此后凡是看帧率，都不带 `--ez finish true`。
+
+这台设备本身也锁在 vsync 上（开着 `glFinish` 也恒定 16.70 ms），半分辨率同样不提速，
+说明瓶颈在顶点与 draw 提交、而非像素填充。这是「CPU 并行拿不到帧率」的另一半原因：
+已经顶到 60 fps 的上限了。
+
+### 顺手修掉的回归
+
+把 `updateAnimation()` 也接进任务队列后，4 张教程图直接崩：
+
+```
+ArrayIndexOutOfBoundsException: length=27; index=27
+    at ModelPass.updateAnimation(ModelPass.java:1419)
+```
+
+原因是任务数组按**实例数**分配，而 `updateAnimation()` 按**模型数**遍历。教程图开局
+只有 27 个单位、却有 100+ 个模型，于是越界。改成 `Math.max(count, modelCount)`。
+
+### 回归
+
+九图全部 60 fps、零崩溃（`--ei skinthreads` 用默认 2）：
+
+| 地图 | crash | fps |
+| --- | --- | --- |
+| tutorial_controls_smith | 0 | 60 |
+| tutorial_basebuilding_smith | 0 | 60 |
+| tutorial_unitfunctions_smith | 0 | 60 |
+| tutorial_advanced_smith | 0 | 60 |
+| tutorial_protocols_smith | 0 | 60 |
+| tutorial_aicommander_smith | 0 | 60 |
+| camp_a02_cannes_smith | 0 | 60 |
+| camp_s01_leningradcanals_rao | 0 | 60 |
+| map_mp_2_black1b | 0 | 60 |
+
+要说明的是，V106 那次九图只报了地形尺寸与对象数、没等帧日志，所以这 4 张教程图的
+崩溃当时没暴露；这次补上了崩溃计数列。
+
+### 新增开关与接口
+
+- `--ei skinthreads N`：1–8，默认 2；1 走原来的串行路径，供 A/B。
+- native 侧：JNI 模型缓存加锁，蒙皮 scratch 改成每线程一份，否则并行会互相覆盖。
+- 帧日志加了分段读数：`seg=逻辑/地形/模型/尾段 head=帧首 mcpu=Java 侧 gl=提交 bat=合并批`。
+
+证据：`docs/v107_cannes.png`、`docs/v107_tut.png`。

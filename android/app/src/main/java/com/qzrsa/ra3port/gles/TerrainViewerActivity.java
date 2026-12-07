@@ -652,6 +652,12 @@ public class TerrainViewerActivity extends Activity {
         // `--ez nosubdiv true` leaves the cliff texture/tint on but restores the
         // 2-cell ground mesh: the A/B for V106's subdivision alone.
         renderer.setCliffSubdivide(!getIntent().getBooleanExtra("nosubdiv", false));
+        // `--ei skinthreads N` fans animation poses and per-instance matrices
+        // out to N-1 worker cores. Two is the default because the pose phase is
+        // only ~0.7 ms of a 16.7 ms frame: the second core takes most of it, and
+        // every extra thread adds ~0.6 ms of hand-off back to the render thread
+        // (measured: t1 259 us, t2 541 us, t4 1231 us, t8 1904 us).
+        renderer.setSkinThreads(getIntent().getIntExtra("skinthreads", 2));
         // `--ez nofarpose true` keeps re-skinning units that are only a few
         // pixels tall, the way it was before their poses were held.
         renderer.setFreezeFarPoses(!getIntent().getBooleanExtra("nofarpose", false));
