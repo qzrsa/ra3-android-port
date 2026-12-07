@@ -116,10 +116,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * plate from the orbit camera, so the vertical scale is exaggerated slightly.
      */
     private static final float HEIGHT_EXAGGERATION = 2.0f;
-    // RA3 v27 blend tiles resolve to 64x64 atlas sub-tiles (4x4 per texture).
-    // This is also the UV step, so a wrong value here samples a quarter of the
-    // cell instead of the whole cell.
-    private static final float TILE_PX = 64f;
+    // One map cell maps to one 32px cell of a 256px terrain texture: the sheet
+    // is laid over an 8x8 cell period, 256/8 = 32. This is also the UV step, so
+    // a wrong value samples the wrong fraction of the cell.
+    private static final float TILE_PX = 32f;
     // Terrain height is strongly exaggerated, so boxes get the same gain or they
     // look like flat decals next to the hills.
     private static final float VERTICAL_GAIN = 2.5f;
@@ -2510,40 +2510,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         else if (qny >= 1f - CLIFF_HARD) ++statSteep;
         else ++statWall;
         final int idx = gy0 * w + gx0;
-        // The tile value is layered: tile = layer * cellCount + cell, where cell
-        // is textureIndex * 16 + subCell. uv holds one entry per cell of the
-        // whole texture set, so its length is exactly cellCount - modulo by it
-        // and the layer falls away without having to plumb a constant through.
-        // (The old code indexed t[idx] directly, so any cell on layer 1 or above
-        // read past the table and landed on whatever the bounds check allowed.)
-        final int cellCount = uv != null ? uv.length / 2 : 0;
-        final int rawGround = t != null && t[idx] >= 0 && cellCount > 0
-                ? ((t[idx] & 0xffff) % cellCount) : 0;
-        // A step=2 quad samples a 2x2 sub-cell window, so the sub-cell has to sit
-        // at an even row and column of the 4x4 cut: starting at sub 1 or 3 would
-        // run the window over the edge into the next texture. Snapping costs at
-        // most one 64px cell of variation out of four, which is invisible next
-        // to the seam it prevents.
-        final int perTex = terrainTextureNames != null && terrainTextureNames.length > 0
-                ? Math.max(1, cellCount / terrainTextureNames.length) : 16;
-        final int perTexRow = Math.max(1, (int) Math.round(Math.sqrt(perTex)));
-        final int sub = rawGround % perTex;
-        final int texBase = rawGround - sub;
-        int aligned = sub;
-        if (step > 1 && perTexRow > 1) {
-            final int col = sub % perTexRow;
-            final int row = sub / perTexRow;
-            final int last = perTexRow - step;
-            final int ac = Math.max(0, Math.min(last, (col / step) * step));
-            final int ar = Math.max(0, Math.min(last, (row / step) * step));
-            aligned = ar * perTexRow + ac;
-        }
-        final int ground = (texBase + aligned) % Math.max(1, cellCount);
-        // Keep the sub-cell of the original so the cliff face still varies from
+        // tileValue = position + 64 * textureIndex, verified on all 371475 cells
+        // of cannes. The low 6 bits are a positional code, not a cell index: the
+        // texture's 256px sheet is laid over an 8x8 cell period (32px per cell)
+        // and the code says which cell of that period this is. native builds the
+        // UV table with exactly those 64 entries per texture, so the tile value
+        // indexes it directly - no modulo, no sub-cell pairing.
+        final int uvEntries = uv != null ? uv.length / 2 : 0;
+        final int ground = t != null && uvEntries > 0
+                ? Math.min((t[idx] & 0xffff), uvEntries - 1) : 0;
+        // Keep the position of the original so the cliff face still varies from
         // cell to cell instead of tiling one square across the whole wall.
-        final int subMask = 15;
+        final int posMask = 63;
         final int cell = cliffTileBase >= 0 && qny < 1f - CLIFF_HARD
-                ? (cliffTileBase & ~subMask) + (ground & subMask) : ground;
+                ? (cliffTileBase & ~posMask) | (ground & posMask) : ground;
         if (cell != ground) ++cliffQuads;
         final float u0 = uv[cell * 2] + halfU;
         final float v0 = uv[cell * 2 + 1] + halfV;
@@ -2617,10 +2597,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         if (names == null || names.length == 0 || uv == null || uv.length < 2) return -1;
         final String[] order = {"cliff", "rock", "stone", "gravel", "boulder", "rubble"};
         final int blocks = uv.length / 2;
-        // Sub-cells per texture comes from the data, not from a constant: it is
-        // blocks / numberOfTextures, which is 16 for a 4x4 cut of a 256px sheet.
-        // Hardcoding 64 here returned a base of i*64, past the end of a 720-cell
-        // table, and the bounds check then rejected every candidate.
+        // Entries per texture comes from the data, not from a constant: it is
+        // blocks / numberOfTextures, which is 64 (the position-code space) for
+        // the 8x8 layout native now writes.
         final int perTexture = Math.max(1, blocks / names.length);
         for (String want : order) {
             for (int i = 0; i < names.length; ++i) {

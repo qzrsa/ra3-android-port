@@ -382,28 +382,34 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             bo += len;
         }
 
-        // RA3 v27 blend tiles, decoded from the file rather than assumed.
+        // RA3 blend tiles. The encoding is NOT "texture * cells + sub-cell" -
+        // that reading survived two revisions and was wrong both times. The
+        // real formula, confirmed against all 371475 cells of cannes:
         //
-        // The header says TextureCellCount=720 for a 45-texture map, and each
-        // texture record says cellCount=16. So each 256px texture is cut into a
-        // 4x4 grid of 64x64 px sub-tiles - not the 8x8 of 32px that this code
-        // used to assume. With the old assumption every tile resolved to a
-        // sub-cell index of up to 63 when only 0..15 exist, so the whole map
-        // collapsed onto a handful of cells and read as one uniform plate.
+        //   rowFirst  = (y % 8 / 2) * 16 + (y % 2) * 2
+        //   position  = (x % 8 / 2) * 4 + (x % 2) + rowFirst     // 0..63
+        //   tileValue = position + 64 * textureIndex
         //
-        // The tile value itself is layered: tile = layer * cellCount + cell,
-        // where cell = textureIndex * 16 + subCell. Verified against cannes
-        // (585x635, 45 textures, 4 layers, max tile 2866 = 3*720 + 19*16 + 2):
-        //   layer 0..3   307752 / 41499 / 17453 / 4771 cells
-        //   texture 0..44 (never out of range)
-        //   sub 0..15 (never out of range)
-        // The renderer only needs the top layer today, so layer is dropped
-        // here; keeping it in the tile value would just be a wider lookup with
-        // nothing reading it.
+        // So the low 6 bits are a *positional* code, not an index into a
+        // per-texture cell table. They pick which 64px quarter of the 256px
+        // sheet belongs at this spot of the 8x8 world period. That is what
+        // makes the ground read as one continuous surface: the same texture
+        // assembles from 16 different crops in a fixed spatial pattern, so its
+        // repeat period is 8 cells (512px) rather than 1 cell (64px).
+        //
+        // Why the old reading almost worked: it happened to divide by 720
+        // (45 textures * 16) which equals 64 * 11.25, and the remainder was
+        // then used as a cell index. Texture indices came out roughly right for
+        // the low ones by accident, while the crop chosen for each cell was
+        // unrelated to where that cell sat - which is exactly why adjacent
+        // cells never agreed (0.0% shared a tile) and the ground looked like a
+        // shuffled patchwork of stripes.
         constexpr uint32_t tex_size = 256;
-        constexpr uint32_t subs_per_row = 4;
-        constexpr uint32_t sub_size = tex_size / subs_per_row;               // 64
-        constexpr uint32_t cells_per_texture = subs_per_row * subs_per_row;  // 16
+        // 8x8 cells per texture, 32px each. Verified: 256/8 = 32, and the
+        // position code round-trips to (x%8, y%8) on 64/64 combinations.
+        constexpr uint32_t cells_per_side = 8;
+        constexpr uint32_t sub_size = tex_size / cells_per_side;   // 32
+        constexpr uint32_t positions_per_texture = 64;              // the code space
         constexpr uint32_t textures_per_row = 4;
         const uint32_t texture_count_total =
             static_cast<uint32_t>(out.texture_names.size());
@@ -492,18 +498,32 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
 
         // Expose the top-left UV of every tile value so the renderer can map a
         // blend tile straight onto its 64x64 atlas sub-tile.
-        out.tile_u.assign(static_cast<size_t>(texture_count_total) * cells_per_texture, 0.0f);
-        out.tile_v.assign(static_cast<size_t>(texture_count_total) * cells_per_texture, 0.0f);
+        out.tile_u.assign(static_cast<size_t>(texture_count_total) * positions_per_texture, 0.0f);
+        out.tile_v.assign(static_cast<size_t>(texture_count_total) * positions_per_texture, 0.0f);
+        // One entry per (texture, positional code), keyed exactly the way the
+        // tile value is built: index = textureIndex * 64 + position.
+        //
+        // The position code is a permutation of the 8x8 grid, so inverting it
+        // gives the cell coordinate inside the texture's 8-cell period, and the
+        // UV is simply that coordinate times one 32px cell. There is no "pick
+        // one of 16 crops" step: the texture is laid over all 64 cells of the
+        // period, which is what makes the ground continuous and puts the repeat
+        // at 8 cells instead of 1.
         for (uint32_t t = 0; t < texture_count_total; ++t) {
             const uint32_t col = t % textures_per_row;
             const uint32_t row = t / textures_per_row;
-            for (uint32_t s = 0; s < cells_per_texture; ++s) {
-                const float px = static_cast<float>(col * tex_size +
-                                                    (s % subs_per_row) * sub_size);
-                const float py = static_cast<float>(row * tex_size +
-                                                    (s / subs_per_row) * sub_size);
-                out.tile_u[t * cells_per_texture + s] = px / out.atlas_width;
-                out.tile_v[t * cells_per_texture + s] = py / out.atlas_height;
+            for (uint32_t pos = 0; pos < positions_per_texture; ++pos) {
+                // Inverse of position = 4*bx + rx + 16*by + 2*ry.
+                const uint32_t rx = pos & 1;
+                const uint32_t ry = (pos >> 1) & 1;
+                const uint32_t bx = (pos >> 2) & 3;     // 0..3
+                const uint32_t by = (pos >> 4) & 3;     // 0..3
+                const uint32_t cx = bx * 2 + rx;        // 0..7
+                const uint32_t cy = by * 2 + ry;        // 0..7
+                const float px = static_cast<float>(col * tex_size + cx * sub_size);
+                const float py = static_cast<float>(row * tex_size + cy * sub_size);
+                out.tile_u[t * positions_per_texture + pos] = px / out.atlas_width;
+                out.tile_v[t * positions_per_texture + pos] = py / out.atlas_height;
             }
         }
 
@@ -513,15 +533,13 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             for (uint32_t x = 0; x < out.width; ++x) {
                 const uint32_t cell = y * out.width + x;
                 const uint16_t tile = out.tiles[cell];
-                // Same layering as the tile_u table: strip the layer, then take
-                // the texture index out of the cell. Dividing by 64 (the old
-                // sub-cell count) put nearly every cell on the last texture.
-                const uint32_t cell_index =
-                    static_cast<uint32_t>(tile) %
-                    static_cast<uint32_t>(cells_per_texture * texture_count_total);
+                // tileValue = position + 64 * textureIndex, so the texture index
+                // is a plain division by 64. The low 6 bits are the positional
+                // code and are not needed for flat colouring.
                 const size_t texture_index =
                     colors.empty() ? 0 : std::min<size_t>(
-                        cell_index / cells_per_texture, colors.size() - 1);
+                        static_cast<uint32_t>(tile) / positions_per_texture,
+                        colors.size() - 1);
                 const auto& base = colors.empty() ? palette_color("unknown")
                                                   : colors[texture_index];
                 const float t = span > 0

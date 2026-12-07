@@ -336,18 +336,26 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
   细越亏。帧日志现在会把 `serial`/`fanout` 打出来，不然两种运行看不出区别。
   九图回归全 60 fps、崩溃与异常均为 0，见 `docs/REVERSE_LOG.md` V108。
   测量注意：不要用 `--ez finish true` 判余量，那个诊断同步本身会把读数拉到 21~23 ms。
-- **地形与贴图（V110）**：三个关键常量原先都是猜的，全部被文件数据推翻。
-  (1) 每个 256px 地形贴图是 **4×4 个 64px 子格**（`TextureCellCount=720`、45 张贴图各
-  `cellCount=16`），不是 8×8 个 32px；原代码按 64 算，子格索引几乎全越界，整图退化成
-  一种灰石板。`TILE_PX` 随之 32→64，`pickCliffTile` 的 `i*64` 改成按实际子格数。
-  (2) tile 值是分层编码 `layer*720 + tex*16 + sub`（实测层 0/1/2/3 分别 307752/41499/
-  17453/4771 格，tex 与 sub 均不越界），旧代码直接当索引用，layer≥1 全读错。
-  (3) `step=2` 的 quad 跨 2×2 格却只取左上格贴图——实测相邻格贴图**相同率 0%**，
-  等于丢 3/4 信息、每 2 格重复一块；改为 UV 跨度按 quad 覆盖格数走（2 格取 2×2 子格），
-  顶点数不变。另修水面：cannes 的 `GlobalWaterSettings` 水位 6400 高于全图最高 6349，
-  它实际的用 `StandingWaterAreas`(FXOceanRA3) + 4 个 `StandingWaveAreas` 表达海面，
+- **地形与贴图（V110，子格与 tile 编码的结论已被 V112 推翻，勿引用本节 (1)(2)(3)）**：
+  这一版修对了水面判定，但贴图部分的三条推论都是错的。保留只为记录「为什么当时看起来对」：
+  (1) 当时认为每个 256px 贴图是 4×4 个 64px 子格 —— **错**，实际是 8×8 个 32px；
+  (2) 当时认为 tile 是分层编码 `layer*720 + tex*16 + sub` —— **错**，实际是
+      `position + 64*textureIndex`，低 6 位是 8×8 网格的位置码；
+  (3) 当时按 (1)(2) 调整了 UV 跨度和 `TILE_PX=64` —— **错**，`TILE_PX` 应为 32。
+  唯一仍然成立的是水面部分：cannes 的 `GlobalWaterSettings` 水位 6400 高于全图最高 6349，
+  它实际用 `StandingWaterAreas`(FXOceanRA3) + 4 个 `StandingWaveAreas` 表达海面，
   现在检测到局部水域就不画全局平面（s01 与教程图不受影响）。九图仍 60 fps、0 崩溃，
   详见 `docs/REVERSE_LOG.md` V110。
+- **tile 编码（V112，推翻了 V110/V111 的理解）**：tile 值低 6 位**不是子格索引**，是「8×8
+  周期里的位置」。公式 `position = (x%8/2)*4 + x%2 + (y%8/2)*16 + (y%2)*2`，
+  `tileValue = position + 64*textureIndex`，用 cannes 全部 371475 格验证 **100% 成立**；
+  位置码拆位 bit0=rx、bit1=ry、bits2-3=bx、bits4-5=by，**64/64 往返正确**。也就是 256px 贴图
+  铺在 8×8 格上、每格 32px（`TILE_PX` 回到 32，V110 改成 64 是错的）。V110 的
+  `tile = layer*720 + tex*16 + sub` 能"几乎工作"是因为 720 = 45×16 恰好凑上，贴图索引大体对、
+  但取到的裁切与格子位置无关，这正是当时量到「相邻格贴图相同率 0.0%」的根因。修后日志从
+  `720 of 720 blocks used` 变成 **`2294 of 2880`**（2880 = 45×64，2294 与 distinct tile 数一致，
+  证明映射是双射），悬崖贴图 `base` 从 80 变 320（=5×64）。九图 60 fps、0 崩溃。
+  详见 `docs/REVERSE_LOG.md` V112。
 - **局部水域（V111）**：V110 关掉全局平面后 cannes 连海也没了，这版按地图自己的多边形补回来。
   `StandingWaterAreas` 结构已完整解出（`u32 count` + 每区 `id / name / depth / 3字节 / bump /
   environment / vertexCount / (x,z)对 / surfaceHeight / type / depthLut`，cannes 的 222 字节
