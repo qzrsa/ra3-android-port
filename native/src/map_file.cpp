@@ -702,6 +702,46 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                 out.rgba[cell * 4 + 3] = 255;
             }
         }
+
+        // MissionObjectives v3: u32 count, then per record
+        //   u16-len name, u16-len title CSF key, u16-len desc CSF key,
+        //   u8 isBonus, u32 type. Consumed to the last byte on eight maps
+        //   (cannes 618/618, s01 443/443, five tutorial maps, one library
+        //   map); type values seen are 0..4 and isBonus==1 only on records
+        //   named BonusObjective. A parse failure must not kill the terrain,
+        //   so this block keeps its own try.
+        const auto objs = chunks.find("MissionObjectives");
+        if (objs != chunks.end() && objs->second.data.size() >= 4) {
+            try {
+                const auto& d = objs->second.data;
+                size_t p = 0;
+                const uint32_t count = le32(d.data());
+                p += 4;
+                for (uint32_t i = 0; i < count && p + 6 <= d.size(); ++i) {
+                    const auto rd16 = [&](std::string& s) {
+                        if (p + 2 > d.size()) return false;
+                        const uint16_t n =
+                            static_cast<uint16_t>(d[p] | (d[p + 1] << 8));
+                        p += 2;
+                        if (p + n > d.size()) return false;
+                        s.assign(reinterpret_cast<const char*>(d.data()) + p, n);
+                        p += n;
+                        return true;
+                    };
+                    TerrainData::MissionObjective o;
+                    if (!rd16(o.name) || !rd16(o.title_key) || !rd16(o.desc_key)) {
+                        break;
+                    }
+                    if (p + 5 > d.size()) break;
+                    o.is_bonus = d[p];
+                    o.type = le32(d.data() + p + 1);
+                    p += 5;
+                    out.mission_objectives.push_back(std::move(o));
+                }
+            } catch (const std::exception&) {
+                // Objectives are optional decoration; ignore malformed ones.
+            }
+        }
         out.ok = true;
     } catch (const std::exception& exc) {
         out.error = exc.what();

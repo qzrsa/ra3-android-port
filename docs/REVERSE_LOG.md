@@ -7966,3 +7966,46 @@ BlendDirection 的 12 个命名值（4 边 + 4 外角 + 4 内角）与 dir_probe
 - 与 V117 基线逐像素对比：差异 0.66%，全部落在动画单位、装饰 prop 边缘与系统浮层，
   地形像素无回归。
 - 十图基线重跑：10/10 shot-ok，贴图命中全部 100%，无新增异常。
+
+## V119 - MissionObjectives 解析 + 任务目标卡 + native CSF 解码
+
+### 新逆向:MissionObjectives v3
+
+Sage 地图的第 226 号 chunk(名字表里的 MissionObjectives),布局:
+
+- `u32 count`,然后每条记录:
+  - `u16-len` 编辑器名称(`Objective 01 - Rescue Convention Center`)
+  - `u16-len` 标题 CSF 键(`MISSIONOBJ:A02_Objective_1`,**混合大小写**)
+  - `u16-len` 描述 CSF 键(`MISSIONOBJ:A02_OBJECTIVE_1_DESC`)
+  - `u8 isBonus`(1 仅出现在名字叫 BonusObjective 的记录上,8 图全吻合)
+  - `u32 type`(0..4;3 = 隐藏路线目标如 S01_Objective_1B,4 = 教程目标)
+
+八图逐字节精确对账:cannes 618/618、s01 443/443、五个教程图、一个库图 count=0。
+库图(kb/*.map)与 cannes 的封装不同:外层 `EAR\0`+u32 长度+RefPack,canne 是裸
+RefPack——两种都要兼容。MapCoreLibMod 没解析这个资产,格式全部自逆。
+
+### CSF 键的大小写陷阱
+
+地图存 `MISSIONOBJ:A02_Objective_1`,CSF 表里是全大写 `MISSIONOBJ:A02_OBJECTIVE_1`。
+查找必须忽略大小写,否则标题全部落空(描述键恰好全大写,第一轮只测描述会漏掉)。
+
+### native 侧
+
+- `MissionObjectives` 解析并入 `parse_terrain`(带独立 try,坏数据不拖垮地形),
+  `TerrainData::mission_objectives` 字段,`nativeMissionObjectives` JNI 导出为
+  `\u0001` 分隔的行(字段都是 ASCII,\u0001 安全)。
+- 新文件 `native/src/csf.cpp`:CSF 解码器。头 24 字节(16 头 + 2 保留 dword),
+  LBL/RTS 块,16 位单位按位取反得 UTF-16LE,转 UTF-8。同时接受原始 ` FSC` 流和
+  RefPack 压缩条目(ChineseT.big 是裸流,English.big 是 10FB 压缩)。
+  `nativeCsfStrings(big, entry)` 导出 `LABEL\u0001text` 数组。桌面 probe 验证:
+  中文 10484 标签(与 tools/csf.py 完全一致),英文 10401。
+- 新 probe 子命令:`objectives <big> <entry>` 与 `csf <file> [filter]`。
+
+### 应用侧
+
+- TerrainViewerActivity:`buildObjectivesPanel` 黄铜风格任务卡(复用结果卡样式),
+  顶部左侧;isBonus=1 的行加 ★ 金色前缀;bonus 排在最后。
+- `loadCsfLabels` 静态缓存(按 big 路径),优先 ChineseT.big、回退 English.big,
+  全部在后台线程;标签查找忽略大小写。
+- 卡片加载完 1.2 秒自动弹出,10 秒后自动收起,点卡片收起,大厅旁的「目标」chip
+  可随时唤回; skirmish/自定义图无 chunk 时 chip 不出现。

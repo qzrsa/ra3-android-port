@@ -2,6 +2,7 @@
 #include "refpack.hpp"
 #include "tga.hpp"
 #include "map_file.hpp"
+#include "csf.hpp"
 #include "w3dmesh.hpp"
 #include "w3dhierarchy.hpp"
 #include "w3dskin.hpp"
@@ -425,6 +426,55 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeTerrainTextureNames(
         for (jsize i = 0; i < count; ++i) {
             env->SetObjectArrayElement(result, i,
                 from_string(env, terrain->texture_names[static_cast<size_t>(i)]));
+        }
+        return result;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeMissionObjectives(
+        JNIEnv* env, jclass, jstring mapBig, jstring mapName, jstring terrainBig) {
+    try {
+        const auto* terrain = load_terrain(env, mapBig, mapName, terrainBig);
+        if (!terrain || terrain->mission_objectives.empty()) return nullptr;
+        // One line per objective: name <US> title key <US> desc key <US>
+        // isBonus <US> type. <US> (\x01) cannot appear in any of the ASCII
+        // fields, so Java can split safely.
+        std::ostringstream out;
+        for (const auto& o : terrain->mission_objectives) {
+            out << o.name << '\1' << o.title_key << '\1' << o.desc_key
+                << '\1' << o.is_bonus << '\1' << o.type << '\n';
+        }
+        return from_string(env, out.str());
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeCsfStrings(
+        JNIEnv* env, jclass, jstring csfBig, jstring entryName) {
+    try {
+        const std::string big_path = to_string(env, csfBig);
+        const std::string entry_name = to_string(env, entryName);
+        if (big_path.empty() || entry_name.empty()) return nullptr;
+        ra3::BigArchive big(big_path);
+        const ra3::BigEntry* entry = big.find(entry_name);
+        if (!entry) return nullptr;
+        const auto data = big.read(*entry);
+        const auto entries = ra3::parse_csf(data);
+        if (entries.empty()) return nullptr;
+        jclass string_class = env->FindClass("java/lang/String");
+        jobjectArray result = env->NewObjectArray(
+                static_cast<jsize>(entries.size()), string_class, nullptr);
+        jsize i = 0;
+        for (const auto& e : entries) {
+            std::string line = e.label;
+            line.push_back('\1');
+            line += e.text;
+            env->SetObjectArrayElement(result, i++, from_string(env, line));
         }
         return result;
     } catch (const std::exception&) {

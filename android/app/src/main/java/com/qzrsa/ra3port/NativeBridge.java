@@ -68,6 +68,22 @@ public final class NativeBridge {
 
     public static native float[] nativeTerrainTileUV(String mapBig, String mapName, String terrainBig);
 
+    /**
+     * Mission objectives from the map's MissionObjectives chunk, one line per
+     * objective: {@code name\u0001titleKey\u0001descKey\u0001isBonus\u0001type}.
+     * The title/desc keys are CSF labels that {@link #nativeCsfStrings} can
+     * resolve; the label match must ignore case because the map stores mixed
+     * case while the string table is upper case.
+     */
+    public static native String nativeMissionObjectives(String mapBig, String mapName, String terrainBig);
+
+    /**
+     * Every label of a {@code gamestrings.csf} inside a .big, one
+     * {@code "LABEL\u0001text"} per element. The text is decoded from the
+     * complemented UTF-16 the CSF format stores.
+     */
+    public static native String[] nativeCsfStrings(String csfBig, String entryName);
+
     public static native String[] nativeMapObjects(String mapBig, String mapName);
 
     /**

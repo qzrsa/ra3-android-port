@@ -115,6 +115,16 @@ public class TerrainViewerActivity extends Activity {
     /** Set once, so a decided match does not re-show the card every poll. */
     private boolean resultShown;
 
+    /** Mission-objectives card; hidden by default, toggled by the 目标 chip. */
+    private View objectivesPanel;
+    private LinearLayout objectivesList;
+    private TextView objectivesChip;
+    /** Decoded gamestrings labels, upper-case keys. Shared across activities. */
+    private static java.util.HashMap<String, String> sCsfLabels;
+    private static String sCsfBigLoaded;
+    /** Auto-hide callback, cancelled when the card is opened by hand. */
+    private Runnable objectivesHide;
+
     private int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
@@ -256,6 +266,175 @@ public class TerrainViewerActivity extends Activity {
         b.setBackground(bg);
         b.setOnClickListener(click);
         return b;
+    }
+
+    /**
+     * The mission-objectives card: one row per objective from the map's
+     * MissionObjectives chunk, with the shown text resolved through
+     * gamestrings.csf. Bonus objectives (the chunk's isBonus byte) get a
+     * ★ prefix. The card opens itself once loaded and closes after ten
+     * seconds; the 目标 chip brings it back.
+     */
+    private void buildObjectivesPanel(FrameLayout root) {
+        final FrameLayout wrap = new FrameLayout(this);
+        wrap.setVisibility(View.GONE);
+        wrap.setClickable(false);
+
+        final HudPanel card = new HudPanel(this, HudSkin.RIVETS);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        final TextView title = new TextView(this);
+        title.setText("任务目标");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(HudSkin.BRASS_LIT);
+        title.setPadding(0, 0, 0, dp(6));
+        card.addView(title);
+
+        objectivesList = new LinearLayout(this);
+        objectivesList.setOrientation(LinearLayout.VERTICAL);
+        card.addView(objectivesList);
+
+        // Tapping the card parks it; the chip is the way back.
+        card.setOnClickListener(v -> setObjectivesVisible(false));
+
+        wrap.addView(card, new FrameLayout.LayoutParams(
+                Math.min(dp(300), getResources().getDisplayMetrics().widthPixels / 2),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(wrap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
+        ((FrameLayout.LayoutParams) wrap.getLayoutParams()).leftMargin = dp(8);
+        ((FrameLayout.LayoutParams) wrap.getLayoutParams()).topMargin = dp(30);
+        objectivesPanel = wrap;
+
+        final TextView chip = plateButton("目标", HudSkin.BRASS_DIM, v ->
+                setObjectivesVisible(objectivesPanel.getVisibility() != View.VISIBLE));
+        final FrameLayout.LayoutParams chipLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipLp.gravity = Gravity.END | Gravity.TOP;
+        chipLp.rightMargin = dp(8);
+        chipLp.topMargin = dp(50);
+        chip.setVisibility(View.GONE);
+        root.addView(chip, chipLp);
+        objectivesChip = chip;
+    }
+
+    private void setObjectivesVisible(boolean show) {
+        if (objectivesPanel == null) return;
+        if (objectivesHide != null) {
+            hud.removeCallbacks(objectivesHide);
+            objectivesHide = null;
+        }
+        objectivesPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show && objectivesHide == null) {
+            objectivesHide = () -> objectivesPanel.setVisibility(View.GONE);
+            hud.postDelayed(objectivesHide, 10000);
+        }
+    }
+
+    /**
+     * Reads the map's objectives and the game strings off the UI thread, then
+     * fills the card. Missing chunk or missing string table is not an error -
+     * the chip just never appears (skirmish and custom maps have no script).
+     */
+    private void loadMissionObjectives(String bigPath, String mapName, String terrainBig) {
+        // Prefer the Chinese table when the device has one, fall back to
+        // English; either way the CSF lives inside the language .big.
+        String stringsBig = null;
+        final java.io.File base = getExternalFilesDir(null);
+        for (String name : new String[]{"ChineseT.big", "English.big"}) {
+            final java.io.File f = new java.io.File(base, name);
+            if (f.exists()) {
+                stringsBig = f.getAbsolutePath();
+                break;
+            }
+        }
+        final String csfBig = stringsBig;
+        new Thread(() -> {
+            String raw = null;
+            try {
+                raw = NativeBridge.nativeMissionObjectives(bigPath, mapName, terrainBig);
+            } catch (Throwable t) {
+                Log.w(TAG, "objectives read failed: " + t.getMessage());
+            }
+            if (raw == null || raw.isEmpty()) {
+                Log.i(TAG, "objectives: map has no MissionObjectives chunk");
+                return;
+            }
+            java.util.HashMap<String, String> labels = loadCsfLabels(csfBig);
+            final java.util.List<String[]> rows = new java.util.ArrayList<>();
+            for (String line : raw.split("\n")) {
+                final String[] f = line.split("\u0001");
+                if (f.length < 5) continue;
+                final String title = f[1].isEmpty() ? f[0] : lookupCsf(labels, f[1]);
+                final String desc = lookupCsf(labels, f[2]);
+                rows.add(new String[]{title, desc, f[3]});
+            }
+            if (rows.isEmpty()) return;
+            Log.i(TAG, "objectives: " + rows.size() + " resolved");
+            runOnUiThread(() -> {
+                if (objectivesList == null) return;
+                // Primary first, bonus last - retail lists them in chunk order
+                // but the bonus goal reads better at the bottom.
+                rows.sort((a, b) -> (a[2].equals("1") ? 1 : 0) - (b[2].equals("1") ? 1 : 0));
+                objectivesList.removeAllViews();
+                for (String[] row : rows) {
+                    final boolean bonus = "1".equals(row[2]);
+                    final TextView t = new TextView(this);
+                    t.setText((bonus ? "★ " : "") + row[0]);
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                    t.setTextColor(bonus ? 0xFFFFD873 : HudSkin.BRASS_LIT);
+                    t.setTypeface(Typeface.DEFAULT_BOLD);
+                    objectivesList.addView(t);
+                    if (!row[1].isEmpty()) {
+                        final TextView d = new TextView(this);
+                        d.setText(row[1]);
+                        d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+                        d.setTextColor(HudSkin.BRASS_DIM);
+                        d.setPadding(bonus ? dp(14) : 0, 0, 0, dp(5));
+                        objectivesList.addView(d);
+                    } else {
+                        t.setPadding(0, 0, 0, dp(5));
+                    }
+                }
+                if (objectivesChip != null) objectivesChip.setVisibility(View.VISIBLE);
+                hud.postDelayed(() -> {
+                    if (objectivesPanel != null) setObjectivesVisible(true);
+                }, 1200);
+            });
+        }, "ra3-objectives").start();
+    }
+
+    /** CSF label lookup that ignores case: maps store mixed-case labels. */
+    private static String lookupCsf(java.util.HashMap<String, String> labels, String key) {
+        if (labels == null || key == null || key.isEmpty()) return "";
+        return labels.getOrDefault(key.toUpperCase(Locale.ROOT), "");
+    }
+
+    /** Decodes gamestrings.csf once per big file, shared across activities. */
+    private static synchronized java.util.HashMap<String, String> loadCsfLabels(String csfBig) {
+        if (csfBig == null) return null;
+        if (sCsfLabels != null && csfBig.equals(sCsfBigLoaded)) return sCsfLabels;
+        String[] lines = null;
+        try {
+            lines = NativeBridge.nativeCsfStrings(csfBig, "data\\gamestrings.csf");
+        } catch (Throwable t) {
+            Log.w("ra3port", "csf read failed: " + t.getMessage());
+        }
+        if (lines == null || lines.length == 0) return null;
+        final java.util.HashMap<String, String> out = new java.util.HashMap<>(lines.length * 2);
+        for (String line : lines) {
+            final int at = line.indexOf('\u0001');
+            if (at <= 0) continue;
+            out.put(line.substring(0, at).toUpperCase(Locale.ROOT),
+                    line.substring(at + 1));
+        }
+        sCsfLabels = out;
+        sCsfBigLoaded = csfBig;
+        Log.i("ra3port", "csf labels: " + out.size() + " from " + csfBig);
+        return out;
     }
 
     /** Pops the card the first time the arbiter reports a result. */
@@ -1400,6 +1579,8 @@ public class TerrainViewerActivity extends Activity {
         root.addView(lobbyChip, chipLp);
 
         buildResultPanel(root);
+        buildObjectivesPanel(root);
+        loadMissionObjectives(bigPath, finalMapName, finalTerrainBig);
 
         setContentView(root);
         // The two gestures on a plate are not guessable from the art, so the

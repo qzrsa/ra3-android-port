@@ -2,6 +2,7 @@
 #include "refpack.hpp"
 #include "tga.hpp"
 #include "map_file.hpp"
+#include "csf.hpp"
 #include "skudef.hpp"
 #include "big_set.hpp"
 #include "w3dhierarchy.hpp"
@@ -636,6 +637,39 @@ int main(int argc, char** argv) {
                       << (env.error.empty() ? "" : (" error=" + env.error).c_str())
                       << "\n";
             return env.ok ? 0 : 1;
+        }
+        if (cmd == "objectives") {
+            // objectives <big> <entry> [terrainbig]
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const std::string terrain_big = argc > 4 ? argv[4] : "";
+            const auto terrain = parse_terrain(big.read(*entry), terrain_big, {});
+            std::cout << "objectives count=" << terrain.mission_objectives.size()
+                      << "\n";
+            for (const auto& o : terrain.mission_objectives) {
+                std::cout << "  name=\"" << o.name << "\" title_key=\"" << o.title_key
+                          << "\" desc_key=\"" << o.desc_key
+                          << "\" bonus=" << o.is_bonus << " type=" << o.type << "\n";
+            }
+            return 0;
+        }
+        if (cmd == "csf") {
+            // csf <file> [filter] - decode a raw or RefPack-packed CSF stream
+            if (argc < 3) return 2;
+            std::ifstream in(argv[2], std::ios::binary);
+            if (!in) throw std::runtime_error(std::string("cannot open ") + argv[2]);
+            std::vector<uint8_t> data(
+                (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const auto entries = parse_csf(data);
+            std::cout << "csf labels=" << entries.size() << "\n";
+            const char* filter = argc > 3 ? argv[3] : nullptr;
+            for (const auto& e : entries) {
+                if (filter && e.label.find(filter) == std::string::npos) continue;
+                std::cout << "  " << e.label << " = " << e.text << "\n";
+            }
+            return 0;
         }
         if (cmd == "objects") {
             if (argc < 4) return 2;

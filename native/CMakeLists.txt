@@ -10,6 +10,7 @@ add_library(ra3native STATIC
   src/tga.cpp
   src/dds.cpp
   src/map_file.cpp
+  src/csf.cpp
   src/skudef.cpp
   src/big_set.cpp
   src/w3dmesh.cpp

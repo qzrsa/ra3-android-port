@@ -17,6 +17,7 @@ cl /nologo /std:c++17 /O2 /EHsc /I native\include ^
    native\src\tga.cpp ^
    native\src\dds.cpp ^
    native\src\map_file.cpp ^
+   native\src\csf.cpp ^
    native\src\skudef.cpp ^
    native\src\big_set.cpp ^
    native\src\w3dmesh.cpp ^

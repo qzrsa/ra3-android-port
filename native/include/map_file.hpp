@@ -120,6 +120,16 @@ struct TerrainData {
      * recognise.
      */
     std::string texture_note;
+
+    /** One mission objective from the map's MissionObjectives chunk. */
+    struct MissionObjective {
+        std::string name;       // editor caption, e.g. "Objective 01 - ..."
+        std::string title_key;  // CSF label for the shown title
+        std::string desc_key;   // CSF label for the description
+        uint32_t is_bonus = 0;  // u8 flag, 1 on bonus objectives
+        uint32_t type = 0;      // u32, 0..4 (3 = hidden path, 4 = tutorial)
+    };
+    std::vector<MissionObjective> mission_objectives;
     std::string error;
 };
 

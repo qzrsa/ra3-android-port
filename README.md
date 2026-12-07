@@ -489,12 +489,12 @@ adb -s 192.168.11.111:5555 shell am start -n com.qzrsa.ra3port/.gles.TerrainView
 3. 用兼容层的输入映射配置触摸操作；原版 UI/字体很小，需要外接键鼠或自定义映射。
 4. 性能取决于 SOC；大量粒子与战役地图可能掉帧。
 
-## 当前进展（V118）
+## 当前进展（V119）
 
 原生层已能解析 BIG 归档、RefPack 压缩纹理、地图双层容器、高度图/混合贴图与全部对象实例；Android 端用 GLES 渲染真实纹理化的三维地形、崖面、水面与 W3D 模型，并提供建造栏、生产、自动交战、血条、中文标签和多地图扫描。第三方地图自带的 `Additional/Arts/Terrain/*.tga` 也能从地图包自身读取。详细格式与实测记录见 `docs/ATLAS_OBJECTS.md`、`docs/MAP_FORMAT.md`、`docs/MODEL_RENDER.md`、`docs/REVERSE_LOG.md`；十图画面基线见 `build/baseline/contact.png`。
 
 ## 已知限制
 
 - 提取 `.big` 条目时默认给出**原始存储字节**；`.tga` 的 RefPack 压缩已在原生层解码（`native_probe decode` / `bigtex`），其他压缩条目（`.img`、`L280`/`L253` 等）尚未覆盖。
-- 没有把 Windows 版 `RA3.exe` 的 D3D9 调用转译到 GLES。原生路线是按文件格式与观测行为重写需要的部分，不是 SAGE 引擎源码移植；任务脚本/胜利条件等逻辑仍未完整覆盖。
+- 没有把 Windows 版 `RA3.exe` 的 D3D9 调用转译到 GLES。原生路线是按文件格式与观测行为重写需要的部分，不是 SAGE 引擎源码移植；任务脚本的**执行**（触发器、条件、动作）仍未覆盖，但地图的 `MissionObjectives`（任务目标/胜负文本）已可解析并用 `gamestrings.csf` 显示中文（V119，native `csf.cpp`）。
 - 仅兼容层路线需要用户自行准备 Box64/Wine 运行库与游戏文件，生成的启动脚本只做存在性检查；原生路线不需要这些。
