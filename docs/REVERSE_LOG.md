@@ -7775,3 +7775,38 @@ I ra3port: native terrain 585x635 ... | 76383 blend cells, 18286 records
 | 双纹理混合 | 完成，仅 20.6% 格子付额外采样 |
 | 权重精度 | **近似**，缺 CornerMask 表 |
 | 帧率 / 回归 | 60 fps，九图 0 崩溃 |
+
+## V114 — 地图包自制贴图 + 多图画面基线
+
+### 问题
+
+V113 之前贴图只在 `Terrain.big` 里找。第三方地图自带 `Additional/Arts/Terrain/*.tga` 时，
+找不到就走 `palette_color(name)` 按名字猜色，地面变成纯色块。格式解析是通用的，缺口只在查找路径。
+
+### 实现
+
+- `parse_terrain` 增加重载，接收额外归档列表；JNI 把**地图包自身**作为额外归档传入。
+- `find_texture_anywhere` 先按后加载优先遍历地图包，再回退 retail。
+- **地图包只接受精确匹配**：retail 的 alias/suffix/family 模糊规则若用于地图包，
+  一张 `Grass_CapeCod05.tga` 会串走 11 张 `Grass_CapeCod*` 贴图。这些规则只服务于
+  retail 的命名漂移，不能用于作者明确命名的自制贴图。
+- 日志用 `tex N/M (K from map archive)` 标出自制贴图命中数，便于审计。
+
+### 验证
+
+用 `tools/make_big.py` 造测试包：原地图 + 一张刺眼红色的 `Grass_CapeCod05.tga`。
+
+| 阶段 | 日志 | 画面 |
+| --- | --- | --- |
+| 未限制模糊匹配 | `tex 28/28 (11 from map archive)`，11 条 family 别名 | 大片红色 |
+| 精确匹配后 | `tex 28/28 (1 from map archive)`，无别名 | 红色只落在该贴图区域 |
+| 原始第三方包 | `tex 28/28 from Terrain.big` | 正常，无红色 |
+
+新工具：`tools/visual_baseline.sh`、`tools/contact_sheet.py`。固定相机逐图截图 + 记录贴图/混合指标，
+`build/baseline/contact.png` 是十图总览。十图贴图命中全部 100%（18/18 到 46/46），无缺失。
+
+### 基线暴露的遗留
+
+- s01 出现大片纯灰水面：`StandingWaveAreas` 与 `LUTDepthTint` 仍未实现。
+- 部分教程图被游戏自身的「胜利」弹窗遮住，属于基线噪声，不代表地形错误。
+- 九图 0 崩溃 0 异常；60 fps 未退化。

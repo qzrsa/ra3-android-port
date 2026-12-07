@@ -38,7 +38,14 @@ const ra3::TerrainData* load_terrain(JNIEnv* env, jstring map_big, jstring map_n
         ra3::BigArchive big(big_path);
         const ra3::BigEntry* entry = big.find(entry_name);
         if (!entry) return nullptr;
-        g_terrain = ra3::parse_terrain(big.read(*entry), tex_path);
+        // The map's own archive is also a texture source: a custom map ships its
+        // ground textures under Additional/Arts/Terrain inside this same .big,
+        // and they have to win over the retail sheet of the same name. Passing
+        // the path rather than the open archive because parse_terrain owns the
+        // handle it reads from.
+        std::vector<std::string> extra;
+        if (!big_path.empty()) extra.push_back(big_path);
+        g_terrain = ra3::parse_terrain(big.read(*entry), tex_path, extra);
         g_terrain_key = key;
     }
     return g_terrain.ok ? &g_terrain : nullptr;

@@ -120,9 +120,18 @@ struct TerrainData {
  * Parse HeightMapData + BlendTileData from a packed .map and build a shaded
  * RGBA preview. If terrain_big is non-empty, real terrain TGA textures are
  * sampled for their average color; otherwise a category palette is used.
+ *
+ * <p>`extra_texture_archives` are searched *before* terrain_big, in the order
+ * given. This is how a third-party map supplies its own ground textures: RA3
+ * mods and custom maps ship them under Additional/Arts/Terrain inside their own
+ * .big, and a texture in the map's archive must win over the retail one of the
+ * same name. Without this the map still loads but every custom texture falls
+ * back to a flat palette colour, which reads as a hole in the ground.
  */
 TerrainData parse_terrain(const std::vector<uint8_t>& packed,
-                          const std::string& terrain_big = std::string());
+                          const std::string& terrain_big = std::string(),
+                          const std::vector<std::string>& extra_texture_archives =
+                              std::vector<std::string>());
 
 /** Lighting, water and default camera settings read from the map chunks. */
 struct MapEnvironment {

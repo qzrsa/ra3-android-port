@@ -273,6 +273,59 @@ std::vector<uint8_t> decode_texture(const std::vector<uint8_t>& packed) {
     return decode_tga(raw).pixels;
 }
 
+/**
+ * Finds a terrain TGA in the map's own archives first, then in retail Terrain.
+ *
+ * <p>A custom map ships its ground textures next to the data it needs, and RA3
+ * resolves them from the map's own archive stack: Additional/Arts/Terrain wins
+ * over the retail sheet. Passing the map archive through here is what lets a
+ * third-party map show its own textures instead of falling back to a flat
+ * palette colour. The map's entries are tried in reverse (last loaded wins), the
+ * same override order BigSet uses.
+ *
+ * <p>Returns the owning archive alongside the entry, because the caller has to
+ * read the bytes from the same archive the entry came from.
+ */
+struct TextureHit {
+    const BigArchive* archive = nullptr;
+    const BigEntry* entry = nullptr;
+    bool from_map = false;
+    bool ok() const { return archive != nullptr && entry != nullptr; }
+};
+
+TextureHit find_texture_anywhere(
+    const std::vector<const BigArchive*>& map_archives,
+    const BigArchive* retail, const std::string& name, std::string* how) {
+    TextureHit hit;
+    for (auto it = map_archives.rbegin(); it != map_archives.rend(); ++it) {
+        if (!*it) continue;
+        std::string local;
+        if (const BigEntry* e = find_terrain_tga(**it, name, &local)) {
+            // A map archive is authoritative only for textures it actually
+            // ships. The alias/suffix/family fallbacks exist to cope with
+            // naming drift in the retail sheet; accepting them here would let
+            // one custom TGA hijack a whole family of unrelated textures.
+            if (local == "exact" || local.empty()) {
+                if (how) *how = "exact";
+                hit.archive = *it;
+                hit.entry = e;
+                hit.from_map = true;
+                return hit;
+            }
+        }
+    }
+    if (retail) {
+        std::string local;
+        if (const BigEntry* e = find_terrain_tga(*retail, name, &local)) {
+            if (how) *how = local.empty() ? std::string("exact") : local;
+            hit.archive = retail;
+            hit.entry = e;
+            return hit;
+        }
+    }
+    if (how) *how = "missing";
+    return hit;
+}
 std::array<uint8_t, 3> average_rgba(const std::vector<uint8_t>& pixels) {
     uint64_t r = 0, g = 0, b = 0, n = 0;
     const size_t stride = std::max<size_t>(1, pixels.size() / 4096);
@@ -299,7 +352,8 @@ std::array<uint8_t, 3> texture_average(const std::vector<uint8_t>& packed_tga) {
 }  // namespace
 
 TerrainData parse_terrain(const std::vector<uint8_t>& packed,
-                          const std::string& terrain_big) {
+                          const std::string& terrain_big,
+                          const std::vector<std::string>& extra_texture_archives) {
     TerrainData out;
     try {
         const auto inner = map_inner_stream(packed);
@@ -488,8 +542,22 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             try { terrain.reset(new BigArchive(terrain_big)); }
             catch (const std::exception&) { terrain.reset(); }
         }
+        // The map's own archives, searched before retail so a custom map's
+        // Additional/Arts/Terrain textures win over a same-named retail one.
+        std::vector<std::unique_ptr<BigArchive>> extra_owned;
+        for (const auto& path : extra_texture_archives) {
+            try {
+                extra_owned.emplace_back(new BigArchive(path));
+            } catch (const std::exception&) {
+                // A map that names an unreadable archive should still load.
+            }
+        }
+        std::vector<const BigArchive*> extra;
+        extra.reserve(extra_owned.size());
+        for (const auto& a : extra_owned) extra.push_back(a.get());
         const size_t atlas_row_bytes = static_cast<size_t>(out.atlas_width) * 4;
         int matched = 0;
+        int matched_custom = 0;
         int missing = 0;
         std::string aliases;
         for (size_t i = 0; i < out.texture_names.size(); ++i) {
@@ -497,20 +565,21 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
             std::array<uint8_t, 3> color = palette_color(name);
             std::vector<uint8_t> pixels;
             std::string how;
-            if (terrain) {
-                if (const BigEntry* e = find_terrain_tga(*terrain, name, &how)) {
-                    try {
-                        pixels = decode_texture(terrain->read(*e));
-                        if (pixels.size() != tex_size * tex_size * 4u) pixels.clear();
-                    } catch (const std::exception&) {
-                        pixels.clear();
-                    }
-                    if (!pixels.empty()) {
-                        ++matched;
-                        if (how != "exact") {
-                            aliases += " " + name + "=" + e->name.substr(
-                                e->name.find_last_of("\\/") + 1) + "(" + how + ")";
-                        }
+            const TextureHit hit = find_texture_anywhere(extra, terrain.get(), name,
+                                                         &how);
+            if (hit.ok()) {
+                try {
+                    pixels = decode_texture(hit.archive->read(*hit.entry));
+                    if (pixels.size() != tex_size * tex_size * 4u) pixels.clear();
+                } catch (const std::exception&) {
+                    pixels.clear();
+                }
+                if (!pixels.empty()) {
+                    ++matched;
+                    if (hit.from_map) ++matched_custom;
+                    if (how != "exact") {
+                        aliases += " " + name + "=" + hit.entry->name.substr(
+                            hit.entry->name.find_last_of("\\/") + 1) + "(" + how + ")";
                     }
                 }
             }
@@ -549,15 +618,22 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         // and which ones had to be found under another name. A palette-filled
         // texture is a hole in the ground, so the count belongs in the log.
         {
-            char head[128];
-            std::snprintf(head, sizeof(head), "tex %d/%d from Terrain.big",
-                          matched, static_cast<int>(out.texture_names.size()));
+            char head[160];
+            if (matched_custom > 0) {
+                std::snprintf(head, sizeof(head),
+                              "tex %d/%d (%d from map archive)",
+                              matched, static_cast<int>(out.texture_names.size()),
+                              matched_custom);
+            } else {
+                std::snprintf(head, sizeof(head), "tex %d/%d from Terrain.big",
+                              matched, static_cast<int>(out.texture_names.size()));
+            }
             out.texture_note = std::string(head) + aliases +
                 (out.texture_note.empty() ? "" : " " + out.texture_note);
         }
 
         // Expose the top-left UV of every tile value so the renderer can map a
-        // blend tile straight onto its 64x64 atlas sub-tile.
+        // blend tile straight onto its 32x32 atlas cell.
         out.tile_u.assign(static_cast<size_t>(texture_count_total) * positions_per_texture, 0.0f);
         out.tile_v.assign(static_cast<size_t>(texture_count_total) * positions_per_texture, 0.0f);
         // One entry per (texture, positional code), keyed exactly the way the
