@@ -418,6 +418,17 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private FloatBuffer areaBuffer;
     private int areaVertCount;
     private int areaFillVerts;
+    /**
+     * Whether the trigger-area overlay is painted at all.
+     *
+     * <p>Off by default: retail Red Alert 3 never shows these polygons, they are
+     * map-authoring scaffolding (spawn guards, reveal shroud bounds, script
+     * regions). V120 drew them unconditionally and a custom map with several
+     * overlapping large regions turned the whole left half of the screen into
+     * flat magenta, which reads exactly like a broken terrain texture. The
+     * viewer exposes a 区域 chip instead.
+     */
+    private volatile boolean showAreaOverlay;
 
     /**
      * Vertical field of view, radians.
@@ -648,6 +659,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     public void setTriggerAreas(float[] packed) {
         this.areaPacked = packed;
         meshPending = true;
+    }
+
+    /** True when the current map carries at least one trigger-area polygon. */
+    public boolean hasTriggerAreas() {
+        final float[] packed = areaPacked;
+        return packed != null && packed.length >= 5 && (int) packed[0] > 0;
+    }
+
+    /**
+     * Shows or hides the trigger-area overlay. Nothing is rebuilt - the vertex
+     * buffer stays resident and only the draw call is skipped.
+     */
+    public void setAreaOverlayVisible(boolean show) {
+        this.showAreaOverlay = show;
     }
 
     /**
@@ -9779,6 +9804,8 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         // get a translucent fill; outlines always draw.
         final int[] ptsOf = new int[count];
         final boolean[] fillOk = new boolean[count];
+        final float[][] ax = new float[count][];
+        final float[][] az = new float[count][];
         int edges = 0;
         int fillTris = 0;
         int o = 1;
@@ -9788,22 +9815,40 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             o += 2;  // flag, unk
             float gxMin = 1e9f, gxMax = -1e9f, gzMin = 1e9f, gzMax = -1e9f;
             boolean ok = npts >= 3 && o + npts * 2 <= packed.length;
+            final float[] px = ok ? new float[npts] : null;
+            final float[] pz = ok ? new float[npts] : null;
             for (int k = 0; k < npts && ok; ++k) {
                 final float gx = Math.max(0f, Math.min(w - 1f, packed[o++] / 10f));
                 final float gz = Math.max(0f, Math.min(ht - 1f, packed[o++] / 10f));
+                px[k] = gx;
+                pz[k] = gz;
                 gxMin = Math.min(gxMin, gx);
                 gxMax = Math.max(gxMax, gx);
                 gzMin = Math.min(gzMin, gz);
                 gzMax = Math.max(gzMax, gz);
             }
+            ax[a] = px;
+            az[a] = pz;
             edges += npts;
-            if (ok && gxMax - gxMin < 200f && gzMax - gzMin < 200f) {
+            // Fan fills only tile the polygon exactly when it is convex; on a
+            // concave outline the fan triangles overlap, and since each layer
+            // blends at 0.30 the overlaps stack to opaque. A custom map with a
+            // handful of big concave regions painted half the screen flat
+            // magenta that way. Concave shapes now keep just their outline.
+            //
+            // The size cap is the second half of the same problem: cannes'
+            // 170x186-cell region is a perfectly convex triangle, so convexity
+            // alone would still let it tint half the screen at a far camera.
+            // Only regions small enough to read as a patch get a fill; big ones
+            // are outline-only.
+            if (ok && gxMax - gxMin < 80f && gzMax - gzMin < 80f
+                    && isConvexPolygon(px, pz, npts)) {
                 fillOk[a] = true;
                 fillTris += Math.max(0, npts - 2);
             }
             Log.i("ra3port", String.format(Locale.US,
-                    "area[%d] bbox grid x %.0f..%.0f z %.0f..%.0f fill %b",
-                    a, gxMin, gxMax, gzMin, gzMax, fillOk[a]));
+                    "area[%d] bbox grid x %.0f..%.0f z %.0f..%.0f pts %d fill %b",
+                    a, gxMin, gxMax, gzMin, gzMax, npts, fillOk[a]));
         }
         if (edges == 0 || count == 0) return;
         areaBuffer = ByteBuffer.allocateDirect(
@@ -9862,6 +9907,37 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                 + (h01 * (1f - fx) + h11 * fx) * fz;
     }
 
+    /**
+     * True when the closed polygon turns the same way at every vertex.
+     *
+     * <p>This is the condition under which a triangle fan from vertex 0 tiles
+     * the interior exactly once. SAGE polygons usually repeat the first point
+     * as the last, so that duplicate is dropped first; collinear vertices are
+     * ignored rather than treated as a turn.
+     */
+    private static boolean isConvexPolygon(float[] xs, float[] zs, int n) {
+        int m = n;
+        while (m > 3 && Math.abs(xs[m - 1] - xs[0]) < 1e-4f
+                && Math.abs(zs[m - 1] - zs[0]) < 1e-4f) {
+            --m;
+        }
+        int sign = 0;
+        for (int i = 0; i < m; ++i) {
+            final int j = (i + 1) % m;
+            final int k = (i + 2) % m;
+            final float cross = (xs[j] - xs[i]) * (zs[k] - zs[j])
+                    - (zs[j] - zs[i]) * (xs[k] - xs[j]);
+            if (Math.abs(cross) < 1e-6f) continue;
+            final int s = cross > 0f ? 1 : -1;
+            if (sign == 0) {
+                sign = s;
+            } else if (s != sign) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** One outline endpoint: magenta, flat, in the full terrain vertex layout. */
     private void putAreaVertex(float x, float y, float z) {
         areaBuffer.put(x).put(y).put(z);
@@ -9871,16 +9947,25 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         areaBuffer.put(0f).put(0f).put(0f);
     }
 
-    /** One fill triangle corner: same hue, translucent. */
+    /**
+     * One fill triangle corner: same hue as the outline, but faint.
+     *
+     * <p>0.30 was chosen for a single layer and is too dense once two small
+     * regions overlap - it reads as a coloured hole in the ground rather than a
+     * tint, which is exactly the "my texture is broken" reaction that led to
+     * the overlay being hidden by default. 0.18 keeps the patch legible while
+     * still letting the ground show through.
+     */
     private void putAreaFillVertex(float x, float y, float z) {
         areaBuffer.put(x).put(y).put(z);
-        areaBuffer.put(1f).put(0.35f).put(0.85f).put(0.30f);
+        areaBuffer.put(1f).put(0.35f).put(0.85f).put(0.18f);
         areaBuffer.put(0f).put(0f);
         areaBuffer.put(0f).put(1f).put(0f);
         areaBuffer.put(0f).put(0f).put(0f);
     }
 
     private void drawTriggerAreas() {
+        if (!showAreaOverlay) return;
         if (areaBuffer == null || areaVertCount == 0) return;
         GLES20.glUniform1f(texturedHandle, 0f);
         bindVertexLayout(areaBuffer, 0);

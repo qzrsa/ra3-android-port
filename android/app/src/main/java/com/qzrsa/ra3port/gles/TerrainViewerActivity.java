@@ -119,6 +119,9 @@ public class TerrainViewerActivity extends Activity {
     private View objectivesPanel;
     private LinearLayout objectivesList;
     private TextView objectivesChip;
+    /** Trigger-area overlay chip, and whether the overlay is currently on. */
+    private TextView areaChip;
+    private boolean areaOverlayOn;
     /** Decoded gamestrings labels, upper-case keys. Shared across activities. */
     private static java.util.HashMap<String, String> sCsfLabels;
     private static String sCsfBigLoaded;
@@ -319,6 +322,32 @@ public class TerrainViewerActivity extends Activity {
         chip.setVisibility(View.GONE);
         root.addView(chip, chipLp);
         objectivesChip = chip;
+    }
+
+    /**
+     * The trigger-area overlay chip, sitting under 目标.
+     *
+     * <p>Off by default and only shown when the map actually carries polygons.
+     * These regions are map-authoring scaffolding (reveal-shroud bounds, spawn
+     * guards, script zones) that retail Red Alert 3 never paints; drawing them
+     * unconditionally made one custom map read as a broken magenta texture.
+     */
+    private void buildAreaChip(FrameLayout root) {
+        final TextView chip = plateButton("区域", HudSkin.BRASS_DIM, v -> {
+            areaOverlayOn = !areaOverlayOn;
+            if (renderer != null) renderer.setAreaOverlayVisible(areaOverlayOn);
+            ((TextView) v).setTextColor(
+                    areaOverlayOn ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
+            ((TextView) v).setText(areaOverlayOn ? "区域 ✓" : "区域");
+        });
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.END | Gravity.TOP;
+        lp.rightMargin = dp(8);
+        lp.topMargin = dp(92);
+        chip.setVisibility(View.GONE);
+        root.addView(chip, lp);
+        areaChip = chip;
     }
 
     private void setObjectivesVisible(boolean show) {
@@ -1580,6 +1609,7 @@ public class TerrainViewerActivity extends Activity {
 
         buildResultPanel(root);
         buildObjectivesPanel(root);
+        buildAreaChip(root);
         loadMissionObjectives(bigPath, finalMapName, finalTerrainBig);
 
         setContentView(root);
@@ -1980,10 +2010,16 @@ public class TerrainViewerActivity extends Activity {
                 if (areaPacked != null) {
                     renderer.setTriggerAreas(areaPacked);
                     final StringBuilder names = new StringBuilder();
-                    for (String n : areaNames) {
-                        names.append(' ').append(n);
+                    if (areaNames != null) {
+                        for (String n : areaNames) {
+                            names.append(' ').append(n);
+                        }
                     }
-                    Log.i(TAG, "trigger areas: " + areaNames.length + names);
+                    Log.i(TAG, "trigger areas: "
+                            + (areaNames == null ? "?" : areaNames.length) + names);
+                    runOnUiThread(() -> {
+                        if (areaChip != null) areaChip.setVisibility(View.VISIBLE);
+                    });
                 } else {
                     Log.i(TAG, "trigger areas: none");
                 }
