@@ -7276,6 +7276,31 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
      * or - on a tutorial pack that only ships a crane - the yard itself, so
      * the build list never sits unlocked over an empty field.
      */
+    /**
+     * How far from the map edge the opening camera may aim, in normalised
+     * (-1..1) map coordinates.
+     *
+     * <p>The opening shot aims at your own base, but a corner base (s01's
+     * player starts at -0.86,-0.93) used to be fed to {@link #centerOn}
+     * verbatim. That method is a pure setter, unlike the minimap's
+     * {@link #centerOnWorld} which clamps to ±0.98 - so the target landed at
+     * -0.998 and the camera sat right on the map edge. At the opening distance
+     * of ~0.21 the view cone then fell mostly *outside* the heightmap: seven
+     * of the eight visible terrain chunks were culled and the rest of the
+     * screen was cleared to the pale sky colour, which read as a rendering
+     * bug. Pulling the aim point in to ±0.66 keeps the base on screen (it sits
+     * low and to one side) while the bulk of the cone covers real terrain.
+     */
+    private static final float OPENING_AIM_LIMIT = 0.82f;
+
+    /** Clamp a start-of-match aim axis so the view cone stays on the map. */
+    private static float openingAim(float v) {
+        return Math.max(-OPENING_AIM_LIMIT, Math.min(OPENING_AIM_LIMIT, v));
+    }
+
+    /** Camera distance used at match open when the base sits near a map edge. */
+    private static final float OPENING_EDGE_DISTANCE = 0.32f;
+
     public void ensureStartingBase(int team) {
         if (team < 0 || skipStartingBase) return;
         final float[] at = baseAnchor(team);
@@ -7295,7 +7320,16 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
                     break;
                 }
             }
-            centerOn(cx, groundY(cx, cz), cz);
+            final float ax = openingAim(cx), az = openingAim(cz);
+            // A corner base gets its aim pulled in; widen the view so the base
+            // itself stays on screen beside the terrain that fills the cone.
+            if (ax != cx || az != cz) {
+                distance = Math.max(distance, OPENING_EDGE_DISTANCE);
+            }
+            Log.i("ra3port", String.format(Locale.US,
+                    "base opening aim from %.3f,%.3f -> %.3f,%.3f dist %.3f",
+                    cx, cz, ax, az, distance));
+            centerOn(ax, groundY(ax, az), az);
         }
         if (hasYard(team)) {
             Log.i("ra3port", "base: side " + team + " already has a yard");
@@ -7305,7 +7339,7 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         final String yard = yardTypeFor(team);
         if (!mcv.isEmpty()) {
             requestSpawnAt(mcv, team, at[0], at[1]);
-            centerOn(at[0], groundY(at[0], at[1]), at[1]);
+            centerOn(openingAim(at[0]), groundY(at[0], at[1]), openingAim(at[1]));
             baseHint = "基地车已就位：点顶栏「展开基地车」建立基地";
             Log.i("ra3port", String.format(Locale.US,
                     "base: no yard - delivering %s to %.3f,%.3f", mcv, at[0], at[1]));
