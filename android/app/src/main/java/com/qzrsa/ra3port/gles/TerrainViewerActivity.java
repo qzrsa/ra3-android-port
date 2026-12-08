@@ -53,6 +53,8 @@ public class TerrainViewerActivity extends Activity {
     private static final String TAG = "ra3port";
 
     private TerrainRenderer renderer;
+    /** Retail sound effects; null whenever the sfx folder is not on the device. */
+    private Sfx sfx;
     private TextView info;
     private TextView title;
     /** Shown only while a construction vehicle is selected: unpack it. */
@@ -846,6 +848,11 @@ public class TerrainViewerActivity extends Activity {
             });
         }
         renderer = new TerrainRenderer();
+        // Retail sound effects live next to the model packs in the app's own
+        // files directory. Absent folder = silent port, which is how every
+        // build up to V128 behaved, so nothing downstream may assume audio.
+        sfx = getIntent().getBooleanExtra("nosfx", false) ? null : Sfx.load(this);
+        renderer.setSfx(sfx);
         // Debug: `--ez nobase true` opens a sandbox with no yard at all, which
         // is the only way to see the sidebar refuse a structure before the MCV
         // is unpacked.
@@ -2256,6 +2263,11 @@ public class TerrainViewerActivity extends Activity {
         hud.removeCallbacksAndMessages(null);
         if (buildBar != null) buildBar.dispose();
         if (abilityBar != null) abilityBar.dispose();
+        if (sfx != null) {
+            renderer.setSfx(null);
+            sfx.close();
+            sfx = null;
+        }
         super.onDestroy();
     }
 

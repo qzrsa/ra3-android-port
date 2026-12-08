@@ -35,10 +35,22 @@ bytes 12-15 总样本数      u32 大端（重复）
 - 1 MB 块 = RAM 版（track-mem），241 MB 块 = 磁盘流式版（track），
   与 §1「流式版头存别处」吻合。
 
-**结论**：音乐解码 = 从 StaticStream.big 提取两个 `.cdata` → 重命名 `.mus`
-→ `mus.exe` + `ealayer3.exe` + `libmpg123-0.dll` 拖拽解码（EALayer3 是
-MP3 派生编解码器，EL31 codec）。我们环境没有这套工具，**音效/音乐在移植里
-暂以占位符处理**；格式规格已完整记录，其他模型可直接按 §1 实现解码器。
+**结论（2026-12-08 修正）**：上面这段"必须 mus.exe"只对 `StaticStream.big`
+里的**这两个音乐块**成立，不要推广到音效。`EnglishAudio.big` 的 11,924 条
+`.cdata` 亲手扫过一遍（`tools/audio_scan.py`），**7,288 条（61%）直接就是
+§1 的 16 字节 `.mus` 头 + XAS 数据**，另有 2,480 条是 RefPack 包了一层、
+解开仍然是同一个头——合计 **9,768 条（82%）可定位，全部是 codec 4
+（XAS ADPCM），其中 9,228 条是 48 kHz 单声道**。剩下 2,156 条头不是 `.mus`
+（`00 00 0b ..` 与少数解压后仍非 `.mus` 的），属待查变体，不影响主线。
+
+```
+plain .mus header (7288):   XAS-ADPCM 48000 Hz 6788 / 22050 Hz 253 / 44100 Hz 217 …
+RefPack then .mus (2480):   XAS-ADPCM 48000 Hz 2440 / 44100 Hz  37 / 32000 Hz   3
+unidentified (2156)
+```
+
+所以音频在移植里的状态不是"没工具做不了"，而是"**格式已通、只差 XAS
+的 nibble 布局没定**"。旧结论"以占位符处理"作废。
 
 ## 3. 短音效（EnglishAudio.big）
 
@@ -99,3 +111,10 @@ locale cdata（7 个 8MB 流式块）= 本地化语音流，同 static cdata 规
   含 `NAMED_KILL`/`RadiateUncontrollableFear`/`ObjectBroadcastEventToEnemies`
   等脚本函数符号——战役脚本逻辑的可读入口，但字节码需反编译器。
 - `scriptevents.xml/xsd/xsx` = 脚本事件声明（XML，可直接读）。
+
+## 6. 移植侧落地
+
+格式解完之后的完整管线（解码 → 打包 → 路由 → 验证）见
+[`AUDIO_SFX.md`](AUDIO_SFX.md)：XAS 的块布局（76 字节 / 128 样本）、
+文件名哈希还原、`tools/sfx_pack.py` 的裁剪规则、`Sfx.java` 的角色名到
+单位名映射，以及"每个类型|动作只打一行"的日志式验收方法。

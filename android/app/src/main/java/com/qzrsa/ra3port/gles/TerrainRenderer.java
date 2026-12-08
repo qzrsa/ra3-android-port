@@ -3358,6 +3358,41 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
     private static final int COMBAT_STEP_TICKS = Math.max(1, Math.round(0.2f * TICK_HZ));
     /** How long a shot stays on screen; `--ei tracerms` overrides it. */
     private float tracerLife = 0.35f;
+
+    /** Retail sound effects, or null when the sfx folder was never pushed.
+     * Every call site null-checks: a missing WAV must never cost a frame. */
+    private Sfx sfx;
+
+    void setSfx(Sfx sounds) {
+        sfx = sounds;
+    }
+
+    /** Retail action fragment for a weapon, so a machine gun and a tank cannon
+     * do not share one report. Keyed off the damage type the warhead already
+     * carries; anything unrecognised falls back to "cannon". The sound layer
+     * tries the remaining fragments in turn, so a wrong guess costs a fallback
+     * rather than silence. */
+    private static String actionFor(WeaponData.Weapon w) {
+        if (w == null) return "cannon";
+        switch (w.damageType) {
+            case 0x15: return "mgfire";       // small arms
+            case 0x18: return "mgfire";       // sniper
+            case 0x14: return "rocketfire";   // rockets
+            case 0x21: return "rocketfire";   // fragmentation launchers
+            case 0x22: return "beamend";      // spectrum / prism
+            case 0x1E: return "beamend";
+            case 0x23: return "beamend";      // electric discharges
+            case 0x20: return "torpedofire";
+            case 0x1F: return "cannon";       // bombs
+            default:   return "cannon";
+        }
+    }
+
+    /** How wide the camera's view is in cells, for distance attenuation. */
+    private float viewSpan() {
+        final float span = distance * mapSpanCells;
+        return span < 1f ? 1f : span;
+    }
     /** Lobby game speed; multiplies the frame delta (see {@link #setTimeScale}). */
     private float timeScale = 1f;
     /**
@@ -6747,6 +6782,13 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             }
             // Fired from turret height, not from the ground plane: a flat line
             // under the hull gets eaten by the terrain's depth test.
+            if (sfx != null) {
+                final float g = Sfx.gainAt(ax, az, targetX, targetZ, viewSpan());
+                sfx.fire(atkType, actionFor(w), g);
+                // One in six shots gets an attack acknowledgement, which is
+                // roughly how often retail units speak up.
+                if ((kills + shotsLogged) % 6 == 0) sfx.attackVoice(atkType, g);
+            }
             addTracer(ax, ay + 0.030f, az,
                     instanceData[best * 5 + 1], instanceData[best * 5 + 2] + 0.030f,
                     instanceData[best * 5 + 3]);
@@ -6812,6 +6854,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         }
         // Drop it below the map: cheaper than splicing the instance array and
         // it stays culled by the terrain.
+        if (sfx != null) {
+            final int o = idx * 5;
+            sfx.die(deadType, Sfx.gainAt(instanceData[o + 1], instanceData[o + 3],
+                    targetX, targetZ, viewSpan()));
+        }
         instanceData[idx * 5 + 2] = -50f;
         unitSelected[idx] = false;
         Log.i("ra3port", "destroyed " + deadType);
@@ -9126,6 +9173,10 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         selectedList[0] = unit;
         selectedCount = 1;
         clearPath(unit);
+        // "select" covers both naming schemes in the retail audio: units use
+        // VoiSelecta..g, structures use _selectA. A box select does not come
+        // through here, so sweeping 20 units does not shout 20 times.
+        if (sfx != null) sfx.selectVoice(unitTypeName(unit), 1f);
     }
 
     private void clearPath(int unit) {
