@@ -8108,3 +8108,44 @@ V115 把地形顶点从 12 浮点扩到 15 浮点（STRIDE 60），但五个扁�
   - 手动开启：广场视角 0.00%，远景 `dist 7` 0.07%（那一块是真实显示的区域，半透明）。
 - **教训**：自己加的调试叠加层用高饱和洋红当"看得见"的颜色，用户第一反应必然是
   "渲染坏了"。调试可视化要么默认关闭、要么用低饱和色，别让它进默认画面。
+
+## V122 —— PlayerScriptsList 全解：脚本树 + 条件 + 动作名（三图 100% 对账）
+
+- **突破点**：`PlayerScriptsList` 里 chunk 类型字段不是常量，而是**本图名字表的索引**。
+  一开始按 cannes 的 73/74/75 写死，s01 直接报 `idx 70`、第三方图报 `idx 43`。
+  改成先读名字表再解析，一次通三图。
+- **名字表顺带暴露了整个脚本体系**：cannes 的 70..94 是
+  `teamOnDestroyedScript / PlayerScriptsList / ScriptList / ScriptGroup / Script /
+  OrCondition / Condition / CONDITION_TRUE / ScriptAction / TEAM_DELETE / NAMED_DELETE /
+  SET_FLAG / ScriptActionFalse / PLAYER_SET_MONEY / SET_COUNTER / ...`。
+  也就是说 **条件名和动作名本身就是名字表条目**，不需要逆枚举字典。
+- **结构**：
+  - 容器 = 连续 `[u32 ScriptList][u16 v1][u32 size][tree]`；`size` 是树的字节数，
+    不是玩家数（cannes 首个 114974，还有一个 size=0 的空玩家）。
+  - 节点 = `[u32 group|script][u16 ver][u32 size][u16 名长][ASCII 名][body]`，
+    总长 `10+size`；body = `u16 子节点数 + 子节点 + tail`。名字是单字节 ASCII。
+  - 条件/动作块同构：`[u32 type][u16 ver][u32 size][body]`，
+    **类型在 body+5 的 u8**，同样索引名字表。
+- **对账**（本轮最强证据）：
+  - cannes 163924/163924 字节、311 节点；s01 235599/235599、494 节点；
+    第三方图 37184/37184、92 节点 —— 全部零残留。
+  - 258+456+86 个脚本的**动作序列全部精确走到脚本末尾**；
+    cannes 1011 + s01 1701 个动作类型字节**全部映射成功、零未映射**。
+    偏移错一位就会变成乱码，不会整齐地全是 `SET_FLAG`。
+- **两个不能假设的地方**：
+  1. 脚本体开头是注释 + 5 个标志字节，条件区/动作区必须**在 body 里搜索**，
+     取"能连续走到末尾"的那段；直接按固定偏移读会得到 0 条件 0 动作。
+  2. 少数节点 `size` 不含 10 字节前缀（265 个间隙里 8 个差 10、1 个差 20），
+     跳转落空时 +10 重新锚定。
+- **语义自检**：`Setup - CoOp` → 条件 `PLAYER_IS_HUMAN_OR_AI_PERSONALITY` → `SET_FLAG×2`；
+  `Setup - Econ (Hard)` → `CONDITION_TRUE` → `PLAYER_SET_MONEY×2`；
+  `Setup - Navy Un-Bribable` → `CONDITION_TRUE` → `TEAM_CHANGE_OBJECT_STATUS×7`；
+  `Setup - Difficulty - EASY` → `TEAM_DELETE×4 + NAMED_DELETE×38`（按难度删初始单位）。
+- **工具**：`tools/script_tree.py`（树 + 对账 + CSV）、`tools/script_dump.py`
+  （可读 条件 → 动作）。中间探查用的 scripts_probe/scan/node 三个一次性脚本已删。
+- **顺带修**：`tools/visual_baseline.sh` 传的是 `--ef camdist 3.0`，而 Activity 读
+  `dist`，参数一直没生效；且 distance 是按地图跨度自适应的 0.16..0.80，写死 3.0
+  会远 10 倍并破坏每图取景。删掉该参数，与历来基线的实际行为保持一致。
+- 文档：格式细节与新工具见 `docs/SCRIPT_FORMAT.md`。
+- **未解**：动作/条件 `body+5` 之后的参数值格式（命名键值对，长度随动作变化）。
+  不影响"什么条件下做什么"的可读性。

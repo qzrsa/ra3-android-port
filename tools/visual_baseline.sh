@@ -33,7 +33,13 @@ for row in "${MAPS[@]}"; do
   MSYS_NO_PATHCONV=1 "$ADB" -s "$SERIAL" shell am start -n $ACT \
     --es bigpath "$EXTRA/$big" --es mapname "$map" \
     --es terrainbig "$EXTRA/Terrain.big" --es modelpack "$EXTRA/$pack" \
-    --ef camdist 3.0 --ef pitch 1.45 --ez combat false >/dev/null 2>&1
+    --ef pitch 1.45 --ez combat false >/dev/null 2>&1
+  # No `dist` on purpose. The Activity reads "dist", and distance is adaptive
+  # per map (defaultDistanceFor: 0.16..0.80 from the cell span). The old
+  # `--ef camdist 3.0` was a typo that never did anything, and now that the
+  # name is right, 3.0 would be ~10x too far anyway - a fixed value would also
+  # break the per-map framing. Leaving it out keeps what every baseline so far
+  # actually used.
   sleep 13
   MSYS_NO_PATHCONV=1 "$ADB" -s "$SERIAL" shell screencap -p /sdcard/ra3_base.png >/dev/null 2>&1
   MSYS_NO_PATHCONV=1 "$ADB" -s "$SERIAL" pull /sdcard/ra3_base.png "$OUT/$name.png" >/dev/null 2>&1
