@@ -8149,3 +8149,57 @@ V115 把地形顶点从 12 浮点扩到 15 浮点（STRIDE 60），但五个扁�
 - 文档：格式细节与新工具见 `docs/SCRIPT_FORMAT.md`。
 - **未解**：动作/条件 `body+5` 之后的参数值格式（命名键值对，长度随动作变化）。
   不影响"什么条件下做什么"的可读性。
+
+## V123 — `PlayerScriptsList` 进 native，viewer 可下钻
+
+V122 只做到了 Python 侧解析。这一版把它落进原生层，并在手机上做成了可读面板。
+
+### 移植
+
+`native/src/map_file.cpp` 新增 `parse_scripts()`（树）、`script_lines()`（摊平
+成 tab 分隔的行，供 JNI 传输）；`split_chunks()` 里的名字表读取被抽成
+`read_asset_names()` 复用——脚本的节点类型就是名字表索引，必须能单独拿到。
+
+对账方式是把 C++ 和 Python 的输出直接 diff：
+
+| 地图 | 行数 | 结果 |
+|---|---|---|
+| cannes | 1723 | 一致 |
+| s01 | 2888 | 一致 |
+| 第三方图 | 539 | 一致 |
+
+`native_probe.exe scriptmap <地图>` 输出与 `build/scripts_py.py` 同格式，diff 即
+验证（临时脚本不入库）。
+
+### 三个坑
+
+1. 类型索引按图变化（cannes 73/74/75、s01 70/84/71、第三方 43/53/44），必须查表。
+2. `size` 以节点头为起点，跨度 `10 + size`；少数节点不含前缀，要 +10 重锚。
+3. 条件/动作区必须在 body 里搜索"能走到末尾"的那一段；而且**比较要用严格大于**
+   ——同一段里每个起点都能走到同一个终点，用 `>=` 会让最后一段覆盖整段，症状是
+   "每个脚本只剩 1 条件 1 动作"。第一次移植就是这么错的，日志抓出来才发现。
+
+### 查看器
+
+新增 `ScriptBrowser`（Java）：玩家 → 组 → 子组/脚本 → 条件+动作，四层下钻带返回
+栈，右上第 4 个 chip「脚本」控制显示。只排版当前层，因此 s01 的 2888 行也不需要
+2888 个 View。
+
+排版上踩了一个规律：`ScrollView` 固定高度时会用该高度去测量子 View，`getHeight()`
+拿到的还是旧盒子；所以先降回 `WRAP_CONTENT` 让文本按自然高度排一次，再在 post 里
+按 `getHeight()` 夹到上限（280dp）。地板高度写成 dp(60) 起步，避免首次闪一大块空。
+
+`nativeScripts(big, entry)` 不经过 terrain 缓存，直接读 .big 里的 .map 条目，因此
+打开面板不会打断正在跑的地形。
+
+### 实测
+
+| 地图 | 玩家 | 脚本 | 条件 | 动作 |
+|---|---|---|---|---|
+| cannes | 10 | 258 | 275 | 683 |
+| s01 | 8 | 456 | 684 | 1701 |
+| 第三方 `imported_from_pc` | 9 | 86 | 98 | 335 |
+
+面板读数与 `script_dump.py` 的统计一致；`Autosaves - Objective 1 Complete` 显示为
+`IF FLAG / IF FLAG / → CAMPAIGN_CREATE_AUTO_SAVE`，语义正确。十图视觉基线
+10/10，terrain 与 atlas CRC 与 V122 逐字节一致（零回归）。

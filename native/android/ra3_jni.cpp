@@ -506,6 +506,24 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeMissionObjectives(
     }
 }
 
+// The map's script trees, one tab-separated line per node (see script_lines).
+// Terrain is not needed, so this reads the .map entry straight out of the .big
+// and leaves the cached terrain alone.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_qzrsa_ra3port_NativeBridge_nativeScripts(JNIEnv* env, jclass,
+                                                  jstring mapBig, jstring mapName) {
+    try {
+        ra3::BigArchive big(to_string(env, mapBig));
+        const ra3::BigEntry* entry = big.find(to_string(env, mapName));
+        if (!entry) return nullptr;
+        const auto players = ra3::parse_scripts(big.read(*entry));
+        if (players.empty()) return nullptr;
+        return from_string(env, ra3::script_lines(players));
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_qzrsa_ra3port_NativeBridge_nativeCsfStrings(
         JNIEnv* env, jclass, jstring csfBig, jstring entryName) {

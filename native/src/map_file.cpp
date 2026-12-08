@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <iomanip>
 #include <map>
 #include <sstream>
@@ -110,7 +111,17 @@ struct RawChunk {
     std::vector<uint8_t> data;
 };
 
-std::map<std::string, RawChunk> split_chunks(const std::vector<uint8_t>& inner) {
+/**
+ * assetIndex -> chunk name, straight out of the CkMp name table.
+ *
+ * <p>Needed on its own by the script parser: inside a script tree the chunk
+ * types are *name-table indices* (`ScriptGroup`, `Script`, `SET_FLAG`), and
+ * those indices move from map to map, so the table is the only place the
+ * vocabulary can come from. `end_pos` receives the offset of the first chunk
+ * header so the caller can keep reading.
+ */
+std::map<uint32_t, std::string> read_asset_names(const std::vector<uint8_t>& inner,
+                                                size_t* end_pos = nullptr) {
     if (inner.size() < 8 || std::memcmp(inner.data(), "CkMp", 4) != 0) {
         throw std::runtime_error("inner stream is not CkMp");
     }
@@ -130,6 +141,13 @@ std::map<std::string, RawChunk> split_chunks(const std::vector<uint8_t>& inner) 
         pos += 4;
         if (index != i) throw std::runtime_error("asset index mismatch");
     }
+    if (end_pos) *end_pos = pos;
+    return names;
+}
+
+std::map<std::string, RawChunk> split_chunks(const std::vector<uint8_t>& inner) {
+    size_t pos = 0;
+    const auto names = read_asset_names(inner, &pos);
 
     std::map<std::string, RawChunk> chunks;
     while (pos + 10 <= inner.size()) {
@@ -789,6 +807,274 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
         out.error = exc.what();
     }
     return out;
+}
+
+namespace {
+
+/** The script chunk types, as name-table indices resolved for this map. */
+struct ScriptTypes {
+    uint32_t list = 0;
+    uint32_t group = 0;
+    uint32_t script = 0;
+    uint32_t action = 0;
+    uint32_t action_false = 0;
+    uint32_t condition = 0;
+    uint32_t or_condition = 0;
+    bool usable() const { return group && script && action && condition; }
+};
+
+ScriptTypes script_types(const std::map<uint32_t, std::string>& names) {
+    // First name wins, in index order, so the answer is stable across runs.
+    std::map<std::string, uint32_t> inverse;
+    for (const auto& kv : names) inverse.emplace(kv.second, kv.first);
+    const auto get = [&inverse](const char* key) {
+        const auto it = inverse.find(key);
+        return it == inverse.end() ? 0u : it->second;
+    };
+    ScriptTypes t;
+    t.list = get("ScriptList");
+    t.group = get("ScriptGroup");
+    t.script = get("Script");
+    t.action = get("ScriptAction");
+    t.action_false = get("ScriptActionFalse");
+    t.condition = get("Condition");
+    t.or_condition = get("OrCondition");
+    return t;
+}
+
+uint16_t le16(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0] | (p[1] << 8));
+}
+
+struct ScriptWalk {
+    const std::vector<uint8_t>& d;
+    const std::map<uint32_t, std::string>& names;
+    const ScriptTypes& t;
+    mutable int resized = 0;   // nodes whose size omitted the 10-byte prefix
+    mutable int unmapped = 0;  // type bytes with no name-table entry
+};
+
+/** True when a real node header starts at `o`; fills the parsed fields. */
+bool script_header_at(const ScriptWalk& w, size_t o, uint32_t* idx, uint32_t* size,
+                      uint16_t* nlen, std::string* name) {
+    const auto& d = w.d;
+    if (o + 12 > d.size()) return false;
+    const uint32_t id = le32(d.data() + o);
+    if (id != w.t.group && id != w.t.script) return false;
+    if (le16(d.data() + o + 4) > 8) return false;
+    const uint32_t sz = le32(d.data() + o + 6);
+    const uint16_t nl = le16(d.data() + o + 10);
+    if (nl < 2 || nl > 80 || o + 12 + nl > d.size()) return false;
+    if (sz < 12u + nl) return false;
+    const uint8_t first = d[o + 12];
+    if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z'))) return false;
+    for (uint16_t i = 0; i < nl; ++i) {
+        const uint8_t ch = d[o + 12 + i];
+        if (ch < 32 || ch >= 127) return false;
+    }
+    *idx = id;
+    *size = sz;
+    *nlen = nl;
+    name->assign(reinterpret_cast<const char*>(d.data()) + o + 12, nl);
+    return true;
+}
+
+struct RawBlock {
+    uint32_t idx = 0;
+    size_t body = 0;
+    size_t end = 0;
+};
+
+/** One condition/action block at `o`, if it really is one and fits. */
+bool block_at(const ScriptWalk& w, size_t o, size_t limit, uint32_t a, uint32_t b,
+              RawBlock* out) {
+    if (o + 10 > limit) return false;
+    const uint32_t id = le32(w.d.data() + o);
+    if (id != a && (b == 0 || id != b)) return false;
+    const uint32_t sz = le32(w.d.data() + o + 6);
+    if (sz < 8 || o + 10 + static_cast<size_t>(sz) > limit) return false;
+    out->idx = id;
+    out->body = o + 10;
+    out->end = o + 10 + sz;
+    return true;
+}
+
+/**
+ * The longest run of consecutive blocks of the accepted types in [start, end),
+ * starting anywhere. Taking the run that reaches furthest is what rejects the
+ * false positives a plain index match would accept - the body's comment and
+ * flag bytes can contain the same four-byte id by accident.
+ */
+size_t longest_run(const ScriptWalk& w, size_t start, size_t end, uint32_t a,
+                   uint32_t b, std::vector<RawBlock>* out) {
+    std::vector<RawBlock> best;
+    size_t best_fin = start;
+    RawBlock blk;
+    for (size_t o = start; o + 10 <= end; ++o) {
+        if (!block_at(w, o, end, a, b, &blk)) continue;
+        std::vector<RawBlock> run;
+        size_t p = o;
+        while (block_at(w, p, end, a, b, &blk)) {
+            run.push_back(blk);
+            p = blk.end;
+        }
+        // Strictly greater: on a tie the *earlier* run wins, and since every
+        // later start inside the same run also reaches the same end, a `>=`
+        // here would keep only the run's last block.
+        if (!run.empty() && p > best_fin) {
+            best.swap(run);
+            best_fin = p;
+        }
+    }
+    if (out) *out = std::move(best);
+    return best_fin;
+}
+
+/** The name-table name of a block, from the type byte at body + 5. */
+std::string step_type(const ScriptWalk& w, size_t body) {
+    if (body + 6 > w.d.size()) return std::string();
+    const auto it = w.names.find(w.d[body + 5]);
+    if (it == w.names.end()) {
+        ++w.unmapped;
+        return std::string();
+    }
+    return it->second;
+}
+
+void read_steps(const ScriptWalk& w, size_t start, size_t end, ScriptNode* node) {
+    std::vector<RawBlock> conds;
+    const size_t after_cond =
+        longest_run(w, start, end, w.t.condition, w.t.or_condition, &conds);
+    for (const auto& c : conds) {
+        if (c.idx == w.t.condition) {
+            ScriptStep s;
+            s.type = step_type(w, c.body);
+            node->conditions.push_back(std::move(s));
+            continue;
+        }
+        // An OrCondition wraps its members in plain Condition blocks.
+        size_t p = c.body;
+        RawBlock inner;
+        while (block_at(w, p, c.end, w.t.condition, 0, &inner)) {
+            ScriptStep s;
+            s.type = step_type(w, inner.body);
+            node->conditions.push_back(std::move(s));
+            p = inner.end;
+        }
+    }
+    std::vector<RawBlock> acts;
+    longest_run(w, after_cond, end, w.t.action, w.t.action_false, &acts);
+    for (const auto& a : acts) {
+        ScriptStep s;
+        s.type = step_type(w, a.body);
+        s.on_false = (w.t.action_false != 0 && a.idx == w.t.action_false);
+        node->actions.push_back(std::move(s));
+    }
+}
+
+/** Parse sibling nodes in [pos, limit); returns the offset reading stopped at. */
+size_t parse_script_nodes(const ScriptWalk& w, size_t pos, size_t limit,
+                          std::vector<ScriptNode>* out, int depth) {
+    if (depth > 24) return pos;
+    while (pos + 12 <= limit) {
+        uint32_t idx = 0;
+        uint32_t size = 0;
+        uint16_t nlen = 0;
+        std::string name;
+        if (!script_header_at(w, pos, &idx, &size, &nlen, &name)) break;
+        const size_t body = pos + 12 + nlen;
+        size_t end = pos + 10 + static_cast<size_t>(size);
+        if (end > limit) end = limit;
+        // Some nodes store `size` without the 10-byte prefix; when the straight
+        // jump misses the next header, stepping one prefix further lands on it.
+        if (end < limit) {
+            uint32_t i2 = 0;
+            uint32_t s2 = 0;
+            uint16_t n2 = 0;
+            std::string nm2;
+            if (!script_header_at(w, end, &i2, &s2, &n2, &nm2) &&
+                script_header_at(w, end + 10, &i2, &s2, &n2, &nm2)) {
+                end += 10;
+                ++w.resized;
+            }
+        }
+        ScriptNode node;
+        node.name = name;
+        node.is_group = (idx == w.t.group);
+        const size_t consumed =
+            parse_script_nodes(w, std::min(body + 2, end), end, &node.children, depth + 1);
+        if (!node.is_group && consumed < end) read_steps(w, consumed, end, &node);
+        out->push_back(std::move(node));
+        pos = end;
+    }
+    return pos;
+}
+
+void count_scripts(const std::vector<ScriptNode>& nodes, PlayerScripts* p) {
+    for (const auto& n : nodes) {
+        if (n.is_group) {
+            ++p->groups;
+        } else {
+            ++p->scripts;
+        }
+        p->conditions += static_cast<uint32_t>(n.conditions.size());
+        p->actions += static_cast<uint32_t>(n.actions.size());
+        count_scripts(n.children, p);
+    }
+}
+
+}  // namespace
+
+std::vector<PlayerScripts> parse_scripts(const std::vector<uint8_t>& packed) {
+    std::vector<PlayerScripts> players;
+    const auto inner = map_inner_stream(packed);
+    const auto names = read_asset_names(inner);
+    const ScriptTypes types = script_types(names);
+    if (!types.usable()) return players;
+    const auto chunks = split_chunks(inner);
+    const auto hit = chunks.find("PlayerScriptsList");
+    if (hit == chunks.end()) return players;
+    const auto& d = hit->second.data;
+    ScriptWalk walk{d, names, types};
+    size_t pos = 0;
+    while (pos + 10 <= d.size()) {
+        if (le32(d.data() + pos) != types.list) break;
+        const uint32_t size = le32(d.data() + pos + 6);
+        const size_t end = std::min(pos + 10 + static_cast<size_t>(size), d.size());
+        PlayerScripts player;
+        player.bytes = size;
+        parse_script_nodes(walk, pos + 10, end, &player.roots, 0);
+        count_scripts(player.roots, &player);
+        players.push_back(std::move(player));
+        pos = end;
+    }
+    return players;
+}
+
+std::string script_lines(const std::vector<PlayerScripts>& players) {
+    std::ostringstream out;
+    for (size_t i = 0; i < players.size(); ++i) {
+        const auto& p = players[i];
+        out << "P\t" << i << '\t' << p.bytes << '\t' << p.groups << '\t'
+            << p.scripts << '\t' << p.conditions << '\t' << p.actions << '\n';
+        const std::function<void(const std::vector<ScriptNode>&, int)> walk =
+            [&](const std::vector<ScriptNode>& nodes, int depth) {
+                for (const auto& n : nodes) {
+                    out << (n.is_group ? "G" : "S") << '\t' << depth << '\t'
+                        << n.name << '\n';
+                    for (const auto& c : n.conditions) {
+                        out << "C\t" << (depth + 1) << '\t' << c.type << '\n';
+                    }
+                    for (const auto& a : n.actions) {
+                        out << "A\t" << (depth + 1) << '\t' << a.type << '\t'
+                            << (a.on_false ? "false" : "do") << '\n';
+                    }
+                    walk(n.children, depth + 1);
+                }
+            };
+        walk(p.roots, 0);
+    }
+    return out.str();
 }
 
 std::vector<MapObject> parse_objects(const std::vector<uint8_t>& packed) {

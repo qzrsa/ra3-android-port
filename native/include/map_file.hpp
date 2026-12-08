@@ -166,6 +166,88 @@ TerrainData parse_terrain(const std::vector<uint8_t>& packed,
                           const std::vector<std::string>& extra_texture_archives =
                               std::vector<std::string>());
 
+/**
+ * One condition or one action inside a script.
+ *
+ * <p>`type` is the map's own name for it, taken straight out of the CkMp name
+ * table (`SET_FLAG`, `TEAM_DELETE`, `CONDITION_TRUE`, ...). No enum table is
+ * involved, which is why the same code reads retail and third-party maps.
+ *
+ * <p>`on_false` marks the `ScriptActionFalse` flavour of an action: the
+ * else-branch of the script. Conditions never set it.
+ */
+struct ScriptStep {
+    std::string type;
+    bool on_false = false;
+};
+
+/**
+ * One node of a player's script tree: a group (children only) or a script
+ * (conditions + actions, and possibly nested scripts).
+ *
+ * <p>Retail nests them: `Setup` holds `Setup - Difficulty`, which holds
+ * `Setup - Difficulty - EASY`. The depth is kept rather than flattened because
+ * the nesting is what makes the names readable.
+ */
+struct ScriptNode {
+    std::string name;
+    bool is_group = false;
+    std::vector<ScriptStep> conditions;
+    std::vector<ScriptStep> actions;
+    std::vector<ScriptNode> children;
+};
+
+/** One player slot's tree. `PlayerScriptsList` holds one chunk per player. */
+struct PlayerScripts {
+    std::vector<ScriptNode> roots;
+    uint32_t bytes = 0;      // tree size as stored, 0 for an empty slot
+    uint32_t scripts = 0;    // script nodes at any depth
+    uint32_t groups = 0;     // group nodes at any depth
+    uint32_t conditions = 0;
+    uint32_t actions = 0;
+};
+
+/**
+ * Parse `PlayerScriptsList` into per-player trees.
+ *
+ * <p>Framing, read off cannes' 163924-byte payload and then checked on every
+ * node of three maps:
+ *
+ *     payload = repeat( [u32 ScriptList][u16 ver][u32 size][tree] )
+ *     node    = [u32 ScriptGroup|Script][u16 ver][u32 size][u16 nameLen]
+ *               [ascii name][u16 childCount][children...][tail]
+ *     block   = [u32 Condition|OrCondition|ScriptAction|ScriptActionFalse]
+ *               [u16 ver][u32 size][u32 ?][u8 3][u8 typeIndex]...
+ *
+ * <p>`size` counts from the node's own start, so a node spans 10 + size bytes;
+ * a handful of nodes store size without that prefix and are re-anchored on the
+ * next header. Walking consumes the chunk to its last byte on cannes
+ * (163924/163924), s01 (235599/235599) and a custom map (37184/37184), with
+ * every action run ending exactly on its script's end.
+ *
+ * <p>The condition and action runs are *located* inside the body rather than
+ * assumed: the body opens with a comment and five flag bytes, so the first
+ * block that can be walked to the end is the real one.
+ */
+std::vector<PlayerScripts> parse_scripts(const std::vector<uint8_t>& packed);
+
+/**
+ * Flatten the trees into one tab-separated line per node, for the viewer.
+ *
+ * <pre>
+ *   P  player  bytes  groups  scripts  conditions  actions
+ *   G  depth   name
+ *   S  depth   name
+ *   C  depth   type          -- one condition
+ *   A  depth   type  do|false -- one action
+ * </pre>
+ *
+ * <p>Tabs and newlines cannot appear in a chunk name (they are ASCII printable
+ * only), so the format is unambiguous without escaping. Pre-order, so a reader
+ * can rebuild the tree with a depth stack.
+ */
+std::string script_lines(const std::vector<PlayerScripts>& players);
+
 /** Lighting, water and default camera settings read from the map chunks. */
 struct MapEnvironment {
     bool ok = false;

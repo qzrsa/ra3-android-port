@@ -122,6 +122,8 @@ public class TerrainViewerActivity extends Activity {
     /** Trigger-area overlay chip, and whether the overlay is currently on. */
     private TextView areaChip;
     private boolean areaOverlayOn;
+    /** Script tree browser (V123): chip plus a drill-down panel. */
+    private ScriptBrowser scriptBrowser;
     /** Decoded gamestrings labels, upper-case keys. Shared across activities. */
     private static java.util.HashMap<String, String> sCsfLabels;
     private static String sCsfBigLoaded;
@@ -348,6 +350,34 @@ public class TerrainViewerActivity extends Activity {
         chip.setVisibility(View.GONE);
         root.addView(chip, lp);
         areaChip = chip;
+    }
+
+    /**
+     * The script-browser chip, sitting under 区域.
+     *
+     * <p>Campaign maps carry a real logic tree (cannes: 10 player slots, 53
+     * groups, 258 scripts, 275 conditions and 683 actions); skirmish and custom
+     * maps carry none. The chip only appears once the trees actually parsed, so
+     * its presence is the honest answer to "does this map have scripts".
+     */
+    private void buildScriptsPanel(FrameLayout root, String bigPath, String mapName) {
+        final TextView chip = plateButton("脚本", HudSkin.BRASS_DIM, v -> {
+            if (scriptBrowser == null) return;
+            scriptBrowser.toggle();
+            ((TextView) v).setTextColor(
+                    scriptBrowser.isVisible() ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
+            ((TextView) v).setText(scriptBrowser.isVisible() ? "脚本 ✓" : "脚本");
+        });
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.END | Gravity.TOP;
+        lp.rightMargin = dp(8);
+        lp.topMargin = dp(134);
+        chip.setVisibility(View.GONE);
+        root.addView(chip, lp);
+
+        scriptBrowser = new ScriptBrowser(this, root, chip);
+        scriptBrowser.load(bigPath, mapName);
     }
 
     private void setObjectivesVisible(boolean show) {
@@ -1610,6 +1640,7 @@ public class TerrainViewerActivity extends Activity {
         buildResultPanel(root);
         buildObjectivesPanel(root);
         buildAreaChip(root);
+        buildScriptsPanel(root, bigPath, finalMapName);
         loadMissionObjectives(bigPath, finalMapName, finalTerrainBig);
 
         setContentView(root);

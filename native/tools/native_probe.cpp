@@ -675,6 +675,31 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (cmd == "scripts") {
+            // scripts <big> <entry> - dump the PlayerScriptsList trees as the
+            // same tab-separated lines the viewer consumes.
+            if (argc < 4) return 2;
+            BigArchive big(argv[2]);
+            const BigEntry* entry = big.find(argv[3]);
+            if (!entry) throw std::runtime_error("entry not found");
+            const auto players = parse_scripts(big.read(*entry));
+            std::cout << "players=" << players.size() << "\n";
+            std::cout << script_lines(players);
+            return 0;
+        }
+        if (cmd == "scriptmap") {
+            // scriptmap <extracted.map> - same dump, straight from a loose map
+            // entry, so the parser can be diffed against the Python tool.
+            if (argc < 3) return 2;
+            std::ifstream in(argv[2], std::ios::binary);
+            if (!in) throw std::runtime_error(std::string("cannot open ") + argv[2]);
+            std::vector<uint8_t> data(
+                (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const auto players = parse_scripts(data);
+            std::cout << "players=" << players.size() << "\n";
+            std::cout << script_lines(players);
+            return 0;
+        }
         if (cmd == "csf") {
             // csf <file> [filter] - decode a raw or RefPack-packed CSF stream
             if (argc < 3) return 2;

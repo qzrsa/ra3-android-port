@@ -95,6 +95,16 @@ public final class NativeBridge {
     /** Editor captions of the trigger areas, aligned with {@link #nativeTriggerAreas}. */
     public static native String[] nativeTriggerAreaNames(String mapBig, String mapName, String terrainBig);
 
+    /**
+     * The map's PlayerScriptsList as one tab-separated line per node, pre-order:
+     * {@code P/player/bytes/groups/scripts/conditions/actions} for each player
+     * slot, then {@code G|S/depth/name} for groups and scripts and
+     * {@code C/depth/type} and {@code A/depth/type/do|false} for the steps.
+     * The type is the map's own name for the action (SET_FLAG, TEAM_DELETE...),
+     * so no enum table is involved. Null when the map has no scripts.
+     */
+    public static native String nativeScripts(String mapBig, String mapName);
+
     public static native String[] nativeMapObjects(String mapBig, String mapName);
 
     /**
