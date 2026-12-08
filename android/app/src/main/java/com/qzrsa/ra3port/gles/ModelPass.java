@@ -495,6 +495,37 @@ public final class ModelPass {
         return texels == 0 ? 0f : (float) clear / texels;
     }
 
+    /**
+     * Fraction of this model's own UVs that land on clear texels.
+     *
+     * <p>This is the only alpha measurement that answers the question the
+     * renderer actually has. An RA3 sheet is an atlas - the painted islands are
+     * scattered over a mostly empty page - so the page average says nothing
+     * about what the model shows. Measured on the UVs instead: a Soviet power
+     * plant samples 3.6% clear, a barracks 9%, a naval yard 15%, while a fern
+     * card samples 46% and a grass card 75%. Judging the page rather than the
+     * samples threw away whole structures whose sheet happened to have generous
+     * margins; measured here, the two populations never overlap.
+     */
+    private static float uvClearFraction(float[] verts, byte[] rgba, int w, int h) {
+        if (verts == null || rgba == null || w <= 0 || h <= 0) return 0f;
+        final int n = verts.length / FPV;
+        if (n <= 0) return 0f;
+        // A few thousand samples separate a solid hull from a leaf card; every
+        // vertex of a 50k-vertex mesh would only revisit the same islands.
+        final int step = Math.max(1, n / 4000);
+        int total = 0;
+        int clear = 0;
+        for (int i = 0; i < n; i += step) {
+            final int o = i * FPV;
+            final int x = Math.floorMod(Math.round(verts[o + 6] * w), w);
+            final int y = Math.floorMod(Math.round((1f - verts[o + 7]) * h), h);
+            if ((rgba[(y * w + x) * 4 + 3] & 0xff) < 8) ++clear;
+            ++total;
+        }
+        return total == 0 ? 0f : (float) clear / total;
+    }
+
     private int modelCount;
     private FloatBuffer[] buffers;
     private ByteBuffer[] rawBuffers;   // same memory as buffers, addressable by JNI
@@ -1256,19 +1287,21 @@ public final class ModelPass {
                 // their UVs sit in the empty gutter, so filling it in is what
                 // keeps a soldier from turning into a sieve.
                 //
-                // The band matters more than the idea. Alpha on an RA3 sheet is
-                // mostly *unused space*, not a stencil: a barracks sheet is 8%
-                // clear, a chain-link fence 8.7%, a bench 28%, and only foliage
-                // cards - fern, bush, grass - are painted see-through on purpose
-                // at 53-71%. Cutting out everything above 2% therefore punched
-                // small holes through walls and hulls wherever a face happened
-                // to land in the gutter, which is what made buildings read as
-                // "wrong texture" rather than "missing texture". 35% sits well
-                // under the foliage floor and over every solid asset.
-                final float clear = transparentFraction(texPixels[i]);
+                // Where the alpha is measured decides this, and it has to be on
+                // the UVs, not on the sheet. V125 read the page average and
+                // concluded that anything above 35% clear was a stencil; but a
+                // page average is not a stencil. The Soviet power plant's sheet
+                // is a third empty and still samples only 3.6% clear texels -
+                // under that rule the whole building was discarded in the
+                // fragment shader and simply did not exist on screen, which
+                // reads as "missing model", not "wrong texture". Measured on the
+                // UVs the two populations separate cleanly: solids sit at
+                // 0-16%, foliage cards at 46-75%. 30% is the gap.
+                final float clear = uvClearFraction(verts[i], texPixels[i],
+                        texSize[i][0], texSize[i][1]);
                 final boolean characterSheet = isCharacterSheet(modelName);
                 final boolean cutout = modelMono[i] < 0.5f && !characterSheet
-                        && clear > 0.35f && clear < 0.9f;
+                        && clear > 0.30f && clear < 0.9f;
                 modelAlphaTest[i] = cutout ? 1f : 0f;
                 if (cutout) {
                     fillTransparentKeepAlpha(texPixels[i], texSize[i][0], texSize[i][1]);
