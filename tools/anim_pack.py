@@ -54,7 +54,11 @@ CLIP_ROLES = (
     ("_runa", "move"),
     ("_atka", "attack"),
     ("_atkb", "attack"),
-    ("_gag", "gag"),
+    # `_gag` is the retail easter egg, never a stance: SovietConstructionYard
+    # ships one (`SBCONSTRUCTIONYARD_GAG`, a six-part walking mech) and no idle
+    # at all, so matching it here drove the yard mesh with the mech skeleton and
+    # folded the building into itself. Leaving it unmatched means a type with
+    # nothing else keeps its rest pose, which is the correct thing to draw.
 )
 
 # Which role the runtime prefers when it has to pick an idle loop: a unit that

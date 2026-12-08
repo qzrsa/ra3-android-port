@@ -1255,8 +1255,20 @@ public final class ModelPass {
                 // the shader. Character sheets go the other way - a fifth of
                 // their UVs sit in the empty gutter, so filling it in is what
                 // keeps a soldier from turning into a sieve.
+                //
+                // The band matters more than the idea. Alpha on an RA3 sheet is
+                // mostly *unused space*, not a stencil: a barracks sheet is 8%
+                // clear, a chain-link fence 8.7%, a bench 28%, and only foliage
+                // cards - fern, bush, grass - are painted see-through on purpose
+                // at 53-71%. Cutting out everything above 2% therefore punched
+                // small holes through walls and hulls wherever a face happened
+                // to land in the gutter, which is what made buildings read as
+                // "wrong texture" rather than "missing texture". 35% sits well
+                // under the foliage floor and over every solid asset.
                 final float clear = transparentFraction(texPixels[i]);
-                final boolean cutout = modelMono[i] < 0.5f && clear > 0.02f && clear < 0.9f;
+                final boolean characterSheet = isCharacterSheet(modelName);
+                final boolean cutout = modelMono[i] < 0.5f && !characterSheet
+                        && clear > 0.35f && clear < 0.9f;
                 modelAlphaTest[i] = cutout ? 1f : 0f;
                 if (cutout) {
                     fillTransparentKeepAlpha(texPixels[i], texSize[i][0], texSize[i][1]);

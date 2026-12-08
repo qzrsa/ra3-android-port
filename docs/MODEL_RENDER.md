@@ -614,3 +614,72 @@ s01（ambient 声明为 0）得到 0.38 / 0.64，两张图的曝光一致，色�
 `StaticStream.big` 与 `WBStatic_12.big` 里都不存在（两份清单共 2.4 万条记录全查过，
 没有 `Texture:*Outpost*`），只有网格、骨架和动画——推测是《起义时刻》才补的图，
 现在靠颗粒回退顶着。
+
+## 11. V125：alpha 是留白，不是模板（外加一个彩蛋动画）
+
+上一轮把「贴图颜色不对」定位到选错子网格和光照溢出。这一轮量了一遍**每个类型
+真正会显示哪一块贴图**，又拎出两件与水印、色偏无关但一直被当成"贴图错"的事。
+
+### 先量，再改
+
+两个审计工具，都不改生产代码：
+
+* `tools/tex_grid.py <texdir> <out.png> [cols] [cell] [名字片段...]`：把
+  `dump_pak_tex.py` 导出的贴图拼成带标签的网格，透明区衬中灰——一块 70% 透明的
+  图会显示成灰板，而不是"什么都没有"。190 张图一屏看完。
+* `tools/uv_shade_audit.py <pack.pak> [类型片段]`：按 mesh 的 `t0` 流采样贴图，
+  报 `mean / dark% / clear% / uniq`。**整图的平均值没有意义**，模型只显示 UV 落到
+  的那一块：一张 512² 图集的角落里若是黑的，整图统计依旧健康，而建筑会是黑的。
+
+跑完 `cannes.pak`（195 条）后确认：贴图与主体的配对全部同名（唯一两个例外是
+`ABCONYARD → GB_Conyard01` 的共享图集和 `AlliedOutpost` 的无图），
+**没有一处"贴错了图"**。同时得到一个可用的硬数据：
+
+| 类别 | 整图全透明像素 |
+| --- | --- |
+| 建筑与载具 | 3%–16% |
+| 铁丝网 `ST_SOVIETFENCE` | 8.7% |
+| 长椅 `CS_Bench01` | 28% |
+| 蕨类 / 灌木 / 草 | 53%–71% |
+| 步兵图集 | 52%–89% |
+
+### 阈值 2% 把每栋建筑都当成了镂空
+
+`ModelPass` 原来按 `clear > 0.02` 判 cutout。上表说明这条线几乎覆盖了所有实体——
+一栋兵营 8.3%、一个海军船坞 15.7%，于是它们的表面只要有一块 UV 落进图集的留白，
+就在着色器里被 `discard` 打出一个洞，视觉上正好像是"这栋楼的贴图不对"。
+
+改成 `clear > 0.35 && clear < 0.9`，并把角色图集整体排除在 cutout 之外（它们的
+八成 UV 本来就在空区，靠 `fillTransparent` 填满才不会漏成筛子）。35% 落在植被
+地板（53%）与实体天花板（28%）之间，两边都留了余量。
+
+### `_GAG` 是彩蛋，不是待机
+
+`SovietConstructionYard` 在清单里只有一条动画：`SBCONSTRUCTIONYARD_GAG`。这不是
+待机——它的网格是六件套（`BODY` / `CLAW1` / `CLAW2` / `EXHAUST` / `FOREARM` /
+`UPPERARM`），整个苏维埃建造场在彩蛋里站起来走路。旧的 `anim_for` 把它当成最后一
+个可选项，于是**用机甲的骨骼去驱动建造场**，打包日志里 `baseline` 从正常建筑的
+−0.01…−0.05 掉到 **−7.99**：整栋楼被压进地面八米。
+
+`anim_for` 与 `tools/anim_pack.py` 的 `CLIP_ROLES` 都移除了 `_gag`。只剩彩蛋动画
+的类型现在没有 clip，保持 rest pose——这是唯一正确的画法。
+
+### 顺手修的两个脚本
+
+* `native/build_host.sh` 少了 `native/src/csf.cpp`，V119 加了 CSF 解析后宿主编译
+  一直过不去（`undefined symbol: ra3::parse_csf`）；
+* `tools/build_map_pack.sh` 的 decor 步骤向 `WBStatic_12.big` 要
+  `data\worldbuilder.manifest`，而该包里的流叫 `data\static.manifest`——每次都
+  "entry not found"，却只是跳过，于是带 decor 的包其实一直没有街景。
+
+### 仍开着的问题
+
+`--es gallery` 这个调试画廊（`TerrainRenderer.showModelGallery`）当前**不显示任何
+模型**：日志里 `gallery <type> at cell ... world ...` 与 `placed 1/1` 都正常，实例
+也进了 `instanceData`，但屏幕上什么都不出现。逐个类型请求
+（`SovietPowerPlant`、`SovietConstructionYard`、`AlliedAntiGroundAircraft`）都一样，
+所以这不是某个模型的毛病，而是这条调试通路坏了。它本来是验证贴图最省事的手段，
+下一轮应当先把它修回来。
+
+`tools/shot_diff.py <a.png> <b.png> <out.png>` 为此准备：同机位两帧的视口差异，
+HUD 会被裁掉，只报 3D 视口的像素变化率。

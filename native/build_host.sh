@@ -12,6 +12,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
   "$ROOT/native/src/tga.cpp" \
   "$ROOT/native/src/dds.cpp" \
   "$ROOT/native/src/map_file.cpp" \
+  "$ROOT/native/src/csf.cpp" \
   "$ROOT/native/src/skudef.cpp" \
   "$ROOT/native/src/big_set.cpp" \
   "$ROOT/native/src/w3dmesh.cpp" \

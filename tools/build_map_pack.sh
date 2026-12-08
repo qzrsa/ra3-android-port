@@ -70,7 +70,10 @@ python3 "$ROOT/tools/anim_pack.py" \
 if [ -n "$WBDATA" ]; then
     echo "== 3/4 add WorldBuilder scenery from $WBDATA"
     "$PROBE" objectlist "$MAPPATH" "$MAPENTRY" > "$WORK/objects.txt"
-    "$PROBE" stream "$DATA/$WBDATA" 'data\worldbuilder.manifest' \
+    # The WorldBuilder store names its streams `data\static.*`, not
+    # `data\worldbuilder.*`; asking for the latter made every decor pass die
+    # with "entry not found" and silently shipped a pack with no street props.
+    "$PROBE" stream "$DATA/$WBDATA" 'data\static.manifest' \
         "$WORK/wb.manifest" >/dev/null
     python3 "$ROOT/tools/build_decor_pack.py" \
         --wb-big "$DATA/$WBDATA" \

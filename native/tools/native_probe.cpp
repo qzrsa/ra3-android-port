@@ -2133,13 +2133,20 @@ int main(int argc, char** argv) {
                 // the construction/idle/door words, units add locomotion and
                 // combat. Infantry spells the stance out (`_bida`, `_runa`) where
                 // vehicles do not (`_idla`, `_mova`), so both are listed.
+                //
+                // `_gag` is deliberately absent. It is the retail easter egg -
+                // `SBCONSTRUCTIONYARD_GAG` is a six-part walking mech, not the
+                // yard - and it is the *only* animation the Soviet yard ships.
+                // Driving the yard mesh with the mech's skeleton folded the
+                // building into itself, which is the loudest "wrong model" the
+                // scene has. A type with nothing else stays in its rest pose.
                 for (const std::string& want : {base + "_bld_bld", base + "_bld", base + "_opn",
                                                 base + "_idla", base + "_idlb", base + "_bida",
                                                 base + "_aida", base + "_door", base + "_dooropen",
                                                 base + "_mova", base + "_movb", base + "_wlka",
                                                 base + "_runa", base + "_wmov", base + "_wlk",
                                                 base + "_atka", base + "_atkb",
-                                                base + "_gag", base + "_upgrade", base,
+                                                base + "_upgrade", base,
                                                 base + "_walk", base + "_idle"}) {
                     auto ai = anim_by_name.find(want);
                     if (ai != anim_by_name.end()) return static_cast<int>(ai->second);
