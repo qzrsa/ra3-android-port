@@ -127,8 +127,15 @@ unit voice 前面打包——体积上限从末尾截断，播报不该被又一
 
 - `BuildBar` 建造计时结束且成功放下足迹 → `concomplete`
 - `BuildBar` 扣钱失败 → `insufficfunds`
+- `BuildBar` 电网从充足翻转为亏空那一刻 → `lowpower`（只在翻转时播一次，
+  不在持续断电期间每 tick 刷屏；首次读取电网用 `lastPowerProvided >= 0`
+  排除，避免开局误报）
 - `TerrainRenderer` AI 遇袭翻转且 `team == playerTeam` → `baseundattack`
   （敌方遇袭不播，否则会在自己耳边听敌人报自己的警）
+
+`concomplete` 已实机确认；`baseundattack` / `lowpower` 需要实际战斗或断电
+才触发，s01 这张战役图开局 147 个帝国单位、电网 150/0、AI 首波 70 秒，
+两者都来不及自然发生，故只做了代码与编译验证，未实机听到。
 
 实测 s01 下单，`sfx: eva ieva|concomplete playing`：地图判定玩家为帝国
 （team 2），选 Stem 正确；加载日志 `251 sounds, 90 stems`（此前 87，

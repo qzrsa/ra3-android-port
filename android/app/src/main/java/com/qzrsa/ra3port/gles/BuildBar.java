@@ -228,6 +228,15 @@ public class BuildBar extends LinearLayout {
                 powerConsumed = grid[1];
                 if (powerBar != null) powerBar.setGrid(grid[0], grid[1]);
                 if (grid[0] != lastPowerProvided || grid[1] != lastPowerConsumed) {
+                    // EVA warns the moment the grid tips into deficit. Compare
+                    // the PREVIOUS reading so a factory that pushes consumption
+                    // over the line is announced once, not on every tick while
+                    // the brown-out lasts.
+                    final boolean wasShort = lastPowerConsumed > lastPowerProvided;
+                    final boolean isShort = grid[1] > grid[0];
+                    if (isShort && !wasShort && lastPowerProvided >= 0) {
+                        renderer.playEva(com.qzrsa.ra3port.Player.team(), "lowpower");
+                    }
                     lastPowerProvided = grid[0];
                     lastPowerConsumed = grid[1];
                     final int[] a = renderer.powerOf(0);
