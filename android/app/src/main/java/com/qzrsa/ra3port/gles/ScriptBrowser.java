@@ -77,7 +77,7 @@ final class ScriptBrowser {
     private final FrameLayout panel;
     private final TextView heading;
     private final TextView content;
-    private final TextView chip;
+    private final android.view.View chip;
     private final ScrollView scroll;
 
     // Parsed lines, parallel arrays: one entry per node of the pre-order dump.
@@ -91,7 +91,7 @@ final class ScriptBrowser {
     private final List<int[]> stack = new ArrayList<>();
     private boolean loaded;
 
-    ScriptBrowser(Activity host, FrameLayout root, TextView chip) {
+    ScriptBrowser(Activity host, FrameLayout root, android.view.View chip) {
         this.host = host;
         this.chip = chip;
 

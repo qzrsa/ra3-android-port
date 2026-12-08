@@ -363,12 +363,21 @@ final class HudSkin {
 
         // 4. The glyph, measured per-shape: the wrench lies across the key so
         //    it is scaled off the width, the taller marks off the height.
+        //
+        //    All three used to run to 76-96% of the key, which left no olive
+        //    between the mark and the rim: at 22dp the row read as three red
+        //    blobs rather than three keys, and the dark cut-line around each
+        //    glyph fell on top of the plate edge instead of separating the two.
+        //    Retail keeps roughly a fifth of the plate clear on every side, so
+        //    each mark is pulled in to ~65% and the plate does the framing.
+        //    The dollar is passed lower because drawDollar scales its text up
+        //    by 1.30, so the number here is not the final glyph height.
         final float cx = w * 0.5f;
         final float cy = h * 0.5f;
         switch (glyph) {
-            case GLYPH_WRENCH: drawWrench(c, p, cx, cy, w * 0.76f); break;
-            case GLYPH_DOLLAR: drawDollar(c, p, cx, cy, h * 0.74f); break;
-            default:           drawRad(c, p, cx, cy, h * 0.88f); break;
+            case GLYPH_WRENCH: drawWrench(c, p, cx, cy, w * 0.66f); break;
+            case GLYPH_DOLLAR: drawDollar(c, p, cx, cy, h * 0.58f); break;
+            default:           drawRad(c, p, cx, cy, h * 0.70f); break;
         }
 
         return new BitmapDrawable(null, bmp);

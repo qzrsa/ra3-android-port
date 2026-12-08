@@ -73,6 +73,7 @@
 | 姿态诊断 | 每个条目在烘焙静止姿态后打印实际包围盒（`model pack <i> <type> … box=…`），`minY` 必须为 0、横向尺寸不超过高度 1.3 倍。三阵营反载具步兵量出来都是 20 上下（普通兵 5.6），据此把 V19 记的「角色前倾」判定为误读——那是肩扛发射筒，见 `docs/W3D_ANIMATION.md` §7.5b |
 | 资产清单纠错 | `static.bin` 12,039 条记录里还有 `W3DAnimation` 1,572、`W3DContainer` 577、`W3DHierarchy` 559、`GameObject` 505 —— 早前「gameobject 定义不存在」是错的，它们不在 xml 而在记录里 |
 | 音效 | 从 0 到 1：XAS ADPCM 按 **76 字节 / 128 样本**（16 头 + 60 数据，4 组共享系数与 20−shift）解码，此前「必须 `mus.exe`」只对 `StaticStream.big` 那两个音乐块成立。名字靠 `WBStringHashes_12.big → stringhashes.xml` 把哈希还原成 `SUHammer_cannonA` 这类「主干_动作_变体」。`tools/sfx_pack.py` 只打 gameplay 会触发的 stem、每类动作留 1–2 变体、24 kHz 两倍抽取，得 **225 个 WAV / 18.1 MB**。路由在 `Sfx.java`：地图里是角色名（`SovietAntiVehicleVehicleTech1`）、音频是单位名（`SUHamme`/`SUHammer`），靠 16 条角色别名 + 最长前缀 + 六字母 trunk 展开对接，实测 16/16 命中、`first stream playing`、60 fps 不变，见 `docs/AUDIO_SFX.md` |
+| HUD | 全程序化黄铜皮肤（`HudSkin`/`HudPanel`），原版 `Apt.big` 面板图未解出。V130 修协议栏缺框、页签过暗、指令键字形过大；V131 发现 `大厅/目标/区域/脚本` 四个 chip 压住小地图右侧约 40%，改用 `PlateButton` 并移到地图左侧。验证用 `tools/verify_ui.sh` + `tools/hud_diff.py`，见 `docs/UI_HUD.md` |
 
 ## 目录
 

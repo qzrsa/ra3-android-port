@@ -58,7 +58,7 @@ public class TerrainViewerActivity extends Activity {
     private TextView info;
     private TextView title;
     /** Shown only while a construction vehicle is selected: unpack it. */
-    private TextView deployChip;
+    private PlateButton deployChip;
     private BuildBar buildBar;
     private boolean debugHud;
     private boolean drawOreMarkers = true;
@@ -120,9 +120,9 @@ public class TerrainViewerActivity extends Activity {
     /** Mission-objectives card; hidden by default, toggled by the 目标 chip. */
     private View objectivesPanel;
     private LinearLayout objectivesList;
-    private TextView objectivesChip;
+    private PlateButton objectivesChip;
     /** Trigger-area overlay chip, and whether the overlay is currently on. */
-    private TextView areaChip;
+    private PlateButton areaChip;
     private boolean areaOverlayOn;
     /** Script tree browser (V123): chip plus a drill-down panel. */
     private ScriptBrowser scriptBrowser;
@@ -237,8 +237,8 @@ public class TerrainViewerActivity extends Activity {
         final LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER);
-        final TextView lobby = plateButton("返回大厅", HudSkin.BRASS_LIT, v -> backToLobby());
-        final TextView stay = plateButton("留在战场", HudSkin.BRASS_DIM,
+        final PlateButton lobby = plateButton("返回大厅", HudSkin.BRASS_LIT, v -> backToLobby());
+        final PlateButton stay = plateButton("留在战场", HudSkin.BRASS_DIM,
                 v -> scrim.setVisibility(View.GONE));
         final LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -258,19 +258,8 @@ public class TerrainViewerActivity extends Activity {
     }
 
     /** A brass plate with a label - the smallest piece of HUD chrome here. */
-    private TextView plateButton(String label, int color, View.OnClickListener click) {
-        final TextView b = new TextView(this);
-        b.setText(label);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        b.setTextColor(color);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(16), dp(7), dp(16), dp(7));
-        final android.graphics.drawable.GradientDrawable bg =
-                new android.graphics.drawable.GradientDrawable();
-        bg.setColor(0xFF1B1E17);
-        bg.setStroke(dp(1), 0xFF8A7A4A);
-        bg.setCornerRadius(dp(3));
-        b.setBackground(bg);
+    private PlateButton plateButton(String label, int color, View.OnClickListener click) {
+        final PlateButton b = new PlateButton(this, label, color);
         b.setOnClickListener(click);
         return b;
     }
@@ -282,7 +271,7 @@ public class TerrainViewerActivity extends Activity {
      * ★ prefix. The card opens itself once loaded and closes after ten
      * seconds; the 目标 chip brings it back.
      */
-    private void buildObjectivesPanel(FrameLayout root) {
+    private void buildObjectivesPanel(FrameLayout root, int chipRight) {
         final FrameLayout wrap = new FrameLayout(this);
         wrap.setVisibility(View.GONE);
         wrap.setClickable(false);
@@ -316,12 +305,12 @@ public class TerrainViewerActivity extends Activity {
         ((FrameLayout.LayoutParams) wrap.getLayoutParams()).topMargin = dp(30);
         objectivesPanel = wrap;
 
-        final TextView chip = plateButton("目标", HudSkin.BRASS_DIM, v ->
+        final PlateButton chip = plateButton("目标", HudSkin.BRASS_DIM, v ->
                 setObjectivesVisible(objectivesPanel.getVisibility() != View.VISIBLE));
         final FrameLayout.LayoutParams chipLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chipLp.gravity = Gravity.END | Gravity.TOP;
-        chipLp.rightMargin = dp(8);
+        chipLp.rightMargin = chipRight;
         chipLp.topMargin = dp(50);
         chip.setVisibility(View.GONE);
         root.addView(chip, chipLp);
@@ -336,18 +325,17 @@ public class TerrainViewerActivity extends Activity {
      * guards, script zones) that retail Red Alert 3 never paints; drawing them
      * unconditionally made one custom map read as a broken magenta texture.
      */
-    private void buildAreaChip(FrameLayout root) {
-        final TextView chip = plateButton("区域", HudSkin.BRASS_DIM, v -> {
+    private void buildAreaChip(FrameLayout root, int chipRight) {
+        final PlateButton chip = plateButton("区域", HudSkin.BRASS_DIM, v -> {
             areaOverlayOn = !areaOverlayOn;
             if (renderer != null) renderer.setAreaOverlayVisible(areaOverlayOn);
-            ((TextView) v).setTextColor(
+            ((PlateButton) v).retitle(areaOverlayOn ? "区域 ✓" : "区域",
                     areaOverlayOn ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
-            ((TextView) v).setText(areaOverlayOn ? "区域 ✓" : "区域");
         });
         final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.END | Gravity.TOP;
-        lp.rightMargin = dp(8);
+        lp.rightMargin = chipRight;
         lp.topMargin = dp(92);
         chip.setVisibility(View.GONE);
         root.addView(chip, lp);
@@ -362,18 +350,18 @@ public class TerrainViewerActivity extends Activity {
      * maps carry none. The chip only appears once the trees actually parsed, so
      * its presence is the honest answer to "does this map have scripts".
      */
-    private void buildScriptsPanel(FrameLayout root, String bigPath, String mapName) {
-        final TextView chip = plateButton("脚本", HudSkin.BRASS_DIM, v -> {
+    private void buildScriptsPanel(FrameLayout root, String bigPath, String mapName,
+            int chipRight) {
+        final PlateButton chip = plateButton("脚本", HudSkin.BRASS_DIM, v -> {
             if (scriptBrowser == null) return;
             scriptBrowser.toggle();
-            ((TextView) v).setTextColor(
+            ((PlateButton) v).retitle(scriptBrowser.isVisible() ? "脚本 ✓" : "脚本",
                     scriptBrowser.isVisible() ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
-            ((TextView) v).setText(scriptBrowser.isVisible() ? "脚本 ✓" : "脚本");
         });
         final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.END | Gravity.TOP;
-        lp.rightMargin = dp(8);
+        lp.rightMargin = chipRight;
         lp.topMargin = dp(134);
         chip.setVisibility(View.GONE);
         root.addView(chip, lp);
@@ -1565,13 +1553,24 @@ public class TerrainViewerActivity extends Activity {
         if (gateType != null && !gateType.isEmpty()) {
             abilityBar.debugRequire(abilityBar.count() - 1, gateType);
         }
+        // The protocol strip is a block of the interface, not a column of
+        // stickers dropped on the terrain: the six cells used to float straight
+        // over the ground with nothing behind them, which read as a rendering
+        // accident the moment the camera looked at water. Wrapping it in the
+        // same self-painting frame as the minimap and the rank badge costs one
+        // view and makes the silhouette match. Rivets only - the hazard strip
+        // belongs to the minimap, and six cells deep it turns into a long
+        // yellow ladder down the side of the screen.
+        final HudPanel abBlock = new HudPanel(this, HudSkin.RIVETS);
+        abBlock.setPadding(dp(4), dp(4), dp(5), dp(4));
+        abBlock.addView(abilityBar);
         final FrameLayout.LayoutParams abLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         abLp.gravity = Gravity.START | Gravity.BOTTOM;
         abLp.leftMargin = dp(6);
         abLp.bottomMargin = dp(46);
-        root.addView(abilityBar, abLp);
+        root.addView(abBlock, abLp);
 
         // ---- Placement bar: the question the sidebar used to answer itself.
         // While a finished building waits for a cell it sits at the top of the
@@ -1636,18 +1635,25 @@ public class TerrainViewerActivity extends Activity {
         // ---- the two ways out of a battle. 大厅 is always reachable - retail
         // has a menu for it and this port only had the system back key - and
         // the result card appears once the arbiter says the match is decided.
-        final TextView lobbyChip = plateButton("大厅", HudSkin.BRASS_DIM, v -> backToLobby());
+        //
+        // All four utility chips used to hang at rightMargin 8dp, i.e. on top
+        // of the minimap block: on a 1080p capture they covered about 40% of
+        // the map image, which makes reconnaissance useless. They now form a
+        // column just to the LEFT of that block. The extra 12dp clears the
+        // map frame entirely at every supported column width.
+        final int chipRight = dp(columnDp + 12);
+        final PlateButton lobbyChip = plateButton("大厅", HudSkin.BRASS_DIM, v -> backToLobby());
         final FrameLayout.LayoutParams chipLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chipLp.gravity = Gravity.END | Gravity.TOP;
-        chipLp.rightMargin = dp(8);
+        chipLp.rightMargin = chipRight;
         chipLp.topMargin = dp(6);
         root.addView(lobbyChip, chipLp);
 
         buildResultPanel(root);
-        buildObjectivesPanel(root);
-        buildAreaChip(root);
-        buildScriptsPanel(root, bigPath, finalMapName);
+        buildObjectivesPanel(root, chipRight);
+        buildAreaChip(root, chipRight);
+        buildScriptsPanel(root, bigPath, finalMapName, chipRight);
         loadMissionObjectives(bigPath, finalMapName, finalTerrainBig);
 
         setContentView(root);

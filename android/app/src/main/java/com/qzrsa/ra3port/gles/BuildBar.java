@@ -450,7 +450,12 @@ public class BuildBar extends LinearLayout {
             label.setText(SIDE_LABELS[i]);
             label.setGravity(Gravity.CENTER);
             label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            label.setTextColor(active ? HudSkin.BRASS_LIT : HudSkin.BRASS_DIM);
+            // Dim brass is the *hint* colour: at 11sp bold on the slate face it
+            // lands around 4:1 and the two closed tabs read as smudges next to
+            // the lit one. Keeping them at full brass leaves the accent bar and
+            // the brighter face to do the "which tab is open" job, which is how
+            // retail separates them.
+            label.setTextColor(active ? HudSkin.BRASS_LIT : HudSkin.BRASS);
             label.setTypeface(null, android.graphics.Typeface.BOLD);
             cell.addView(label, new FrameLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
