@@ -3367,6 +3367,11 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         sfx = sounds;
     }
 
+    /** Speak an EVA line for a faction; no-op when the sfx folder is absent. */
+    void playEva(int team, String event) {
+        if (sfx != null) sfx.eva(team, event);
+    }
+
     /** Retail action fragment for a weapon, so a machine gun and a tank cannon
      * do not share one report. Keyed off the damage type the warhead already
      * carries; anything unrecognised falls back to "cannon". The sound layer
@@ -5587,6 +5592,9 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
             Log.i("ra3port", "ai " + AI_SIDE_LABEL[team] + (raided
                     ? ": base under attack, calling the army home"
                     : ": the raid is over, back to the plan"));
+            // Only the player's own base gets an EVA alert; hearing the enemy
+            // announce their own raid would be wrong and confusing.
+            if (raided && team == playerTeam) playEva(team, "baseundattack");
             if (!raided) {
                 // Forget the alarm with the raid: the next one may land on the
                 // other side of the map, and the once-per-raid logs have to be

@@ -108,12 +108,40 @@ adb push build/sfx.tar $BASE/sfx.tar
 adb shell "cd $BASE/sfx && tar xf ../sfx.tar && rm -f ../sfx.tar"
 ```
 
-## 6. 仍未覆盖
+## 6. EVA 播报（V133）
+
+零售把 EVA 语音按阵营命名：`Aeva_*`（盟军）、`Seva_*`（苏联）、`Ieva_*`
+（帝国），同一事件三套念法。`tools/audio_names.py --grep eva_` 能列出全部
+454 条；其中 `ConComplete` / `BaseUndAttack` / `InsufficFunds` / `LowPower` /
+`ReinforcementsAcquired` / `UnitLost` / `OreMineDepleted` /
+`YouAreVictorious` / `YouHaveLost` 九类最值得先接。
+
+`sfx_pack.py` 用**精确名**（不是片段匹配）从三阵营各取这些事件，并放在
+unit voice 前面打包——体积上限从末尾截断，播报不该被又一种炮声变体吃掉。
+结果 26 条 EVA（苏联缺 `OreMineDepleted`），连同原有 225 条共
+**251 WAV / 21.7 MB**。
+
+`Sfx.eva(team, event)` 按 `team 0/1/2 → aeva/seva/ieva` 选 stem，独立
+2.5 秒节流，且**绕过每秒 18 发的开火预算**——混战不能把播报掐断。
+挂接三处：
+
+- `BuildBar` 建造计时结束且成功放下足迹 → `concomplete`
+- `BuildBar` 扣钱失败 → `insufficfunds`
+- `TerrainRenderer` AI 遇袭翻转且 `team == playerTeam` → `baseundattack`
+  （敌方遇袭不播，否则会在自己耳边听敌人报自己的警）
+
+实测 s01 下单，`sfx: eva ieva|concomplete playing`：地图判定玩家为帝国
+（team 2），选 Stem 正确；加载日志 `251 sounds, 90 stems`（此前 87，
+多出三个 EVA 阵营 stem）。语音解码包络正常（peak 满幅但 clip=0），
+没有 V129 踩过的 XAS 符号扩展噪声。
+
+## 7. 仍未覆盖
 
 | 缺口 | 说明 |
 | --- | --- |
 | 旭日部分单位 | `JapanAntiInfantryInfantry`（帝国武士）在音频库里没有对应 stem，静音 |
 | 无音效资产的角色 | `SovietSupportBomber_S07` 这类地图专用飞机、`Outpost` 类，零售本身不给近景细音效 |
 | 音乐 | `StaticStream.big` 的两个音乐块是容器，需 `mus.exe` 才能拆（§2 已记录） |
-| 环境音 / EVA 播报 | `EvaEvent` 314 条与 `Multisound` 451 条结构已知，尚未接 |
+| 环境音 | `EvaEvent` 314 条与 `Multisound` 451 条结构已知，除上节九类播报外尚未接 |
+| 其余 EVA 播报 | 445 条里只接了九类高频事件；`LowPower` 等已打包但尚未挂接游戏事件 |
 | 三维定位 | 目前只有距离衰减，没有左右声像 |

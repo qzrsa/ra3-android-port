@@ -181,6 +181,11 @@ public class BuildBar extends LinearLayout {
                         com.qzrsa.ra3port.Economy.add(Math.round(GameData.cost(done)));
                         toastLine("先把手上的建筑放下，已退回 " + nameOf(done));
                     } else {
+                        // The build clock just finished: say "Construction
+                        // complete" the way the retail EVA does. The unit
+                        // voices below already acknowledge the order itself.
+                        renderer.playEva(com.qzrsa.ra3port.Player.team(),
+                                "concomplete");
                         toastLine("选个位置放下 " + nameOf(done));
                     }
                 } else {
@@ -664,6 +669,7 @@ public class BuildBar extends LinearLayout {
             return;
         }
         if (!Economy.spend((int) row.cost)) {
+            renderer.playEva(com.qzrsa.ra3port.Player.team(), "insufficfunds");
             toastLine("资金不足");
             return;
         }

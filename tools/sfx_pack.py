@@ -63,6 +63,24 @@ GROUPS = [
                 "mgfire", "rocketfire", "torpedofire", "beamend"], 2),
 ]
 
+# EVA announcements are whole-faction, not per-unit: the same event is spoken
+# by Aeva (Allied), Seva (Soviet) and Ieva (Empire). Exact "Stem_Event" names
+# are used - a fragment match here would pick up the dozens of "Ready" and
+# "Detected" lines that share words with these events. The Java layer selects
+# the stem for the player's faction, so all three must ship.
+EVA_STEMS = ("Aeva", "Seva", "Ieva")
+EVA_EVENTS = (
+    "ConComplete",             # construction finished
+    "BaseUndAttack",           # base under attack
+    "InsufficFunds",           # not enough money
+    "LowPower",                # power blackout
+    "ReinforcementsAcquired",  # reinforcements arrived
+    "UnitLost",                # unit destroyed
+    "OreMineDepleted",         # ore field exhausted
+    "YouAreVictorious",        # victory
+    "YouHaveLost",             # defeat
+)
+
 
 def decimate(samples, factor):
     """Cheap box-filter resample: good enough for effects, and it keeps the
@@ -127,8 +145,21 @@ def main():
                     continue
                 picked.extend(hits[:cap])
                 break  # one fragment per kind is enough; they overlap a lot
-    print("picked %d sounds, %d stems missing: %s"
-          % (len(picked), len(missing), " ".join(missing)))
+
+    # EVA lines go in front of the unit voices: the size cap stops at the end,
+    # and a broadcast is worth more than one more cannon variant.
+    eva_picked = []
+    for es in EVA_STEMS:
+        for ev in EVA_EVENTS:
+            want = es + "_" + ev
+            hit = next((row for row in named if row[0] == want), None)
+            if hit is None:
+                print("  EVA missing: " + want)
+                continue
+            eva_picked.append(hit)
+    picked = eva_picked + picked
+    print("picked %d sounds (%d EVA), %d stems missing: %s"
+          % (len(picked), len(eva_picked), len(missing), " ".join(missing)))
 
     seen = set()
     picked = [p for p in picked if not (p[0] in seen or seen.add(p[0]))]

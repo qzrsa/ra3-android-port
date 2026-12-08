@@ -48,7 +48,15 @@ final class Sfx {
      * otherwise saturate the mixer and stall the audio thread. */
     private static final int SHOTS_PER_SECOND = 18;
 
+    /** EVA lines are one to two seconds long. A shorter gap lets two alerts
+     * talk over each other, so broadcasts get their own (longer) throttle. */
+    private static final long EVA_GAP_MS = 2500L;
+
     private static final float MASTER = 0.55f;
+
+    /** EVA broadcasts are whole-faction: the same event is spoken by Aeva
+     * (Allied), Seva (Soviet) or Ieva (Empire), indexed by the team number. */
+    private static final String[] EVA_PREFIX = {"aeva", "seva", "ieva"};
 
     /**
      * Maps the role names maps actually use onto the retail stems.
@@ -134,6 +142,7 @@ final class Sfx {
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     private final Map<String, Long> lastAt = new HashMap<>();
+    private long lastEvaAt;
 
     private long budgetSecond;
     private int budgetLeft;
@@ -228,6 +237,31 @@ final class Sfx {
             System.arraycopy(ACT_FIRE, 0, frags, 1, ACT_FIRE.length);
         }
         playAny(type, frags, gain);
+    }
+
+    /**
+     * Speak an EVA line for a faction. {@code event} is the lowercase retail
+     * suffix, e.g. "concomplete" or "baseundattack". Broadcasts deliberately
+     * bypass the per-second shot budget: a busy battle must not cut the
+     * announcement off, and the 2.5 s gap already stops lines overlapping.
+     */
+    void eva(int team, String event) {
+        if (event == null || team < 0 || team >= EVA_PREFIX.length) return;
+        final String prefix = EVA_PREFIX[team];
+        final Stem stem = stems.get(prefix);
+        if (stem == null) return;
+        final String ev = event.toLowerCase(Locale.US);
+        final List<Integer> ids = stem.idsFor(new String[]{ev});
+        if (ids == null || ids.isEmpty()) return;
+        final long now = System.currentTimeMillis();
+        if (now - lastEvaAt < EVA_GAP_MS) return;
+        final int id = ids.get(rnd.nextInt(ids.size()));
+        if (id <= 0 || !readyIds.contains(id)) return;
+        lastEvaAt = now;
+        pool.play(id, MASTER, MASTER, 1, 0, 1f);
+        if (resolveSeen.add("eva|" + prefix + "|" + ev)) {
+            Log.i(TAG, "sfx: eva " + prefix + "|" + ev + " playing");
+        }
     }
 
     private void playAny(String type, String[] fragments, float gain) {
