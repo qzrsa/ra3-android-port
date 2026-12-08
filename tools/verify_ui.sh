@@ -34,8 +34,11 @@ MSYS_NO_PATHCONV=1 "$ADB" -s "$SERIAL" shell am start -n "$ACT" \
   --es mapname "data/maps/official/camp_s01_leningradcanals_rao/camp_s01_leningradcanals_rao.map" \
   --es terrainbig "$EXTRA/Terrain.big" \
   --es modelpack "$EXTRA/s01.pak" \
-  --es animpack "$EXTRA/s01_anim.pak" >/dev/null 2>&1
-sleep 20
+  --es animpack "$EXTRA/s01_anim.pak" \
+  --ez combat false >/dev/null 2>&1
+# The map auto-fights itself to a victory screen in about eight seconds; with
+# combat off the HUD stays readable for a clean capture.
+sleep 14
 
 mkdir -p build/ui
 # `exec-out` can splice adb's own warning into the PNG stream, so capture on
