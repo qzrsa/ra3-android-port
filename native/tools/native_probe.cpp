@@ -1843,9 +1843,6 @@ int main(int argc, char** argv) {
                     const size_t dot = body.find('.');
                     const std::string part = dot == std::string::npos ? std::string() : body.substr(dot + 1);
                     const std::string stem = lower(dot == std::string::npos ? body : body.substr(0, dot));
-                    auto it = mesh_by_stem.find(stem);
-                    // Prefer the main body record over the attachment parts.
-                    if (it == mesh_by_stem.end() || lower(part) == "newskin") mesh_by_stem[stem] = i;
                     mesh_parts[stem].push_back({lower(part), i});
                 } else if (rec.type_hash == 0x21e727dau) {
                     const std::string& n = rec.name;
@@ -1861,6 +1858,117 @@ int main(int argc, char** argv) {
                     anim_by_name[lower(n.substr(13))] = i;
                 }
             }
+
+            // A stem is a container, not a mesh: its records are the body plus
+            // everything hanging off it (treads, wing panels, gun barrels, the
+            // odd light bulb). Picking the body used to mean "the first record,
+            // unless one is literally called NEWSKIN", which quietly packed a
+            // light gizmo as the vehicle for any stem whose list happened to
+            // start with FX_LIGHTS: the Soviet scout vehicle drew as a 2 KB
+            // bulb, the Tesla trooper wore a commando's body, the anti-structure
+            // ship turned into its own shield, and every construction scaffold
+            // became a single flag pole. Rank the candidates instead.
+            //
+            // Noise is matched per underscore-separated token, never as a bare
+            // substring: "light" has to catch `light01` and `fx_lights` without
+            // eating `japanlighttransportvehicle02`, which is a real body.
+            auto part_tokens = [](const std::string& part) {
+                std::vector<std::string> out;
+                size_t at = 0;
+                while (at <= part.size()) {
+                    size_t sep = part.find('_', at);
+                    if (sep == std::string::npos) sep = part.size();
+                    if (sep > at) out.push_back(part.substr(at, sep - at));
+                    at = sep + 1;
+                }
+                return out;
+            };
+            auto starts_with = [](const std::string& s, const char* head) {
+                const std::string h(head);
+                return s.size() >= h.size() && s.compare(0, h.size(), h) == 0;
+            };
+            auto part_is_noise = [&](const std::string& part) {
+                for (const std::string& t : part_tokens(part)) {
+                    if (t == "fx" || starts_with(t, "fx") || starts_with(t, "glow") ||
+                        starts_with(t, "decal") || starts_with(t, "flare") ||
+                        starts_with(t, "volume") || starts_with(t, "shadow") ||
+                        t == "lights" || t == "light" || t == "gib" || t == "hint" ||
+                        t == "additivefx" || t == "col") {
+                        return true;
+                    }
+                }
+                // `foo_col` is the collision shell the map never draws.
+                return part.size() > 4 && part.compare(part.size() - 4, 4, "_col") == 0;
+            };
+            // Attachment names that belong on the body rather than replacing it.
+            // A stem can also hold two alternative bodies (the Soviet heavy anti
+            // vehicle infantry ships both a commando and a tesla trooper); those
+            // never match a module word, so only the ranked body is drawn.
+            auto part_is_module = [&](const std::string& part) {
+                static const char* kWords[] = {
+                        "tread", "track", "chassis", "arm", "wing", "wheel", "prop", "rotar",
+                        "rotor", "turret", "barrel", "gun", "cannon", "roof", "cabin",
+                        "cockpit", "deck", "hull", "shield", "bib", "container", "cargo",
+                        "crane", "claw", "hook", "pipe", "engine", "door", "hatch", "antenna",
+                        "dish", "cylinder", "object", "plane", "pad", "fence", "glass",
+                        "window", "frame", "leg", "tail", "fin", "rudder", "nozzle",
+                        "exhaust", "drum", "treads"};
+                for (const std::string& t : part_tokens(part)) {
+                    for (const char* w : kWords) {
+                        if (t == w) return true;
+                    }
+                }
+                return false;
+            };
+            auto body_record = [&](const std::string& stem) -> int {
+                auto it = mesh_parts.find(stem);
+                if (it == mesh_parts.end()) return -1;
+                for (const auto& part : it->second) {
+                    if (part.first == "newskin") return static_cast<int>(part.second);
+                }
+                int best = -1;
+                uint32_t best_size = 0;
+                for (const auto& part : it->second) {
+                    if (part_is_noise(part.first)) continue;
+                    const uint32_t size = cat.records[part.second].size;
+                    if (best < 0 || size > best_size) {
+                        best = static_cast<int>(part.second);
+                        best_size = size;
+                    }
+                }
+                // A stem of FX parts only (rocket trails, muzzle flashes) has no
+                // body; leave it unresolved so the object stays untouched.
+                return best;
+            };
+            for (const auto& kv : mesh_parts) {
+                const int body = body_record(kv.first);
+                if (body >= 0) mesh_by_stem[kv.first] = static_cast<size_t>(body);
+            }
+            // Everything the body does not cover and a module word claims, capped
+            // well under the body so an alternative body can never sneak in.
+            auto companions_of = [&](const std::string& stem, size_t body) {
+                std::vector<size_t> out;
+                auto it = mesh_parts.find(stem);
+                if (it == mesh_parts.end()) return out;
+                uint32_t largest = 1;
+                for (const auto& part : it->second) {
+                    largest = std::max(largest, cat.records[part.second].size);
+                }
+                std::vector<std::pair<uint32_t, size_t>> ranked;
+                for (const auto& part : it->second) {
+                    if (part.second == body) continue;
+                    if (part_is_noise(part.first)) continue;
+                    if (!part_is_module(part.first)) continue;
+                    const uint32_t size = cat.records[part.second].size;
+                    if (size * 4u > largest * 3u) continue;
+                    ranked.push_back({size, part.second});
+                }
+                std::sort(ranked.begin(), ranked.end(),
+                          [](const std::pair<uint32_t, size_t>& a,
+                             const std::pair<uint32_t, size_t>& b) { return a.first > b.first; });
+                for (size_t i = 0; i < ranked.size() && i < 8; ++i) out.push_back(ranked[i].second);
+                return out;
+            };
 
             BigArchive mbig(argv[5]);
             const BigEntry* m_entry = mbig.find(argv[6]);
@@ -1957,6 +2065,24 @@ int main(int argc, char** argv) {
                         for (char c : suffix) if (c < '0' || c > '9') variant = false;
                     }
                     if (variant) return static_cast<int>(kv.second);
+                }
+                // Tech-variant vehicles: the art department only painted the
+                // upgraded body when it actually changed. The Apocalypse keeps
+                // its Tech1 sheet for Tech3, so a stem ending in `tech2`/`tech3`
+                // has to fall back to `tech1` and then to the bare name, or the
+                // whole tank packs without a sheet and draws as flat grey.
+                for (const char* tail : {"tech3", "tech2", "tech1"}) {
+                    const std::string t(tail);
+                    if (base.size() > t.size() &&
+                        base.compare(base.size() - t.size(), t.size(), t) == 0) {
+                        const std::string bare = base.substr(0, base.size() - t.size());
+                        for (const std::string& want : {bare + "tech1", bare}) {
+                            auto it = tex_by_stem.find(want);
+                            if (it != tex_by_stem.end() && is_colour_tex(want))
+                                return static_cast<int>(it->second);
+                        }
+                        break;
+                    }
                 }
                 return -1;
             };
@@ -2126,6 +2252,13 @@ int main(int argc, char** argv) {
                 entry.stem = hit_stem;
                 entry.mesh_record = static_cast<size_t>(hit);
                 entry.parts.push_back(entry.mesh_record);
+                // The body alone is not the object: a conyard carries its treads,
+                // the Athena cannon its tracks and shield, a repair drone its
+                // chassis and arm. The runtime merges every part into one draw,
+                // so hand it the whole assembly.
+                for (size_t extra : companions_of(hit_stem, entry.mesh_record)) {
+                    entry.parts.push_back(extra);
+                }
                 const int hier = hier_for(hit_stem);
                 if (hier >= 0) {
                     entry.hier_record = static_cast<size_t>(hier);
@@ -2197,6 +2330,11 @@ int main(int argc, char** argv) {
                     entry.type = type_override.empty() ? mesh_stem : type_override;
                     entry.mesh_record = mi->second;
                     entry.parts.push_back(mi->second);
+                    if (want_parts.empty()) {
+                        for (size_t extra : companions_of(mesh_stem, mi->second)) {
+                            entry.parts.push_back(extra);
+                        }
+                    }
                     if (!want_parts.empty()) {
                         entry.parts.clear();
                         const bool all = want_parts == "*" || want_parts == "all";
@@ -2268,7 +2406,8 @@ int main(int argc, char** argv) {
             std::cout << "resolved_types=" << pack.size() << std::endl;
             for (const auto& e : pack) {
                 std::cout << "  " << e.type << " <- " << e.stem << " ("
-                          << cat.records[e.mesh_record].size << "b, tex "
+                          << cat.records[e.mesh_record].size << "b, parts "
+                          << e.parts.size() << ", tex "
                           << (e.has_tex ? e.tex_name : std::string("no")) << ", skel "
                           << (e.has_hier ? "yes" : "no") << ", anim "
                           << (e.has_anim ? e.anim_name : std::string("no")) << ")" << std::endl;

@@ -1293,8 +1293,32 @@ Java_com_qzrsa_ra3port_NativeBridge_nativeModelPackMesh(JNIEnv* env, jclass, jst
         } else if (has("auto") || has("cart") || has("light") || has("mailbox")) {
             base[0] = 108; base[1] = 104; base[2] = 96;
         }
-        tex_size[0] = tex_size[1] = 1;
-        rgba = {base[0], base[1], base[2], 255};
+        // A single texel draws like poured plastic - every panel line gone, one
+        // flat tone from every angle. A small tiled grain keeps the cut-out
+        // readable as concrete (or foliage) without inventing detail that is
+        // not in the data. UVs across a RA3 mesh run 0..1 per face group, so a
+        // 64-square sheet reads as fine noise rather than obvious repetition.
+        constexpr int kGrain = 64;
+        tex_size[0] = tex_size[1] = kGrain;
+        rgba.assign(static_cast<size_t>(kGrain) * kGrain * 4, 255);
+        uint32_t seed = 2166136261u;
+        for (char c : entry.type) {
+            seed = (seed ^ static_cast<unsigned char>(c)) * 16777619u;
+        }
+        for (int y = 0; y < kGrain; ++y) {
+            for (int x = 0; x < kGrain; ++x) {
+                seed = seed * 1664525u + 1013904223u;
+                // +/-7% brightness, plus a slow vertical shade so large faces
+                // still show which way is up.
+                const int jitter = static_cast<int>((seed >> 16) & 15) - 7;
+                const int shade = (kGrain / 2 - y) * 30 / kGrain;
+                for (int c = 0; c < 3; ++c) {
+                    const int v = static_cast<int>(base[c]) + jitter + shade / 3;
+                    rgba[static_cast<size_t>(y * kGrain + x) * 4 + c] =
+                            static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+                }
+            }
+        }
     }
     jintArray size = env->NewIntArray(2);
     env->SetIntArrayRegion(size, 0, 2, tex_size);

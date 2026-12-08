@@ -1004,12 +1004,20 @@ public class TerrainRenderer implements GLSurfaceView.Renderer {
         float len = (float) Math.sqrt(env[6] * env[6] + env[7] * env[7] + env[8] * env[8]);
         if (len < 1e-4f) len = 1f;
         this.lightDir = new float[]{env[6] / len, env[7] / len, env[8] / len};
-        // Models get their own ambient floor instead of the terrain's, so
-        // colours stay saturated. Lower ambient + higher diffuse = more contrast.
-        final float lift = 0.22f;
-        this.modelAmbient = new float[]{env[0] * 0.35f + lift, env[1] * 0.35f + lift,
-                env[2] * 0.35f + lift * 1.05f};
-        this.modelDiffuse = new float[]{0.95f, 0.95f, 0.92f};
+        // Models get their own ambient/sun split, and it is *scaled* rather than
+        // copied: a map may declare ambient 0.54 with a sun of 1.27, and adding
+        // those the way the terrain does put every upward face at 1.8 - a white
+        // roof clipped to flat paper, a pale building losing all its windows.
+        // Hold the peak at 1.02 and keep the map's own warm/cool ratio, so a
+        // sunlit wall never blows out while shadowed ones stay readable.
+        final float peak = 1.02f;
+        final float amb = 0.38f + 0.12f * Math.min(1f, (env[0] + env[1] + env[2]) / 3f);
+        float sun = Math.max(env[3], Math.max(env[4], env[5]));
+        if (sun < 1e-3f) sun = 1f;
+        final float room = Math.max(0.10f, peak - amb);
+        this.modelAmbient = new float[]{amb, amb, amb};
+        this.modelDiffuse = new float[]{env[3] / sun * room, env[4] / sun * room,
+                env[5] / sun * room};
         this.waterEnabled = waterOverride != null ? waterOverride : env[9] > 0.5f;
         this.waterHeight = env[10];
         // A map that describes its water with standing areas must not also get

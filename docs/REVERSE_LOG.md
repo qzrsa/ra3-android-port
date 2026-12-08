@@ -8203,3 +8203,62 @@ V122 只做到了 Python 侧解析。这一版把它落进原生层，并在手�
 面板读数与 `script_dump.py` 的统计一致；`Autosaves - Objective 1 Complete` 显示为
 `IF FLAG / IF FLAG / → CAMPAIGN_CREATE_AUTO_SAVE`，语义正确。十图视觉基线
 10/10，terrain 与 atlas CRC 与 V122 逐字节一致（零回归）。
+
+## V124 —— 建筑/单位/载具"贴图颜色不对"：主体记录选错 + 光照溢出
+
+用户反馈"建筑单位载具贴图颜色都不对"。查下来不是贴图本身错，而是三件事叠在一起。
+
+**一、模型包里装的根本不是那台车。** 一个 stem 是容器，记录表里既有主体也有
+挂件（履带、翼板、灯泡、旗杆、警告贴花）。打包器原来的规则是「取第一条，
+除非有名字正好叫 `NEWSKIN`」，于是记录表以 `FX_*` 起头的 stem 整台车被一颗
+灯泡代表：
+
+| 资产 | 原来装进去的 | 真正的机体 |
+| --- | --- | --- |
+| `suscoutvehicle_skn` | `fx_lights` 2 KB | `terrordrone` 344 KB |
+| `suheavyantivehicleinfantry_skn` | `commando` 18 KB | `teslatrooper` 218 KB |
+| `suantinavyshiptech2_skn` | `fxglows1` 3.7 KB | 本体 200 KB |
+| `juantistructureship_skn` | `fx_shield` 26 KB | `japanantistructureship` 404 KB |
+| `junavyscoutship` | `additivefx` 10 KB | 本体 120 KB |
+| `juegg` | `barracksegg` 1.6 KB | `eggbase01` 97 KB |
+| `sbairfield_scaffold` | `flag_01` 1.4 KB | `newskin_fence` 118 KB |
+| `*_refinery_platform` | `bib` 2 KB | `platform` 276–576 KB |
+
+改成「优先精确 `newskin`，否则最大的非噪声记录」，噪声按 `_` 切词整词判定
+（`fx*`/`glow*`/`decal*`/`flare*`/`volume*`/`light`/`lights`/`gib`/`hint`/`*_col`）。
+**不能按子串**：`light` 当子串会吃掉 `japanlighttransportvehicle02`，那是日本
+轻型运输船的车体。
+
+**二、挂件没合进去。** `RA3MPK06` 本来带部件表，运行时合并成一次绘制，之前只有
+施工脚手架用到。现在按模块词（`tread/chassis/arm/wing/turret/barrel/shield/bib/
+cylinder/object/plane/...`）补挂件，体积上限是最大件的 75%，最多 8 件——上限是
+为了不把"两个备选机体"同时画出来（苏军反装甲步兵同时带 `commando` 和
+`teslatrooper`，日军蛋形建筑同时带 `barracksegg` 和 `eggbase01`，这两个名字
+都不是模块词）。天启 6 件、雅典娜 2 件、基地车 2 件；`SovietScoutVehicle`
+顶点数从几十涨到 3380。
+
+**三、光照溢出让浅色建筑糊成白纸。** 模型原来用 `env*0.35+0.22` 当环境光加
+`0.95` 平行光，cannes（ambient 0.54 / sun 1.27）最亮面到 1.36，白墙乘 albedo
+0.85 直接截顶。改成按「最亮面恰好不溢出」定标：环境光 `0.38+0.12*mean(amb)`，
+平行光按地图自己的暖冷比例分到 `1.02-环境光`。cannes 得 0.44/0.575，s01
+（ambient 声明 0）得 0.38/0.64。对比 `build/v124_light_ab.png`：左图屋顶全白，
+右图窗户、板缝、女儿墙都在。
+
+顺带两处：`tech3` 这类没自己贴图的变体回退到 `tech1` 的图（天启 Tech3 之前
+整台车没有涂装）；确实无图的类型（`AlliedOutpost`、`CS_BeachWall*`、
+`AP_MirageTree01`）从 1×1 纯色改成 64×64 程序化颗粒（按类型名做种的 ±7% 噪声 +
+随高度微明暗），不再像浇铸塑料。
+
+工程侧：`build_map_pack.sh` 里 WB 包的条目名写死成 `data\worldbuilder.manifest` /
+`data\worldbuilder.bin`，实际同样叫 `data\static.bin`，装饰步骤一直是失败的
+（部署的包里那 168 个街景类型是更早某次成功构建留下的）。新增
+`tools/pak_replace.py`（按类型替换，保留街景）与 `tools/pak_union.py`（六张教程图
+并包），改 20 个机体不必重抽 84 MB。
+
+**验证**：十图基线 10/10，terrain 与 atlas CRC 与 V123 逐字节一致；战斗模式
+60 fps（verts 约 50 万，GPU 46 MB）。部署后 cannes.pak 195 类型、tutorial.pak 104、
+s01.pak 20、s01_anim.pak 144。
+
+**仍缺**：`AlliedOutpost`/`SovietOutpost` 的漫反射图在 `StaticStream.big` 与
+`WBStatic_12.big` 里都不存在（两份清单 2.4 万条记录全查过，没有
+`Texture:*Outpost*`），只有网格、骨架和动画。

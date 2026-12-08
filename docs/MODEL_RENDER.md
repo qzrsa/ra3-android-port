@@ -528,3 +528,89 @@ x≈0，侧窗 x=7.7），不需要逐部件矩阵；只有蒙皮部件才需要
 
 实测：模型包 144 类型 / 177,229 面 / 59 MB，加载 1.5 s，30–33 fps、
 skin 15 us；对比图 `docs/decor-textures.png` 与街景 `docs/decor-street.png`。
+
+## 10. V124：主体记录的选择（贴图"颜色不对"的真正原因）
+
+一个 stem（`suscoutvehicle_skn`、`sbairfield_scaffold` …）是**容器**，它的记录
+是主体加挂件：履带、翼板、炮管、灯泡、旗杆、警告贴花。打包器原来的规则是
+「取第一条记录，除非有名字正好叫 `NEWSKIN` 的」，于是凡是记录表以 `FX_*`
+起头的 stem，整台车都被一颗灯泡代表了：
+
+| 资产 | 原来装进包里的 | 实际的机体 |
+| --- | --- | --- |
+| `suscoutvehicle_skn` | `fx_lights` 2 KB | `terrordrone` 344 KB |
+| `suheavyantivehicleinfantry_skn` | `commando` 18 KB | `teslatrooper` 218 KB |
+| `suantinavyshiptech2_skn` | `fxglows1` 3.7 KB | 本体 200 KB |
+| `juantistructureship_skn` | `fx_shield` 26 KB | `japanantistructureship` 404 KB |
+| `junavyscoutship` | `additivefx` 10 KB | 本体 120 KB |
+| `juegg` | `barracksegg` 1.6 KB | `eggbase01` 97 KB |
+| `sbairfield_scaffold` | `flag_01` 1.4 KB | `newskin_fence` 118 KB |
+| `*_refinery_platform` | `bib` 2 KB | `platform` 276–576 KB |
+
+新规则（`native_probe.cpp` 的 `body_record`）：
+
+1. 有**正好叫** `newskin` 的记录，就是主体；
+2. 否则取**最大的非噪声记录**。噪声按 `_` 分割后的整词判定——
+   `fx*`、`glow*`、`decal*`、`flare*`、`volume*`、`light`/`lights`、`gib`、
+   `hint`、`*_col`（碰撞壳）。**不能按子串匹配**：`light` 当子串会吃掉
+   `japanlighttransportvehicle02`，那正是日本轻型运输船的车体。
+
+### 挂件也要合进去
+
+主体选对了还不够：动员兵有履带、雅典娜有履带和护盾、修理无人机有底盘和机械臂。
+`RA3MPK06` 本来就有部件表，运行时会把它们合成一次绘制，之前只有施工脚手架
+用到了它。现在 `companions_of()` 会补上**名字是模块词**（`tread/track/chassis/
+arm/wing/wheel/turret/barrel/gun/roof/deck/hull/shield/bib/container/crane/claw/
+pipe/engine/door/hatch/antenna/dish/cylinder/object/plane/pad/fence/glass/window/
+frame/leg/tail/fin/nozzle/exhaust/drum/base`）且体积不超过最大件的 75% 的部件，
+最多 8 个。
+
+上限是为了避免「两个备选机体」被同时画出来：苏军反装甲步兵同时带
+`commando` 和 `teslatrooper`，日军的蛋形建筑同时带 `barracksegg` 和
+`eggbase01`——这些名字都不是模块词，所以只画排第一的机体。
+
+实测：`SovietAntiVehicleVehicleTech1`（天启）6 件，`AlliedAntiVehicleVehicleTech1`
+（雅典娜）2 件，`AlliedMCV` / 三阵营基地车各 2 件；`SovietScoutVehicle`
+顶点数从几十涨到 3380，`SovietAntiInfantryInfantry` 从 19 KB 变成 91 KB。
+
+### 没有漫反射图的类型
+
+`suantivehiclevehicletech3` 这种 stem 没有自己的贴图，美术只在机体真改了才画
+新图：天启的 Tech3 用 Tech1 的图。`tex_for` 补了一条尾缀回退
+（`tech3` → `tech1` → 裸名），`SovietAntiVehicleVehicleTech3` 因此从「无图」变回
+有涂装。
+
+剩下真正没有图的（`AlliedOutpost`、`CS_BeachWall*`、`AP_MirageTree01`，三个包合计
+5–6 个类型）走 1×1 纯色回退。1×1 在模型上就是一块浇铸塑料——没有明暗过渡，
+任何角度都一样平。现在改成 **64×64 的程序化颗粒**：按类型名做种的线性同余噪声
+±7% 亮度，再叠一个随高度轻微变化的明暗，读起来像混凝土/植被，而不是色块。
+每个模型 16 KB，只在上传时算一次。
+
+### 模型光照：不再溢出的定标
+
+模型原来拿 `env*0.35 + 0.22` 当环境光、`0.95` 当平行光。cannes 的 ambient 是
+0.54、sun 是 1.27，两者相加的最亮面到 1.36；白墙、浅色屋顶乘上 albedo 0.85
+就超过 1，直接被截成一整片白，窗框和板缝全丢。
+
+现在按「最亮面恰好不溢出」定标：环境光 `0.38 + 0.12*mean(ambient)`，平行光
+按地图自己的暖冷比例分配到 `1.02 - 环境光`。cannes 得到 0.44 / 0.575，
+s01（ambient 声明为 0）得到 0.38 / 0.64，两张图的曝光一致，色相仍跟着地图走。
+对比见 `build/v124_light_ab.png`：左图屋顶糊成白纸，右图窗户、板缝、女儿墙都在。
+
+### 重打包与部署
+
+`tools/build_map_pack.sh` 的两处硬编码条目名与 WB 包对不上（WB 包同样叫
+`data\static.bin`），已改为两个名字都试。另外新增两个小工具，避免为了改 20 个
+机体而把整包 84 MB 的街景重新抽一遍：
+
+* `tools/pak_replace.py <旧包> <新包> <输出>`：按类型名替换，其余原样保留；
+* `tools/pak_union.py <输出> <包...>`：六张教程图各自打的小包并成一份。
+
+部署后 `cannes.pak` 195 类型、`tutorial.pak` 104 类型、`s01.pak` 20 类型、
+`s01_anim.pak` 144 类型，十图基线 10/10，terrain 与 atlas CRC 与 V123 逐字节
+一致，战斗模式 60 fps（verts 约 50 万，GPU 46 MB）。
+
+**仍缺**：`AlliedOutpost`/`SovietOutpost` 的漫反射图在零售 1.12 的
+`StaticStream.big` 与 `WBStatic_12.big` 里都不存在（两份清单共 2.4 万条记录全查过，
+没有 `Texture:*Outpost*`），只有网格、骨架和动画——推测是《起义时刻》才补的图，
+现在靠颗粒回退顶着。

@@ -317,8 +317,19 @@ def main() -> int:
     print(f"manifest: {len(records)} records, {len(by_name)} names, "
           f"{len(tex_by_low)} diffuse sheets", flush=True)
 
-    bin_offset, bin_size = big_entry_offset(args.wb_big, "data\\worldbuilder.bin")
-    print(f"worldbuilder.bin at {bin_offset}, {bin_size} bytes", flush=True)
+    # The WorldBuilder store names its payload like the shipping one - both use
+    # data\static.bin - so try the plain name before the older spelling.
+    bin_name = None
+    for candidate in ("data\\static.bin", "data\\worldbuilder.bin"):
+        try:
+            bin_offset, bin_size = big_entry_offset(args.wb_big, candidate)
+            bin_name = candidate
+            break
+        except SystemExit:
+            continue
+    if bin_name is None:
+        raise SystemExit(f"{args.wb_big}: no static.bin or worldbuilder.bin entry")
+    print(f"{bin_name} at {bin_offset}, {bin_size} bytes", flush=True)
 
     names = []
     for line in open(args.object_list, errors="replace"):
